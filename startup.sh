@@ -1,6 +1,28 @@
 #!/bin/bash
 set -e
 
+# ---------------------------------------------------------------------------
+# Activate the Oryx-created virtual environment if one exists.
+# Azure App Service (Linux) with SCM_DO_BUILD_DURING_DEPLOYMENT=true runs
+# Oryx which installs dependencies into a venv at one of these paths.
+# Without activation, `python3` resolves to the bare system interpreter
+# which has no installed packages -> ImportError -> immediate crash -> 503.
+# ---------------------------------------------------------------------------
+for _VENV_DIR in \
+    "${ORYX_VENV_PATH:-}" \
+    "/home/site/wwwroot/antenv" \
+    "$(pwd)/antenv" \
+    "/antenv" \
+    "/home/site/wwwroot/.venv" \
+    "$(pwd)/.venv"; do
+    if [ -n "$_VENV_DIR" ] && [ -f "$_VENV_DIR/bin/activate" ]; then
+        echo "Activating virtual environment: $_VENV_DIR"
+        # shellcheck source=/dev/null
+        source "$_VENV_DIR/bin/activate"
+        break
+    fi
+done
+
 export PYTHONPATH="${PYTHONPATH}:$(pwd)/backend:$(pwd)"
 
 if command -v python3 &>/dev/null; then

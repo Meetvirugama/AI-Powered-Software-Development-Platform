@@ -468,6 +468,7 @@ jobs:
             --settings \
               APP_ENV=production \
               SANDBOX_BACKEND=container \
+              RUN_MIGRATIONS_ON_STARTUP=false \
               WEBSITES_PORT=8000 \
               PORT=8000 \
               PYTHONPATH=/home/site/wwwroot/backend:/home/site/wwwroot \
@@ -475,6 +476,14 @@ jobs:
               ENABLE_ORYX_BUILD=true \
               SCM_DO_BUILD_DURING_DEPLOYMENT=true \
             --output none
+          # Explicitly configure the startup command so Azure always uses
+          # startup.sh regardless of Oryx auto-detection heuristics.
+          az webapp config set \
+            --name ai-powered-dev-platform-api \
+            --resource-group "$APP_RG" \
+            --startup-file "bash startup.sh" \
+            --output none
+          echo "App settings and startup command configured successfully."
 
       - name: 'Deploy to Azure Web App'
         uses: azure/webapps-deploy@v3
