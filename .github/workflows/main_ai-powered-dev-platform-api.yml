@@ -448,20 +448,15 @@ jobs:
 
       - name: Ensure correct production app settings on Azure Web App
         run: |
-          # Discover the resource group dynamically so this step is not coupled
-          # to a hardcoded name that may differ across Azure subscriptions.
           APP_RG=$(az webapp show \
             --name ai-powered-dev-platform-api \
             --query resourceGroup \
             --output tsv 2>/dev/null || true)
           if [ -z "$APP_RG" ]; then
-            echo "::warning::Could not discover resource group for ai-powered-dev-platform-api; skipping appsettings update."
+            echo "::warning::Could not discover resource group; skipping appsettings update."
             exit 0
           fi
           echo "Applying production app settings to resource group: $APP_RG"
-          # Apply the small set of non-secret settings that must be correct for
-          # production startup. Secret values (DB, JWT, API keys, Redis) are
-          # managed directly in the Azure Portal and are NOT stored in this repo.
           az webapp config appsettings set \
             --name ai-powered-dev-platform-api \
             --resource-group "$APP_RG" \
@@ -475,15 +470,19 @@ jobs:
               TRUST_PROXY_HEADERS=true \
               ENABLE_ORYX_BUILD=true \
               SCM_DO_BUILD_DURING_DEPLOYMENT=true \
+              HF_HUB_OFFLINE=1 \
+              TRANSFORMERS_OFFLINE=1 \
+              HF_HUB_DISABLE_TELEMETRY=1 \
+              RERANKER_MODEL_PATH=/home/site/wwwroot/model_cache/reranker \
             --output none
-          # Explicitly configure the startup command so Azure always uses
-          # startup.sh regardless of Oryx auto-detection heuristics.
+          # Use the Oryx-built venv uvicorn directly — bypasses startup.sh and
+          # guarantees the venv python (antenv/) is used, not bare system python3.
           az webapp config set \
             --name ai-powered-dev-platform-api \
             --resource-group "$APP_RG" \
-            --startup-file "bash startup.sh" \
+            --startup-file "antenv/bin/uvicorn main:app --host 0.0.0.0 --port 8000 --timeout-keep-alive 75" \
             --output none
-          echo "App settings and startup command configured successfully."
+          echo "App settings and startup command applied."
 
       - name: 'Deploy to Azure Web App'
         uses: azure/webapps-deploy@v3
