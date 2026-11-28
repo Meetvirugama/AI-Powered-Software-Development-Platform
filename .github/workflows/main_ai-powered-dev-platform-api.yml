@@ -378,6 +378,8 @@ jobs:
     runs-on: ubuntu-latest
     needs: build-and-package
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    outputs:
+      migrated: ${{ steps.db_guard.outputs.enabled }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -447,23 +449,27 @@ jobs:
           subscription-id: ${{ secrets.AZUREAPPSERVICE_SUBSCRIPTIONID_FBC8B15832C5410083B5503431A35776 }}
 
       - name: Ensure correct production app settings on Azure Web App
+        env:
+          MIGRATE_RAN: ${{ needs.migrate-database.outputs.migrated }}
         run: |
-          APP_RG=$(az webapp show \
-            --name ai-powered-dev-platform-api \
-            --query resourceGroup \
+          APP_RG=$(az webapp list \
+            --query "[?name=='ai-powered-dev-platform-api'].resourceGroup | [0]" \
             --output tsv 2>/dev/null || true)
-          if [ -z "$APP_RG" ]; then
-            echo "::warning::Could not discover resource group; skipping appsettings update."
-            exit 0
+          APP_RG="${APP_RG:-rg-ai-powered-dev-platform}"
+          echo "Using Azure resource group: $APP_RG"
+
+          RUN_MIGRATIONS_SETTING="true"
+          if [ "$MIGRATE_RAN" = "true" ]; then
+            RUN_MIGRATIONS_SETTING="false"
           fi
-          echo "Applying production app settings to resource group: $APP_RG"
+
           az webapp config appsettings set \
             --name ai-powered-dev-platform-api \
             --resource-group "$APP_RG" \
             --settings \
               APP_ENV=production \
               SANDBOX_BACKEND=container \
-              RUN_MIGRATIONS_ON_STARTUP=false \
+              RUN_MIGRATIONS_ON_STARTUP="$RUN_MIGRATIONS_SETTING" \
               WEBSITES_PORT=8000 \
               PORT=8000 \
               PYTHONPATH=/home/site/wwwroot/backend:/home/site/wwwroot \
@@ -474,15 +480,27 @@ jobs:
               TRANSFORMERS_OFFLINE=1 \
               HF_HUB_DISABLE_TELEMETRY=1 \
               RERANKER_MODEL_PATH=/home/site/wwwroot/model_cache/reranker \
-            --output none
-          # Use the Oryx-built venv uvicorn directly — bypasses startup.sh and
-          # guarantees the venv python (antenv/) is used, not bare system python3.
+            --output none || echo "::warning::Could not update Azure app settings (check RBAC)."
+
           az webapp config set \
             --name ai-powered-dev-platform-api \
             --resource-group "$APP_RG" \
-            --startup-file "antenv/bin/uvicorn main:app --host 0.0.0.0 --port 8000 --timeout-keep-alive 75" \
-            --output none
-          echo "App settings and startup command applied."
+            --startup-file "bash startup.sh" \
+            --output none || echo "::warning::Could not update Azure startup command (check RBAC)."
+
+          az webapp log config \
+            --name ai-powered-dev-platform-api \
+            --resource-group "$APP_RG" \
+            --docker-container-logging filesystem \
+            --application-logging filesystem \
+            --level information \
+            --output none || echo "::warning::Could not enable Azure filesystem logging."
+
+          az webapp config show \
+            --name ai-powered-dev-platform-api \
+            --resource-group "$APP_RG" \
+            --query "{linuxFxVersion:linuxFxVersion, appCommandLine:appCommandLine, healthCheckPath:healthCheckPath, alwaysOn:alwaysOn}" \
+            --output json || true
 
       - name: 'Deploy to Azure Web App'
         uses: azure/webapps-deploy@v3
@@ -490,6 +508,16 @@ jobs:
         with:
           app-name: 'ai-powered-dev-platform-api'
           slot-name: 'Production'
+
+      - name: Inspect Azure OneDeploy build log
+        if: always()
+        run: |
+          TOKEN=$(az account get-access-token --resource https://management.azure.com --query accessToken -o tsv 2>/dev/null || true)
+          if [ -n "$TOKEN" ]; then
+            SCM_BASE="https://ai-powered-dev-platform-api-ehgdcmdfbseufsc6.scm.indiasouthcentral-01.azurewebsites.net"
+            curl -fsS -H "Authorization: Bearer $TOKEN" "${SCM_BASE}/api/deployments/latest" | jq '{id, status, status_text, active, complete, message, start_time, end_time, build_summary}' || true
+            curl -fsS -H "Authorization: Bearer $TOKEN" "${SCM_BASE}/api/deployments/latest/log" | tail -n 80 || true
+          fi
 
       - name: Mark GitHub Deployment as success
         if: success()
@@ -525,6 +553,9 @@ jobs:
     runs-on: ubuntu-latest
     needs: deploy
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    permissions:
+      id-token: write
+      contents: read
     env:
       DEPLOYED_URL: ${{ needs.deploy.outputs.webapp-url || vars.AZURE_WEBAPP_URL || 'https://ai-powered-dev-platform-api-ehgdcmdfbseufsc6.indiasouthcentral-01.azurewebsites.net' }}
     steps:
@@ -536,15 +567,48 @@ jobs:
           DOCS_URL="${BASE_URL}/docs"
           echo "Verifying Azure API production health at ${HEALTH_URL}..."
           for i in {1..30}; do
-            if curl -fsS --max-time 10 "$HEALTH_URL" | jq -e '.status == "ok"' >/dev/null &&
-               curl -fsS --max-time 15 "$READY_URL" | jq -e '.database.status == "healthy"' >/dev/null &&
-               curl -fsS --max-time 10 "$DOCS_URL" >/dev/null; then
+            H_CODE=$(curl -sS --max-time 10 -o /tmp/h.out -w '%{http_code}' "$HEALTH_URL" || echo "000")
+            R_CODE=$(curl -sS --max-time 15 -o /tmp/r.out -w '%{http_code}' "$READY_URL" || echo "000")
+            D_CODE=$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' "$DOCS_URL" || echo "000")
+            if [ "$H_CODE" = "200" ] && jq -e '.status == "ok"' /tmp/h.out >/dev/null 2>&1 &&
+               [ "$R_CODE" = "200" ] && jq -e '.database.status == "healthy"' /tmp/r.out >/dev/null 2>&1 &&
+               [ "$D_CODE" = "200" ]; then
               echo "Health, database readiness, and API docs passed on attempt $i."
               exit 0
             fi
-            echo "Attempt $i: One or more endpoints are still unavailable."
+            echo "Attempt $i: health=$H_CODE ready=$R_CODE docs=$D_CODE"
+            if [ "$R_CODE" = "200" ] || [ "$R_CODE" = "503" ]; then
+              jq -c '{status, database, redis, llm_gateway, rag_pipeline}' /tmp/r.out 2>/dev/null || true
+            fi
             if [ "$i" -lt 30 ]; then sleep 10; fi
           done
-          echo "::error::API health, readiness, or docs check timed out."
+          echo "::error::API health, readiness, or docs check timed out (last status: health=$H_CODE ready=$R_CODE docs=$D_CODE)."
           echo "ROLLBACK GUIDANCE: In Azure Portal or via az webapp deployment slot swap, roll back to previous deployment slot."
           exit 1
+
+      - name: Collect Azure Container & Deployment Logs on Failure
+        if: failure()
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZUREAPPSERVICE_CLIENTID_F1F2BA1EFA6A44DC9C67E52CC542446A }}
+          tenant-id: ${{ secrets.AZUREAPPSERVICE_TENANTID_F5CA4B1BDC3647FFBF114253AA948A4D }}
+          subscription-id: ${{ secrets.AZUREAPPSERVICE_SUBSCRIPTIONID_FBC8B15832C5410083B5503431A35776 }}
+
+      - name: Print Azure Web App Diagnostics
+        if: failure()
+        run: |
+          APP_RG=$(az webapp list --query "[?name=='ai-powered-dev-platform-api'].resourceGroup | [0]" -o tsv 2>/dev/null || true)
+          APP_RG="${APP_RG:-rg-ai-powered-dev-platform}"
+          echo "=== WebApp State & Config ==="
+          az webapp show --name ai-powered-dev-platform-api --resource-group "$APP_RG" --query "{state:state, usageState:usageState, availabilityState:availabilityState}" -o json || true
+          az webapp config show --name ai-powered-dev-platform-api --resource-group "$APP_RG" --query "{linuxFxVersion:linuxFxVersion, appCommandLine:appCommandLine, healthCheckPath:healthCheckPath, alwaysOn:alwaysOn}" -o json || true
+          echo "=== Azure Log Files ==="
+          if az webapp log download --name ai-powered-dev-platform-api --resource-group "$APP_RG" --log-file /tmp/azure-logs.zip; then
+            mkdir -p /tmp/azure-logs
+            unzip -q -o /tmp/azure-logs.zip -d /tmp/azure-logs || true
+            find /tmp/azure-logs -type f | sort
+            for f in $(find /tmp/azure-logs -maxdepth 4 -type f \( -name "*docker*.log" -o -name "*application*.txt" -o -name "*.log" \) 2>/dev/null | sort | tail -n 12); do
+              echo "--- $f (last 120 lines) ---"
+              tail -n 120 "$f" | sed -E 's/(SECRET|PASSWORD|TOKEN|KEY|DATABASE_URL|REDIS_URL)=[^ ]+/\1=[REDACTED]/gi' || true
+            done
+          fi
