@@ -502,6 +502,52 @@ jobs:
             --query "{linuxFxVersion:linuxFxVersion, appCommandLine:appCommandLine, healthCheckPath:healthCheckPath, alwaysOn:alwaysOn}" \
             --output json || true
 
+          # Remove any stale/unreachable BYOS storage mounts (e.g. deleted storage
+          # accounts from a previous subscription) that trigger VolumeMountFailure
+          # and block the Azure container before startup.sh can even execute.
+          STORAGE_JSON=$(az webapp config storage-account list \
+            --name ai-powered-dev-platform-api \
+            --resource-group "$APP_RG" \
+            --output json 2>/dev/null || echo "[]")
+          BROKEN_MOUNTS=$(STORAGE_JSON="$STORAGE_JSON" python3 - <<'PY'
+          import json, os, socket, sys
+          raw = os.environ.get("STORAGE_JSON", "[]")
+          data = json.loads(raw or "[]")
+          items = list(data.items()) if isinstance(data, dict) else [
+              (item.get("name"), item.get("value") or item.get("properties") or item) for item in (data or [])
+          ]
+          for mount_id, cfg in items:
+              if not mount_id or not isinstance(cfg, dict):
+                  continue
+              acct = (cfg.get("accountName") or "").strip()
+              stype = (cfg.get("type") or "AzureFiles").lower()
+              mpath = cfg.get("mountPath") or ""
+              print(f"Found storage mount: id={mount_id} account={acct} path={mpath}", file=sys.stderr)
+              if not acct:
+                  continue
+              suffix = "blob.core.windows.net" if "blob" in stype else "file.core.windows.net"
+              host = f"{acct}.{suffix}"
+              try:
+                  socket.getaddrinfo(host, 445)
+              except OSError:
+                  print(mount_id)
+          PY
+          )
+          if [ -n "$BROKEN_MOUNTS" ]; then
+            while IFS= read -r MOUNT_ID; do
+              [ -z "$MOUNT_ID" ] && continue
+              echo "Removing unreachable BYOS storage mount: $MOUNT_ID"
+              az webapp config storage-account delete \
+                --name ai-powered-dev-platform-api \
+                --resource-group "$APP_RG" \
+                --custom-id "$MOUNT_ID" \
+                --output none || echo "::warning::Could not delete storage mount $MOUNT_ID."
+            done <<< "$BROKEN_MOUNTS"
+            az webapp restart \
+              --name ai-powered-dev-platform-api \
+              --resource-group "$APP_RG" || true
+          fi
+
       - name: 'Deploy to Azure Web App'
         uses: azure/webapps-deploy@v3
         id: deploy-to-webapp
@@ -509,14 +555,13 @@ jobs:
           app-name: 'ai-powered-dev-platform-api'
           slot-name: 'Production'
 
-      - name: Inspect Azure OneDeploy build log
+      - name: Inspect Azure OneDeploy summary
         if: always()
         run: |
           TOKEN=$(az account get-access-token --resource https://management.azure.com --query accessToken -o tsv 2>/dev/null || true)
           if [ -n "$TOKEN" ]; then
             SCM_BASE="https://ai-powered-dev-platform-api-ehgdcmdfbseufsc6.scm.indiasouthcentral-01.azurewebsites.net"
             curl -fsS -H "Authorization: Bearer $TOKEN" "${SCM_BASE}/api/deployments/latest" | jq '{id, status, status_text, active, complete, message, start_time, end_time, build_summary}' || true
-            curl -fsS -H "Authorization: Bearer $TOKEN" "${SCM_BASE}/api/deployments/latest/log" | tail -n 80 || true
           fi
 
       - name: Mark GitHub Deployment as success
@@ -606,8 +651,8 @@ jobs:
           if az webapp log download --name ai-powered-dev-platform-api --resource-group "$APP_RG" --log-file /tmp/azure-logs.zip; then
             mkdir -p /tmp/azure-logs
             unzip -q -o /tmp/azure-logs.zip -d /tmp/azure-logs || true
-            find /tmp/azure-logs -type f | sort
-            for f in $(find /tmp/azure-logs -maxdepth 4 -type f \( -name "*docker*.log" -o -name "*application*.txt" -o -name "*.log" \) 2>/dev/null | sort | tail -n 12); do
+            find /tmp/azure-logs -type f -printf '%TY-%Tm-%Td %TH:%TM %p\n' 2>/dev/null | sort | tail -n 40 || find /tmp/azure-logs -type f | sort
+            for f in $(find /tmp/azure-logs -maxdepth 4 -type f \( -name "*docker*.log" -o -name "*failure*.log" -o -name "*application*.txt" \) -printf '%T@ %p\n' 2>/dev/null | sort -n | tail -n 10 | cut -d' ' -f2-); do
               echo "--- $f (last 120 lines) ---"
               tail -n 120 "$f" | sed -E 's/(SECRET|PASSWORD|TOKEN|KEY|DATABASE_URL|REDIS_URL)=[^ ]+/\1=[REDACTED]/gi' || true
             done
