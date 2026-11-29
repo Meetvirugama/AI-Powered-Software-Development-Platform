@@ -463,48 +463,101 @@ jobs:
             RUN_MIGRATIONS_SETTING="false"
           fi
 
-          az webapp config appsettings set \
+          MUTATED=0
+
+          # 1. Only update non-secret App Settings when values actually differ,
+          # avoiding unnecessary SCM/container restarts right before OneDeploy.
+          CURRENT_SETTINGS=$(az webapp config appsettings list \
             --name ai-powered-dev-platform-api \
             --resource-group "$APP_RG" \
-            --settings \
-              APP_ENV=production \
-              SANDBOX_BACKEND=container \
-              RUN_MIGRATIONS_ON_STARTUP="$RUN_MIGRATIONS_SETTING" \
-              WEBSITES_PORT=8000 \
-              PORT=8000 \
-              PYTHONPATH=/home/site/wwwroot/backend:/home/site/wwwroot \
-              TRUST_PROXY_HEADERS=true \
-              ENABLE_ORYX_BUILD=true \
-              SCM_DO_BUILD_DURING_DEPLOYMENT=true \
-              HF_HUB_OFFLINE=1 \
-              TRANSFORMERS_OFFLINE=1 \
-              HF_HUB_DISABLE_TELEMETRY=1 \
-              RERANKER_MODEL_PATH=/home/site/wwwroot/model_cache/reranker \
-            --output none || echo "::warning::Could not update Azure app settings (check RBAC)."
+            --output json 2>/dev/null || echo "[]")
+          SETTINGS_DRIFT=$(CURRENT_SETTINGS="$CURRENT_SETTINGS" RUN_MIGRATIONS_SETTING="$RUN_MIGRATIONS_SETTING" python3 - <<'PY'
+          import json, os
+          current = {
+              item.get("name"): str(item.get("value", ""))
+              for item in json.loads(os.environ.get("CURRENT_SETTINGS") or "[]")
+              if isinstance(item, dict) and item.get("name")
+          }
+          desired = {
+              "APP_ENV": "production",
+              "SANDBOX_BACKEND": "container",
+              "RUN_MIGRATIONS_ON_STARTUP": os.environ["RUN_MIGRATIONS_SETTING"],
+              "WEBSITES_PORT": "8000",
+              "PORT": "8000",
+              "PYTHONPATH": "/home/site/wwwroot/backend:/home/site/wwwroot",
+              "TRUST_PROXY_HEADERS": "true",
+              "ENABLE_ORYX_BUILD": "true",
+              "SCM_DO_BUILD_DURING_DEPLOYMENT": "true",
+              "HF_HUB_OFFLINE": "1",
+              "TRANSFORMERS_OFFLINE": "1",
+              "HF_HUB_DISABLE_TELEMETRY": "1",
+              "RERANKER_MODEL_PATH": "/home/site/wwwroot/model_cache/reranker",
+          }
+          drifted = [k for k, v in desired.items() if current.get(k) != v]
+          print(",".join(drifted))
+          PY
+          )
+          if [ -n "$SETTINGS_DRIFT" ]; then
+            echo "Updating drifted Azure app settings: $SETTINGS_DRIFT"
+            az webapp config appsettings set \
+              --name ai-powered-dev-platform-api \
+              --resource-group "$APP_RG" \
+              --settings \
+                APP_ENV=production \
+                SANDBOX_BACKEND=container \
+                RUN_MIGRATIONS_ON_STARTUP="$RUN_MIGRATIONS_SETTING" \
+                WEBSITES_PORT=8000 \
+                PORT=8000 \
+                PYTHONPATH=/home/site/wwwroot/backend:/home/site/wwwroot \
+                TRUST_PROXY_HEADERS=true \
+                ENABLE_ORYX_BUILD=true \
+                SCM_DO_BUILD_DURING_DEPLOYMENT=true \
+                HF_HUB_OFFLINE=1 \
+                TRANSFORMERS_OFFLINE=1 \
+                HF_HUB_DISABLE_TELEMETRY=1 \
+                RERANKER_MODEL_PATH=/home/site/wwwroot/model_cache/reranker \
+              --output none || echo "::warning::Could not update Azure app settings (check RBAC)."
+            MUTATED=1
+          else
+            echo "Azure app settings already match desired values."
+          fi
 
-          az webapp config set \
+          # 2. Only set startup command if it differs from 'bash startup.sh'.
+          CURRENT_CMD=$(az webapp config show \
             --name ai-powered-dev-platform-api \
             --resource-group "$APP_RG" \
-            --startup-file "bash startup.sh" \
-            --output none || echo "::warning::Could not update Azure startup command (check RBAC)."
+            --query "appCommandLine" \
+            --output tsv 2>/dev/null || true)
+          if [ "$CURRENT_CMD" != "bash startup.sh" ]; then
+            echo "Updating startup command from '$CURRENT_CMD' to 'bash startup.sh'"
+            az webapp config set \
+              --name ai-powered-dev-platform-api \
+              --resource-group "$APP_RG" \
+              --startup-file "bash startup.sh" \
+              --output none || echo "::warning::Could not update Azure startup command (check RBAC)."
+            MUTATED=1
+          fi
 
-          az webapp log config \
+          # 3. Only enable filesystem logging if not already enabled.
+          LOG_LEVEL_FS=$(az webapp log show \
             --name ai-powered-dev-platform-api \
             --resource-group "$APP_RG" \
-            --docker-container-logging filesystem \
-            --application-logging filesystem \
-            --level information \
-            --output none || echo "::warning::Could not enable Azure filesystem logging."
+            --query "applicationLogs.fileSystem.level" \
+            --output tsv 2>/dev/null || true)
+          if [ -z "$LOG_LEVEL_FS" ] || [ "$LOG_LEVEL_FS" = "Off" ]; then
+            echo "Enabling Azure App Service filesystem logging..."
+            az webapp log config \
+              --name ai-powered-dev-platform-api \
+              --resource-group "$APP_RG" \
+              --docker-container-logging filesystem \
+              --application-logging filesystem \
+              --level information \
+              --output none || echo "::warning::Could not enable Azure filesystem logging."
+            MUTATED=1
+          fi
 
-          az webapp config show \
-            --name ai-powered-dev-platform-api \
-            --resource-group "$APP_RG" \
-            --query "{linuxFxVersion:linuxFxVersion, appCommandLine:appCommandLine, healthCheckPath:healthCheckPath, alwaysOn:alwaysOn}" \
-            --output json || true
-
-          # Remove any stale/unreachable BYOS storage mounts (e.g. deleted storage
-          # accounts from a previous subscription) that trigger VolumeMountFailure
-          # and block the Azure container before startup.sh can even execute.
+          # 4. Remove any stale/unreachable BYOS storage mounts (e.g. deleted storage
+          # accounts) that trigger VolumeMountFailure before startup.sh executes.
           STORAGE_JSON=$(az webapp config storage-account list \
             --name ai-powered-dev-platform-api \
             --resource-group "$APP_RG" \
@@ -542,10 +595,34 @@ jobs:
                 --resource-group "$APP_RG" \
                 --custom-id "$MOUNT_ID" \
                 --output none || echo "::warning::Could not delete storage mount $MOUNT_ID."
+              MUTATED=1
             done <<< "$BROKEN_MOUNTS"
-            az webapp restart \
-              --name ai-powered-dev-platform-api \
-              --resource-group "$APP_RG" || true
+          fi
+
+          az webapp config show \
+            --name ai-powered-dev-platform-api \
+            --resource-group "$APP_RG" \
+            --query "{linuxFxVersion:linuxFxVersion, appCommandLine:appCommandLine, healthCheckPath:healthCheckPath, alwaysOn:alwaysOn}" \
+            --output json || true
+
+          # Azure restarts the SCM container after site config/settings mutations.
+          # Wait for SCM to finish recycling before OneDeploy starts so Kudu does
+          # not abort the deployment mid-build.
+          if [ "$MUTATED" -eq 1 ]; then
+            echo "Site configuration changed; waiting 45s for SCM container recycle before OneDeploy..."
+            sleep 45
+            TOKEN=$(az account get-access-token --resource https://management.azure.com --query accessToken -o tsv 2>/dev/null || true)
+            if [ -n "$TOKEN" ]; then
+              for attempt in {1..12}; do
+                CODE=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 -H "Authorization: Bearer $TOKEN" "https://ai-powered-dev-platform-api-ehgdcmdfbseufsc6.scm.indiasouthcentral-01.azurewebsites.net/api/deployments" || echo "000")
+                if [ "$CODE" = "200" ]; then
+                  echo "SCM endpoint ready (HTTP 200)."
+                  break
+                fi
+                echo "Waiting for SCM readiness (attempt $attempt, HTTP $CODE)..."
+                sleep 5
+              done
+            fi
           fi
 
       - name: 'Deploy to Azure Web App'
