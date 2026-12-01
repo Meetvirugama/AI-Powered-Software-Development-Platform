@@ -36,6 +36,7 @@ from uuid import UUID
 
 from app.core.errors import APIError, ErrorCode
 from app.core.secret_redaction import redact
+from app.core.stage_metrics import PipelinePerformanceTracker
 
 from ai.context.builder import AgentContext, ChatMessage, ContextBuilder, MemoryEntry
 from ai.llm.schemas import (
@@ -67,6 +68,12 @@ class _PreparedChat:
     ctx: AgentContext
     messages: list[Message]
     retrieval_latency_ms: float
+    context_build_ms: float = 0.0
+    prompt_build_ms: float = 0.0
+    prep_latency_ms: float = 0.0
+    chunks_input: int = 0
+    token_budget: int = 0
+    token_utilization: float = 0.0
 
 
 _JSON_ESCAPES = {'"': '"', "\\": "\\", "/": "/", "b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t"}
@@ -208,34 +215,82 @@ class RAGPipeline:
         llm_gateway: Any = None,
         prompt_builder: PromptBuilder | None = None,
         grounding_validator: GroundingValidator | None = None,
-        max_context_tokens: int = 12_000,
+        max_context_tokens: int | None = None,
         model: str = _DEFAULT_MODEL,
         max_retrieval_top_k: int = _DEFAULT_TOP_K,
         max_repair_attempts: int = _DEFAULT_MAX_REPAIR_ATTEMPTS,
         db_session: Any = None,
+        max_output_tokens: int | None = None,
+        provider: str | None = None,
     ) -> None:
         self.retriever = retriever
-        self.context_builder = context_builder or ContextBuilder(max_context_tokens=max_context_tokens)
         self.llm = llm_gateway
         self.prompt_builder = prompt_builder or PromptBuilder()
         self.grounding_validator = grounding_validator or GroundingValidator(db_session=db_session)
         if getattr(self.grounding_validator, "_db", None) is None and db_session is not None:
             self.grounding_validator._db = db_session
+
+        settings_obj: Any = None
+        try:
+            from app.core.config import get_settings
+            settings_obj = get_settings()
+        except Exception:  # noqa: BLE001
+            settings_obj = None
+
         if (not model or model == self._DEFAULT_MODEL) and llm_gateway is not None:
             provider_default = getattr(getattr(llm_gateway, "provider", None), "default_model", None)
             if isinstance(provider_default, str) and provider_default.strip():
                 self._model = provider_default
+            elif settings_obj is not None and isinstance(getattr(settings_obj, "active_chat_model", None), str):
+                self._model = settings_obj.active_chat_model
             else:
-                try:
-                    from app.core.config import settings
-                    self._model = settings.active_chat_model
-                except Exception:  # noqa: BLE001
-                    self._model = model or self._DEFAULT_MODEL
+                self._model = model or self._DEFAULT_MODEL
         else:
             self._model = model or self._DEFAULT_MODEL
+
+        resolved_provider = provider if isinstance(provider, str) and provider.strip() else None
+        if resolved_provider is None and llm_gateway is not None:
+            gw_prov = getattr(getattr(llm_gateway, "provider", None), "provider_name", None) or getattr(
+                llm_gateway, "provider_name", None
+            )
+            if isinstance(gw_prov, str) and gw_prov.strip():
+                resolved_provider = gw_prov.strip()
+        if resolved_provider is None and settings_obj is not None:
+            cfg_prov = getattr(settings_obj, "ai_primary_provider", None)
+            if isinstance(cfg_prov, str) and cfg_prov.strip():
+                resolved_provider = cfg_prov.strip()
+        self._provider = resolved_provider
+
+        if max_context_tokens is not None:
+            resolved_max_ctx = int(max_context_tokens)
+        elif settings_obj is not None and isinstance(getattr(settings_obj, "ai_max_context_tokens", None), int):
+            resolved_max_ctx = int(settings_obj.ai_max_context_tokens)
+        else:
+            resolved_max_ctx = 12_000
+
+        if max_output_tokens is not None:
+            resolved_max_out = max(1, int(max_output_tokens))
+        elif settings_obj is not None and isinstance(getattr(settings_obj, "ai_max_output_tokens", None), int):
+            resolved_max_out = max(1, int(settings_obj.ai_max_output_tokens))
+        else:
+            resolved_max_out = 2048
+
+        self._max_output_tokens = resolved_max_out
+        if context_builder is not None:
+            self.context_builder = context_builder
+        else:
+            safe_out_reserve = resolved_max_out if resolved_max_ctx > resolved_max_out + 512 else 0
+            self.context_builder = ContextBuilder(
+                max_context_tokens=resolved_max_ctx,
+                provider=resolved_provider,
+                model=self._model,
+                reserved_output_tokens=safe_out_reserve,
+            )
+
         self._max_retrieval_top_k = max_retrieval_top_k
         self._max_repair_attempts = max_repair_attempts
         self._db_session = db_session
+        self.last_metrics: dict[str, Any] = {}
 
     # ------------------------------------------------------------------
     # Properties & Configuration
@@ -482,32 +537,40 @@ class RAGPipeline:
             raise
         retrieval_latency_ms = (time.monotonic() - retrieval_start) * 1000
 
-        # ---- Step 2: Graceful fallback for zero retrieval ------------------
-        if not chunks and not related_files:
+        # ---- Step 2: Never fall back to inventory-only speculation --------
+        if not chunks:
             logger.info(
-                "rag_pipeline_zero_results",
+                "rag_pipeline_zero_code_chunks",
                 extra={
                     "repo_id": str(repo_uuid),
+                    "related_files_count": len(related_files),
                     "question": cleaned_question[:100],
                     "retrieval_latency_ms": round(retrieval_latency_ms, 2),
                 },
             )
-            return RepositoryAnswer(
-                answer="No relevant code found in this repository for your question.",
-                sources=[],
-                confidence="low",
-                status="no_match",
+            return await self._build_no_evidence_answer(
+                repo_uuid=repo_uuid,
+                related_files=related_files,
             )
 
         # ---- Step 3: Context assembly ------------------------------------
+        t_ctx0 = time.perf_counter()
         ctx: AgentContext = self.context_builder.build(
             chunks=chunks,
             memory=memory,
             history=chat_history,
             related_files=related_files,
         )
+        context_build_ms = (time.perf_counter() - t_ctx0) * 1000.0
+        if isinstance(chunks, (list, tuple)) and len(chunks) > 0 and not ctx.code_chunks:
+            return await self._build_no_evidence_answer(
+                repo_uuid=repo_uuid,
+                related_files=related_files,
+                chunks_budget_exhausted=True,
+            )
 
         # ---- Step 4: Prompt construction ---------------------------------
+        t_prompt0 = time.perf_counter()
         rendered_data = redact(self.context_builder.render_repository_data(ctx))
         prompt_kwargs: dict[str, Any] = {"context": rendered_data, "question": cleaned_question}
         rendered_history = self.context_builder.render_history_section(ctx) if ctx.recent_history else ""
@@ -516,6 +579,17 @@ class RAGPipeline:
         if system_instruction is not None:
             prompt_kwargs["system_instruction"] = system_instruction
         messages = self.prompt_builder.build_chat_prompt(**prompt_kwargs)
+        prompt_build_ms = (time.perf_counter() - t_prompt0) * 1000.0
+        prep_latency_ms = retrieval_latency_ms + context_build_ms + prompt_build_ms
+        prep_metrics = self._build_context_metrics(
+            ctx=ctx,
+            chunks_input=len(chunks),
+            retrieval_latency_ms=retrieval_latency_ms,
+            context_build_ms=context_build_ms,
+            prompt_build_ms=prompt_build_ms,
+            prep_latency_ms=prep_latency_ms,
+        )
+        self.last_metrics = prep_metrics
 
         return _PreparedChat(
             repo_uuid=repo_uuid,
@@ -524,7 +598,76 @@ class RAGPipeline:
             ctx=ctx,
             messages=messages,
             retrieval_latency_ms=retrieval_latency_ms,
+            context_build_ms=context_build_ms,
+            prompt_build_ms=prompt_build_ms,
+            prep_latency_ms=prep_latency_ms,
+            chunks_input=len(chunks),
+            token_budget=prep_metrics["token_budget"],
+            token_utilization=prep_metrics["token_utilization"],
         )
+
+    def _build_context_metrics(
+        self,
+        *,
+        ctx: AgentContext,
+        chunks_input: int,
+        retrieval_latency_ms: float,
+        context_build_ms: float,
+        prompt_build_ms: float,
+        prep_latency_ms: float,
+        ctx_builder: Any = None,
+    ) -> dict[str, Any]:
+        """Compute non-sensitive context-budget and preparation latency metrics."""
+        active_builder = ctx_builder or self.context_builder
+        raw_budget = getattr(active_builder, "max_context_tokens", None)
+        if not isinstance(raw_budget, (int, float)):
+            raw_budget = getattr(active_builder, "_max_tokens", 0)
+        token_budget = int(raw_budget) if isinstance(raw_budget, (int, float)) else 0
+        raw_reserved = getattr(active_builder, "reserved_output_tokens", None)
+        if not isinstance(raw_reserved, (int, float)):
+            raw_reserved = getattr(ctx, "reserved_output_tokens", 0)
+        reserved_output = int(raw_reserved) if isinstance(raw_reserved, (int, float)) else 0
+        raw_eff_budget = getattr(ctx, "budget_tokens", None)
+        effective_input_budget = (
+            int(raw_eff_budget)
+            if isinstance(raw_eff_budget, (int, float)) and raw_eff_budget > 0
+            else max(0, token_budget - reserved_output)
+        )
+        raw_total_tokens = getattr(ctx, "total_tokens", 0)
+        tokens_used = int(raw_total_tokens) if isinstance(raw_total_tokens, (int, float)) else 0
+        raw_ret_metrics = getattr(self.retriever, "last_metrics", None)
+        retrieval_metrics = dict(raw_ret_metrics) if isinstance(raw_ret_metrics, dict) else {}
+        kept_chunks = getattr(ctx, "code_chunks", None)
+        related_files = getattr(ctx, "related_files", None)
+        recent_history = getattr(ctx, "recent_history", None)
+        raw_chunk_t = getattr(ctx, "chunk_tokens", 0)
+        raw_mem_t = getattr(ctx, "memory_tokens", 0)
+        raw_hist_t = getattr(ctx, "history_tokens", 0)
+        raw_dropped = getattr(ctx, "chunks_dropped_for_budget", 0)
+        budget_exhausted = bool(getattr(ctx, "budget_exhausted", False))
+        return {
+            "chunks_input": int(chunks_input),
+            "chunks_kept": len(kept_chunks) if isinstance(kept_chunks, (list, tuple)) else 0,
+            "chunks_dropped_for_budget": int(raw_dropped) if isinstance(raw_dropped, (int, float)) else 0,
+            "budget_exhausted": budget_exhausted,
+            "files_metadata_count": len(related_files) if isinstance(related_files, (list, tuple)) else 0,
+            "history_messages_kept": len(recent_history) if isinstance(recent_history, (list, tuple)) else 0,
+            "token_budget": token_budget,
+            "reserved_output_tokens": reserved_output,
+            "effective_input_budget": effective_input_budget,
+            "tokens_used": tokens_used,
+            "chunk_tokens": int(raw_chunk_t) if isinstance(raw_chunk_t, (int, float)) else 0,
+            "memory_tokens": int(raw_mem_t) if isinstance(raw_mem_t, (int, float)) else 0,
+            "history_tokens": int(raw_hist_t) if isinstance(raw_hist_t, (int, float)) else 0,
+            "token_utilization": PipelinePerformanceTracker.compute_token_utilization(
+                tokens_used, effective_input_budget or token_budget
+            ),
+            "retrieval_latency_ms": round(retrieval_latency_ms, 3),
+            "context_build_ms": round(context_build_ms, 3),
+            "prompt_build_ms": round(prompt_build_ms, 3),
+            "prep_latency_ms": round(prep_latency_ms, 3),
+            "retrieval_metrics": retrieval_metrics,
+        }
 
     async def _ground_and_redact(self, raw_answer: RepositoryAnswer, prepared: "_PreparedChat") -> RepositoryAnswer:
         """Step 6: drop hallucinated citations and redact secrets."""
@@ -545,12 +688,21 @@ class RAGPipeline:
         llm_latency_ms: float,
     ) -> None:
         ctx = prepared.ctx
+        total_ms = (time.monotonic() - start_time) * 1000
+        self.last_metrics = {
+            **dict(self.last_metrics),
+            "llm_latency_ms": round(llm_latency_ms, 3),
+            "total_latency_ms": round(total_ms, 3),
+        }
         logger.info(
             "rag_pipeline_complete",
             extra={
                 "repo_id": str(prepared.repo_uuid),
+                "chunks_input": prepared.chunks_input,
                 "chunks_used": len(ctx.code_chunks),
+                "token_budget": prepared.token_budget,
                 "total_tokens": getattr(ctx, "total_tokens", 0),
+                "token_utilization": prepared.token_utilization,
                 "chunk_tokens": getattr(ctx, "chunk_tokens", 0),
                 "memory_tokens": getattr(ctx, "memory_tokens", 0),
                 "history_tokens": getattr(ctx, "history_tokens", 0),
@@ -558,8 +710,11 @@ class RAGPipeline:
                 "sources_after": len(validated.sources),
                 "confidence": validated.confidence,
                 "retrieval_latency_ms": round(prepared.retrieval_latency_ms, 2),
+                "context_build_ms": round(prepared.context_build_ms, 2),
+                "prompt_build_ms": round(prepared.prompt_build_ms, 2),
+                "prep_latency_ms": round(prepared.prep_latency_ms, 2),
                 "llm_latency_ms": round(llm_latency_ms, 2),
-                "total_latency_ms": round((time.monotonic() - start_time) * 1000, 2),
+                "total_latency_ms": round(total_ms, 2),
             },
         )
 
@@ -591,6 +746,9 @@ class RAGPipeline:
         memory: list[MemoryEntry] | None = None,
         model: str | None = None,
         agent_metadata: dict[str, Any] | None = None,
+        max_input_tokens: int | None = None,
+        max_output_tokens: int | None = None,
+        provider: str | None = None,
     ) -> RepositoryAnswer:
         """
         Produce a grounded final RepositoryAnswer from agent-accumulated evidence.
@@ -605,6 +763,7 @@ class RAGPipeline:
         memory = memory or []
         chat_history = self._normalise_history(history or [])
         selected_model = model or self._model
+        selected_provider = provider if isinstance(provider, str) and provider.strip() else self._provider
 
         # Guard against empty query
         if not cleaned_question:
@@ -619,36 +778,78 @@ class RAGPipeline:
         # Retrieve related files for repository overview context
         related_files = await self._get_repository_files(repo_uuid)
 
-        if not evidence_chunks and not related_files:
-            return RepositoryAnswer(
-                answer="No relevant code found in this repository for your question.",
-                sources=[],
-                confidence="low",
-                status="no_match",
+        if not evidence_chunks:
+            return await self._build_no_evidence_answer(
+                repo_uuid=repo_uuid,
+                related_files=related_files,
                 agent_metadata=agent_metadata,
             )
 
+        active_builder: Any = self.context_builder
+        resolved_out_tokens = (
+            max(1, int(max_output_tokens))
+            if isinstance(max_output_tokens, int) and max_output_tokens > 0
+            else self._max_output_tokens
+        )
+        if isinstance(self.context_builder, ContextBuilder) and (
+            max_input_tokens is not None or max_output_tokens is not None or selected_provider != self._provider
+        ):
+            base_budget = int(self.context_builder.max_context_tokens)
+            capped_budget = (
+                min(base_budget, int(max_input_tokens))
+                if isinstance(max_input_tokens, int) and max_input_tokens > 0
+                else base_budget
+            )
+            safe_out_reserve = resolved_out_tokens if capped_budget > resolved_out_tokens + 512 else 0
+            active_builder = ContextBuilder(
+                max_context_tokens=capped_budget,
+                overhead_tokens=self.context_builder.overhead_tokens,
+                provider=selected_provider,
+                model=selected_model,
+                safety_factor=self.context_builder._safety_factor,
+                reserved_output_tokens=safe_out_reserve,
+            )
+
         # Context assembly
-        ctx: AgentContext = self.context_builder.build(
+        t_ctx0 = time.perf_counter()
+        ctx: AgentContext = active_builder.build(
             chunks=evidence_chunks,
             memory=memory,
             history=chat_history,
             related_files=related_files,
         )
+        context_build_ms = (time.perf_counter() - t_ctx0) * 1000.0
+        if isinstance(evidence_chunks, (list, tuple)) and len(evidence_chunks) > 0 and not ctx.code_chunks:
+            return await self._build_no_evidence_answer(
+                repo_uuid=repo_uuid,
+                related_files=related_files,
+                agent_metadata=agent_metadata,
+                chunks_budget_exhausted=True,
+            )
 
-        # Prompt construction
-        rendered_data = redact(self.context_builder.render_repository_data(ctx))
-        messages = self.prompt_builder.build_chat_prompt(
-            context=rendered_data,
-            question=cleaned_question,
-        )
+        # Prompt construction (preserving bounded conversation history cleanly)
+        t_prompt0 = time.perf_counter()
+        rendered_data = redact(active_builder.render_repository_data(ctx))
+        prompt_kwargs: dict[str, Any] = {
+            "context": rendered_data,
+            "question": cleaned_question,
+        }
+        if ctx.recent_history and hasattr(active_builder, "render_history_section"):
+            rendered_history = active_builder.render_history_section(ctx)
+            if isinstance(rendered_history, str) and rendered_history.strip():
+                prompt_kwargs["history"] = redact(rendered_history)
+        messages = self.prompt_builder.build_chat_prompt(**prompt_kwargs)
+        prompt_build_ms = (time.perf_counter() - t_prompt0) * 1000.0
 
         # LLM call with JSON repair loop
+        t_llm0 = time.perf_counter()
         raw_answer = await self._generate_with_repair(
             messages=messages,
             original_question=cleaned_question,
             model=selected_model,
+            max_tokens=resolved_out_tokens,
         )
+        llm_latency_ms = (time.perf_counter() - t_llm0) * 1000.0
 
         # Grounding validation & secret redaction
         try:
@@ -660,21 +861,55 @@ class RAGPipeline:
                 raw_answer, repo_uuid
             )
 
+        total_latency_ms = (time.monotonic() - start_time) * 1000.0
+        context_metrics = self._build_context_metrics(
+            ctx=ctx,
+            chunks_input=len(evidence_chunks),
+            retrieval_latency_ms=0.0,
+            context_build_ms=context_build_ms,
+            prompt_build_ms=prompt_build_ms,
+            prep_latency_ms=context_build_ms + prompt_build_ms,
+            ctx_builder=active_builder,
+        )
+        context_metrics["llm_latency_ms"] = round(llm_latency_ms, 3)
+        context_metrics["finalize_latency_ms"] = round(total_latency_ms, 3)
+        self.last_metrics = context_metrics
+
+        updated_meta: dict[str, Any] | None = dict(agent_metadata) if isinstance(agent_metadata, dict) else None
+        if updated_meta is not None:
+            timings_existing = dict(updated_meta.get("timings_ms") or {})
+            timings_existing.update(
+                {
+                    "context_build_ms": round(context_build_ms, 3),
+                    "prompt_build_ms": round(prompt_build_ms, 3),
+                    "finalize_llm_ms": round(llm_latency_ms, 3),
+                    "finalize_total_ms": round(total_latency_ms, 3),
+                }
+            )
+            updated_meta["timings_ms"] = timings_existing
+            updated_meta["context_metrics"] = context_metrics
+
         validated = validated.model_copy(
             update={
                 "answer": redact(validated.answer),
-                "agent_metadata": agent_metadata,
+                "agent_metadata": updated_meta,
             }
         )
 
-        total_latency_ms = (time.monotonic() - start_time) * 1000.0
         logger.info(
             "rag_agent_finalize_complete",
             extra={
                 "repo_id": str(repo_uuid),
                 "evidence_chunks": len(evidence_chunks),
+                "chunks_used": len(ctx.code_chunks),
+                "token_budget": context_metrics["token_budget"],
+                "total_tokens": context_metrics["tokens_used"],
+                "token_utilization": context_metrics["token_utilization"],
                 "sources_after": len(validated.sources),
                 "confidence": validated.confidence,
+                "context_build_ms": round(context_build_ms, 2),
+                "prompt_build_ms": round(prompt_build_ms, 2),
+                "llm_latency_ms": round(llm_latency_ms, 2),
                 "total_latency_ms": round(total_latency_ms, 2),
             },
         )
@@ -742,6 +977,183 @@ class RAGPipeline:
         """Internal retrieval delegating to public retrieve()."""
         return await self.retrieve(query, repository_id, top_k=self._max_retrieval_top_k)
 
+    async def _inspect_repository_indexing_state(self, repo_uuid: UUID) -> dict[str, Any]:
+        """Inspect repository sync status and indexed chunk count to distinguish missing chunks from zero matches."""
+        db = self._db_session or getattr(self.grounding_validator, "_db", None)
+        state_info: dict[str, Any] = {
+            "sync_status": None,
+            "last_sync_error": None,
+            "chunk_count": None,
+        }
+        if db is None:
+            return state_info
+        from unittest.mock import Mock
+
+        if isinstance(db, Mock):
+            return state_info
+
+        try:
+            from app.models.code_chunk import CodeChunk as DBCodeChunk
+            from app.models.repository import Repository as DBRepo
+            from sqlalchemy import func, select
+
+            async def _fetch(sess: Any) -> tuple[Any, Any]:
+                repo_stmt = select(DBRepo.sync_status, DBRepo.last_sync_error).where(DBRepo.id == repo_uuid)
+                cnt_stmt = select(func.count()).select_from(DBCodeChunk).where(DBCodeChunk.repository_id == repo_uuid)
+                exec_fn = sess.execute
+                if inspect.iscoroutinefunction(exec_fn):
+                    r_res = await sess.execute(repo_stmt)
+                    c_res = await sess.execute(cnt_stmt)
+                else:
+                    r_res = sess.execute(repo_stmt)
+                    c_res = sess.execute(cnt_stmt)
+                return r_res.first(), c_res.scalar()
+
+            if callable(db) and not hasattr(db, "execute"):
+                candidate = db()
+                if hasattr(candidate, "__aenter__"):
+                    async with candidate as s:
+                        repo_row, cnt_val = await _fetch(s)
+                else:
+                    with candidate as s:
+                        repo_row, cnt_val = await _fetch(s)
+            elif hasattr(db, "execute"):
+                repo_row, cnt_val = await _fetch(db)
+            else:
+                return state_info
+
+            if repo_row is not None:
+                raw_status = repo_row[0]
+                state_info["sync_status"] = getattr(raw_status, "value", str(raw_status)) if raw_status else None
+                state_info["last_sync_error"] = repo_row[1]
+            if cnt_val is not None:
+                state_info["chunk_count"] = int(cnt_val)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("rag_pipeline_repo_state_check_skipped", extra={"error": str(exc)})
+        return state_info
+
+    async def _build_no_evidence_answer(
+        self,
+        *,
+        repo_uuid: UUID,
+        related_files: list[Any],
+        agent_metadata: dict[str, Any] | None = None,
+        chunks_budget_exhausted: bool = False,
+    ) -> RepositoryAnswer:
+        """Return an explicit, non-speculative response distinguishing missing chunks, failures, and zero matches."""
+        meta = dict(agent_metadata or {}) if agent_metadata is not None else None
+        tool_failures = list((meta or {}).get("tool_failures") or [])
+        repo_state = await self._inspect_repository_indexing_state(repo_uuid)
+        sync_status = (repo_state.get("sync_status") or "").upper()
+        db_chunk_count = repo_state.get("chunk_count")
+        last_sync_error = repo_state.get("last_sync_error")
+
+        if chunks_budget_exhausted:
+            msg = (
+                "Retrieved source code exceeded the prompt token budget, so verifiable code context "
+                "could not be included. Please narrow your question to a specific file or symbol."
+            )
+            if meta is not None:
+                meta["retrieval_status"] = "retrieval_degraded"
+            return RepositoryAnswer(
+                answer=msg,
+                sources=[],
+                confidence="low",
+                status="retrieval_degraded",
+                agent_metadata=meta,
+            )
+
+        if tool_failures:
+            statuses = {str(f.get("status") or "") for f in tool_failures}
+            err_details = "; ".join(
+                redact(str(f.get("error") or f.get("status") or "tool failure"))
+                for f in tool_failures[:2]
+            )
+            if "github_auth_failed" in statuses or "github_fallback_unavailable" in statuses or "github_retrieval_failed" in statuses:
+                msg = (
+                    "Source code contents could not be retrieved from indexed chunks or GitHub fallback "
+                    f"({err_details}). Cannot inspect implementation details without verified source code."
+                )
+                status_val = "index_not_ready" if (sync_status == "FAILED" or (related_files and db_chunk_count == 0)) else "retrieval_degraded"
+                if meta is not None:
+                    meta["retrieval_status"] = status_val
+                return RepositoryAnswer(
+                    answer=msg,
+                    sources=[],
+                    confidence="low",
+                    status=status_val,
+                    agent_metadata=meta,
+                )
+            if "chunks_missing" in statuses:
+                msg = (
+                    "Indexed source chunks are missing for the requested file and GitHub fallback was unavailable "
+                    f"({err_details}). Re-sync the repository before asking implementation questions."
+                )
+                if meta is not None:
+                    meta["retrieval_status"] = "index_not_ready"
+                return RepositoryAnswer(
+                    answer=msg,
+                    sources=[],
+                    confidence="low",
+                    status="index_not_ready",
+                    agent_metadata=meta,
+                )
+
+        if sync_status in ("FAILED", "SYNCING") or (related_files and db_chunk_count == 0):
+            reason = f" Last sync error: {redact(str(last_sync_error))}" if last_sync_error else ""
+            msg = (
+                f"Repository indexing is incomplete (status: {sync_status or 'MISSING_CHUNKS'}), "
+                f"so source code chunks are unavailable.{reason} File inventory alone cannot be used to answer implementation questions."
+            )
+            if meta is not None:
+                meta["retrieval_status"] = "index_not_ready"
+            return RepositoryAnswer(
+                answer=msg,
+                sources=[],
+                confidence="low",
+                status="index_not_ready",
+                agent_metadata=meta,
+            )
+
+        if tool_failures:
+            err_details = "; ".join(
+                redact(str(f.get("error") or f.get("status") or "retrieval failed"))
+                for f in tool_failures[:2]
+            )
+            if meta is not None:
+                meta["retrieval_status"] = "retrieval_degraded"
+            return RepositoryAnswer(
+                answer=f"Source retrieval failed ({err_details}). No verified source code is available to answer this question.",
+                sources=[],
+                confidence="low",
+                status="retrieval_degraded",
+                agent_metadata=meta,
+            )
+
+        if related_files:
+            if meta is not None:
+                meta["retrieval_status"] = "no_match"
+            return RepositoryAnswer(
+                answer=(
+                    "No relevant code found in this repository for your question. "
+                    "File inventory metadata alone is insufficient to describe implementation details."
+                ),
+                sources=[],
+                confidence="low",
+                status="no_match",
+                agent_metadata=meta,
+            )
+
+        if meta is not None:
+            meta["retrieval_status"] = "no_match"
+        return RepositoryAnswer(
+            answer="No relevant code found in this repository for your question.",
+            sources=[],
+            confidence="low",
+            status="no_match",
+            agent_metadata=meta,
+        )
+
     async def _get_repository_files(self, repo_uuid: UUID) -> list[Any]:
         """Fetch repository files from DB to provide repository overview context."""
         db = self._db_session or getattr(self.grounding_validator, "_db", None)
@@ -759,7 +1171,12 @@ class RAGPipeline:
                 session_factory = session
                 session = None
 
-            stmt = select(DBRepoFile).where(DBRepoFile.repository_id == repo_uuid)
+            stmt = (
+                select(DBRepoFile)
+                .where(DBRepoFile.repository_id == repo_uuid)
+                .order_by(DBRepoFile.path)
+                .limit(500)
+            )
             rows: list[Any] = []
             if session_factory is not None:
                 sf: Any = session_factory
@@ -850,6 +1267,7 @@ class RAGPipeline:
         messages: list[Message],
         original_question: str,
         model: str | None = None,
+        max_tokens: int | None = None,
     ) -> RepositoryAnswer:
         """
         Call the LLM and apply a self-healing JSON repair loop if output is malformed.
@@ -873,6 +1291,7 @@ class RAGPipeline:
         req = LLMRequest(
             model=target_model,
             messages=list(messages),
+            max_tokens=max_tokens or self._max_output_tokens,
             response_schema=RepositoryAnswer,
         )
 

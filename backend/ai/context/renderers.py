@@ -44,6 +44,13 @@ def render_repository_data(ctx: AgentContext) -> str:
 
     # ---- Repository files & structure -----------------------------------
     if ctx.related_files:
+        if not ctx.code_chunks:
+            sections.append(
+                "SOURCE EVIDENCE STATUS: UNVERIFIED_INVENTORY_ONLY\n"
+                "------------------------------------------------\n"
+                "No verified source code chunks are present. Never claim, infer, or guess "
+                "imports, functions, routes, middleware, models, or dependencies from filenames alone."
+            )
         total_lines = sum(f.line_count for f in ctx.related_files)
         file_lines = [
             "REPOSITORY OVERVIEW & FILE INVENTORY:",

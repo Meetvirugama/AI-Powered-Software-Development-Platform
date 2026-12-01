@@ -117,6 +117,10 @@ class AgentContext:
     memory_tokens: int = 0
     history_tokens: int = 0
     overhead_tokens: int = 0
+    budget_tokens: int = 0
+    reserved_output_tokens: int = 0
+    chunks_dropped_for_budget: int = 0
+    budget_exhausted: bool = False
 
     @property
     def is_empty(self) -> bool:
@@ -131,6 +135,10 @@ class AgentContext:
             "memory_tokens": self.memory_tokens,
             "history_tokens": self.history_tokens,
             "overhead_tokens": self.overhead_tokens,
+            "budget_tokens": self.budget_tokens,
+            "reserved_output_tokens": self.reserved_output_tokens,
+            "chunks_dropped_for_budget": self.chunks_dropped_for_budget,
+            "budget_exhausted": self.budget_exhausted,
             "code_chunks_count": len(self.code_chunks),
             "memory_chunks_count": len(self.memory_chunks),
             "recent_history_count": len(self.recent_history),

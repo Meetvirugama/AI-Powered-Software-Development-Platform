@@ -98,6 +98,10 @@ class InMemoryRetrievalCache(RetrievalCache):
         value: Any,
         ttl_seconds: int | None = None,
     ) -> bool:
+        if value is None or (isinstance(value, list) and not value):
+            return False
+        if isinstance(value, dict) and (value.get("error") or value.get("degraded") or value.get("incomplete")):
+            return False
         self._lru.set(key, value)
         return True
 
@@ -110,18 +114,30 @@ class InMemoryRetrievalCache(RetrievalCache):
             return True
         return False
 
-    async def invalidate_repository(self, repository_id: UUID | str) -> int:
-        if hasattr(self._lru, "invalidate_repository"):
-            return self._lru.invalidate_repository(repository_id)
-        # Fallback: scan keys in cache
+    async def invalidate_repository(
+        self,
+        repository_id: UUID | str,
+        new_index_version: str | None = None,
+    ) -> int:
         repo_str = str(repository_id)
+        if new_index_version is not None:
+            await set_repository_index_version_async(repo_str, new_index_version, None)
+        else:
+            await bump_repository_index_version_async(repo_str, None)
+
+        deleted = 0
+        if hasattr(self._lru, "invalidate_repository"):
+            deleted += int(self._lru.invalidate_repository(repository_id) or 0)
+
         to_del = [
             h for h, (_, val) in list(self._lru._cache.items())
-            if (isinstance(val, list) and val and getattr(val[0], "repository_id", None) == repo_str)
+            if (isinstance(val, list) and val and str(getattr(val[0], "repository_id", "")) == repo_str)
         ]
         for h in to_del:
             self._lru._cache.pop(h, None)
-        return len(to_del)
+            if hasattr(self._lru, "_key_map"):
+                self._lru._key_map.pop(h, None)
+        return deleted + len(to_del)
 
     def get_sync(self, key: str) -> Any | None:
         return self._lru.get(key)
@@ -218,6 +234,10 @@ class RetrievalResultCache(RetrievalCache):
         Serialize and cache retrieval results in Redis with TTL.
         """
         if not self._enabled or value is None:
+            return False
+        if isinstance(value, list) and not value:
+            return False
+        if isinstance(value, dict) and (value.get("error") or value.get("degraded") or value.get("incomplete")):
             return False
 
         try:
@@ -413,6 +433,10 @@ class TwoLevelRetrievalCache(RetrievalCache):
     ) -> bool:
         """Store result across both L1 and L2 caches."""
         if not self._enabled or value is None:
+            return False
+        if isinstance(value, list) and not value:
+            return False
+        if isinstance(value, dict) and (value.get("error") or value.get("degraded") or value.get("incomplete")):
             return False
 
         # Write to L1

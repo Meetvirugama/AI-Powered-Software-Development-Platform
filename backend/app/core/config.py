@@ -299,6 +299,7 @@ class Settings(BaseSettings):
     retention_days: int = 30
     embedding_max_requests_per_minute: int = 120
     embedding_max_concurrency: int = 5
+    embedding_batch_size: int = 100
 
     # --- Secure Sandbox & Runner Configuration (Issue #200 / F20) ---------
     sandbox_backend: str = "local"

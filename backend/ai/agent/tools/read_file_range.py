@@ -1,8 +1,9 @@
 """
 Repository Tool: read_file_range (task.md §10.2).
 
-Inspects a specific line range within an indexed repository file.
-Enforces path traversal protection, maximum 150-line spans, byte truncation, and secret redaction.
+Inspects a specific line range within a repository file using indexed chunks
+with deterministic path normalization, ambiguity protection, and authorized
+GitHub source fallback when chunks are missing or incomplete.
 """
 
 from __future__ import annotations
@@ -10,6 +11,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from app.core.secret_redaction import redact
 from app.models.code_chunk import CodeChunk as DBCodeChunk
 from app.models.repository_file import RepositoryFile as DBRepoFile
 from indexer.chunker import reconstruct_file_from_chunks
@@ -19,12 +21,16 @@ from ai.agent.db import run_db_query
 from ai.agent.errors import AgentToolExecutionError
 from ai.agent.policy import sanitize_relative_path, validate_line_range
 from ai.agent.schemas import AgentEvidenceItem, AgentToolContext, AgentToolResult
+from ai.agent.tools._source_resolution import (
+    fetch_github_fallback,
+    resolve_repository_file,
+)
 
 logger = logging.getLogger(__name__)
 
 TOOL_NAME = "read_file_range"
 TOOL_DESCRIPTION = (
-    "Read a specific line range from an indexed repository file. "
+    "Read a specific line range from a repository file (indexed chunks with GitHub fallback). "
     "Use this after search_code or get_symbol to inspect implementation details."
 )
 TOOL_PARAMETERS = {
@@ -47,12 +53,23 @@ TOOL_PARAMETERS = {
 }
 
 
+def _chunks_cover_span(chunks: list[Any], start_line: int, end_line: int) -> bool:
+    """Return True if at least one chunk overlaps `[start_line..end_line]`."""
+    for c in chunks:
+        s_ln = getattr(c, "start_line", None)
+        e_ln = getattr(c, "end_line", None)
+        if isinstance(s_ln, int) and isinstance(e_ln, int):
+            if e_ln >= start_line and s_ln <= end_line:
+                return True
+    return False
+
+
 async def run_read_file_range(
     call_id: str,
     arguments: dict[str, Any],
     context: AgentToolContext,
 ) -> AgentToolResult:
-    """Execute line-bounded file reading using indexed repository chunks."""
+    """Execute line-bounded file reading with indexed chunk reconstruction and GitHub fallback."""
     raw_path = arguments.get("file_path", "")
     raw_start = arguments.get("start_line", 1)
     raw_end = arguments.get("end_line", 1)
@@ -61,99 +78,191 @@ async def run_read_file_range(
     start_line, end_line = validate_line_range(raw_start, raw_end)
 
     if context.db_session is None:
+        msg = "Database session unavailable; cannot access repository files or GitHub fallback."
         return AgentToolResult(
             call_id=call_id,
             tool_name=TOOL_NAME,
-            result={"file_path": clean_path, "content": None, "message": "Database session unavailable."},
-            is_error=False,
+            result={
+                "file_path": clean_path,
+                "content": None,
+                "status": "retrieval_error",
+                "message": msg,
+            },
+            is_error=True,
+            error_message=msg,
         )
 
     try:
-        # Step 1: Locate the file record in the repository
+        # Fast-path exact match preserves direct SQL lookup efficiency and unit mock compatibility
         stmt = select(DBRepoFile).where(
             DBRepoFile.repository_id == context.repository_id,
             DBRepoFile.path == clean_path,
         )
         file_record = await run_db_query(context.db_session, stmt, scalar_one=True)
-
-        # Fallback suffix check if exact match fails
-        if file_record is None and "/" in clean_path:
-            suffix = "/" + clean_path.split("/", 1)[1]
-            stmt_suffix = select(DBRepoFile).where(
-                DBRepoFile.repository_id == context.repository_id,
-                DBRepoFile.path.endswith(suffix),
-            )
-            file_record = await run_db_query(context.db_session, stmt_suffix, scalar_one=True)
+        repo_record = None
 
         if file_record is None:
-            return AgentToolResult(
-                call_id=call_id,
-                tool_name=TOOL_NAME,
-                result={
-                    "file_path": clean_path,
-                    "content": None,
-                    "message": f"File '{clean_path}' not found in indexed repository files.",
-                },
-                is_error=False,
+            resolution = await resolve_repository_file(
+                context.db_session,
+                context.repository_id,
+                clean_path,
             )
+            repo_record = resolution.repo_record
+            if resolution.is_ambiguous:
+                msg = (
+                    f"File path '{clean_path}' is ambiguous and matches multiple repository files: "
+                    + ", ".join(resolution.ambiguity_candidates)
+                )
+                return AgentToolResult(
+                    call_id=call_id,
+                    tool_name=TOOL_NAME,
+                    result={
+                        "file_path": clean_path,
+                        "content": None,
+                        "status": "ambiguous_path",
+                        "candidates": resolution.ambiguity_candidates,
+                        "message": msg,
+                    },
+                    is_error=True,
+                    error_message=msg,
+                )
+            file_record = resolution.file_record
 
-        # Step 2: Fetch indexed chunks for this file
-        stmt_chunks = (
-            select(DBCodeChunk)
-            .where(
-                DBCodeChunk.repository_id == context.repository_id,
-                DBCodeChunk.file_id == file_record.id,
+        chunks: list[Any] = []
+        if file_record is not None:
+            stmt_chunks = (
+                select(DBCodeChunk)
+                .where(
+                    DBCodeChunk.repository_id == context.repository_id,
+                    DBCodeChunk.file_id == file_record.id,
+                )
+                .order_by(DBCodeChunk.start_line)
             )
-            .order_by(DBCodeChunk.start_line)
-        )
-        chunks = await run_db_query(context.db_session, stmt_chunks, scalar_one=False)
+            chunks = list(await run_db_query(context.db_session, stmt_chunks, scalar_one=False) or [])
 
-        if not chunks:
-            return AgentToolResult(
-                call_id=call_id,
-                tool_name=TOOL_NAME,
-                result={
-                    "file_path": file_record.path,
-                    "content": "",
-                    "message": f"No indexed content available for file '{file_record.path}'.",
-                },
-                is_error=False,
-            )
+            total_lines = int(getattr(file_record, "line_count", 0) or 0)
+            target_end = min(end_line, total_lines) if total_lines > 0 else end_line
 
-        # Step 3: Reconstruct text for requested line range without overlap duplication
-        reconstructed = reconstruct_file_from_chunks(
-            chunks,
+            if total_lines > 0 and start_line > total_lines:
+                msg = f"Requested start_line {start_line} exceeds file length ({total_lines} lines) for '{file_record.path}'."
+                return AgentToolResult(
+                    call_id=call_id,
+                    tool_name=TOOL_NAME,
+                    result={
+                        "file_path": file_record.path,
+                        "start_line": start_line,
+                        "end_line": end_line,
+                        "total_file_lines": total_lines,
+                        "status": "line_range_out_of_bounds",
+                        "message": msg,
+                    },
+                    is_error=True,
+                    error_message=msg,
+                )
+
+            if chunks and _chunks_cover_span(chunks, start_line, target_end):
+                reconstructed = redact(
+                    reconstruct_file_from_chunks(
+                        chunks,
+                        start_line=start_line,
+                        end_line=end_line,
+                    )
+                )
+                if reconstructed or (total_lines == 0):
+                    actual_end = target_end if total_lines > 0 else end_line
+                    evidence = [
+                        AgentEvidenceItem(
+                            repository_id=str(context.repository_id),
+                            source_type="file_read",
+                            file_path=file_record.path,
+                            start_line=start_line,
+                            end_line=max(start_line, actual_end),
+                            content=reconstructed,
+                            file_id=str(file_record.id),
+                            tool_name=TOOL_NAME,
+                            retrieval_source="db_chunk",
+                            total_file_lines=total_lines,
+                        )
+                    ]
+                    return AgentToolResult(
+                        call_id=call_id,
+                        tool_name=TOOL_NAME,
+                        result={
+                            "file_path": file_record.path,
+                            "start_line": start_line,
+                            "end_line": actual_end,
+                            "content": reconstructed,
+                            "total_file_lines": total_lines,
+                            "retrieval_source": "db_chunk",
+                        },
+                        evidence=evidence,
+                        is_error=False,
+                    )
+
+        # Missing file record, missing chunks, or uncovered span -> authorized GitHub fallback
+        resolved_db_path = getattr(file_record, "path", None) if file_record is not None else None
+        fb = await fetch_github_fallback(
+            context,
+            file_path=clean_path,
             start_line=start_line,
             end_line=end_line,
+            repo_record=repo_record,
+            resolved_db_path=resolved_db_path,
         )
-
-        evidence = [
-            AgentEvidenceItem(
-                repository_id=str(context.repository_id),
-                source_type="file_read",
-                file_path=file_record.path,
-                start_line=start_line,
-                end_line=end_line,
-                content=reconstructed,
-                file_id=str(file_record.id),
+        if fb.ok:
+            ev_path = resolved_db_path or fb.file_path
+            evidence = [
+                AgentEvidenceItem(
+                    repository_id=str(context.repository_id),
+                    source_type="file_read",
+                    file_path=ev_path,
+                    start_line=fb.start_line,
+                    end_line=max(fb.start_line, fb.end_line),
+                    content=fb.content or "",
+                    file_id=str(file_record.id) if file_record is not None else None,
+                    tool_name=TOOL_NAME,
+                    retrieval_source="github_fallback",
+                    total_file_lines=fb.total_file_lines,
+                )
+            ]
+            return AgentToolResult(
+                call_id=call_id,
                 tool_name=TOOL_NAME,
+                result={
+                    "file_path": ev_path,
+                    "start_line": fb.start_line,
+                    "end_line": fb.end_line,
+                    "content": fb.content or "",
+                    "total_file_lines": fb.total_file_lines,
+                    "retrieval_source": "github_fallback",
+                },
+                evidence=evidence,
+                is_error=False,
             )
-        ]
 
+        failure_status = (
+            "chunks_missing"
+            if (file_record is not None and not chunks and fb.status == "github_fallback_unavailable")
+            else fb.status
+        )
+        err_path = resolved_db_path or fb.file_path or clean_path
+        err_msg = fb.error_message or f"Source content unavailable for '{err_path}'."
         return AgentToolResult(
             call_id=call_id,
             tool_name=TOOL_NAME,
             result={
-                "file_path": file_record.path,
-                "start_line": start_line,
-                "end_line": end_line,
-                "content": reconstructed,
-                "total_file_lines": file_record.line_count,
+                "file_path": err_path,
+                "content": None,
+                "status": failure_status,
+                "chunks_missing": file_record is not None and not chunks,
+                "message": err_msg,
             },
-            evidence=evidence,
-            is_error=False,
+            is_error=True,
+            error_message=err_msg,
         )
 
+    except AgentToolExecutionError:
+        raise
     except Exception as exc:
         logger.error("agent_tool_read_file_range_failed", extra={"error": str(exc), "file": clean_path})
         raise AgentToolExecutionError(f"Failed to read file range: {exc}") from exc

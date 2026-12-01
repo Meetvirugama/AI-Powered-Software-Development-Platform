@@ -43,55 +43,63 @@ __all__ = ["LexicalRetriever"]
 
 _LEXICAL_SEARCH_SQL = text(
     """
-    WITH ranked AS (
+    WITH q AS (
         SELECT
-            id,
-            repository_id,
-            file_id,
-            symbol_id,
-            content,
-            token_count,
-            start_line,
-            end_line,
-            content_hash,
-            COALESCE(metadata->>'file_path', '') AS file_path,
-            COALESCE(
-                (SELECT cs.importance_score FROM code_symbols cs WHERE cs.id = code_chunks.symbol_id),
-                0.0
-            ) AS importance_score,
+            to_tsquery('simple', :code_tsquery) AS cq_and,
+            to_tsquery('simple', regexp_replace(:code_tsquery, '&', '|', 'g')) AS cq_or,
+            to_tsquery('english', :tsquery) AS eq_and,
+            to_tsquery('english', regexp_replace(:tsquery, '&', '|', 'g')) AS eq_or
+    ),
+    ranked AS (
+        SELECT
+            c.id,
+            c.repository_id,
+            c.file_id,
+            c.symbol_id,
+            c.content,
+            c.token_count,
+            c.start_line,
+            c.end_line,
+            c.content_hash,
+            COALESCE(c.metadata->>'file_path', '') AS file_path,
             (
                 CASE
-                    WHEN to_tsvector('simple', COALESCE(code_search_text, content)) @@ to_tsquery('simple', :code_tsquery)
-                    THEN ts_rank_cd(to_tsvector('simple', COALESCE(code_search_text, content)), to_tsquery('simple', :code_tsquery)) * 3.0
-                    WHEN to_tsvector('simple', COALESCE(code_search_text, content)) @@ to_tsquery('simple', regexp_replace(:code_tsquery, '&', '|', 'g'))
-                    THEN ts_rank_cd(to_tsvector('simple', COALESCE(code_search_text, content)), to_tsquery('simple', regexp_replace(:code_tsquery, '&', '|', 'g'))) * 2.0
-                    WHEN to_tsvector('english', content) @@ to_tsquery('english', :tsquery)
-                    THEN ts_rank_cd(to_tsvector('english', content), to_tsquery('english', :tsquery)) * 1.5
-                    ELSE ts_rank_cd(
-                        to_tsvector('english', content),
-                        to_tsquery('english', regexp_replace(:tsquery, '&', '|', 'g'))
-                    )
+                    WHEN to_tsvector('simple', COALESCE(c.code_search_text, c.content)) @@ q.cq_and
+                    THEN ts_rank_cd(to_tsvector('simple', COALESCE(c.code_search_text, c.content)), q.cq_and) * 3.0
+                    WHEN to_tsvector('simple', COALESCE(c.code_search_text, c.content)) @@ q.cq_or
+                    THEN ts_rank_cd(to_tsvector('simple', COALESCE(c.code_search_text, c.content)), q.cq_or) * 2.0
+                    WHEN to_tsvector('english', c.content) @@ q.eq_and
+                    THEN ts_rank_cd(to_tsvector('english', c.content), q.eq_and) * 1.5
+                    ELSE ts_rank_cd(to_tsvector('english', c.content), q.eq_or)
                 END
             ) AS rank
-        FROM code_chunks
+        FROM code_chunks c
+        CROSS JOIN q
         WHERE
-            repository_id = :repository_id
+            c.repository_id = :repository_id
             AND (
-                to_tsvector('simple', COALESCE(code_search_text, content)) @@ to_tsquery('simple', :code_tsquery)
-                OR to_tsvector('simple', COALESCE(code_search_text, content)) @@ to_tsquery('simple', regexp_replace(:code_tsquery, '&', '|', 'g'))
-                OR to_tsvector('english', content) @@ to_tsquery('english', :tsquery)
-                OR to_tsvector('english', content) @@ to_tsquery('english', regexp_replace(:tsquery, '&', '|', 'g'))
+                to_tsvector('simple', COALESCE(c.code_search_text, c.content)) @@ q.cq_and
+                OR to_tsvector('simple', COALESCE(c.code_search_text, c.content)) @@ q.cq_or
+                OR to_tsvector('english', c.content) @@ q.eq_and
+                OR to_tsvector('english', c.content) @@ q.eq_or
             )
     ),
+    top_ranked AS (
+        SELECT * FROM ranked
+        ORDER BY rank DESC, id ASC
+        LIMIT :top_k
+    ),
     max_rank AS (
-        SELECT COALESCE(NULLIF(MAX(rank), 0.0), 1.0) AS max_r FROM ranked
+        SELECT COALESCE(NULLIF(MAX(rank), 0.0), 1.0) AS max_r FROM top_ranked
     )
     SELECT
         r.*,
+        COALESCE(cs.importance_score, 0.0) AS importance_score,
         r.rank / m.max_r AS normalised_rank
-    FROM ranked r, max_rank m
+    FROM top_ranked r
+    CROSS JOIN max_rank m
+    LEFT JOIN code_symbols cs ON cs.id = r.symbol_id
     ORDER BY r.rank DESC, r.id ASC
-    LIMIT :top_k
     """
 )
 

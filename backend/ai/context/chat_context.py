@@ -23,7 +23,36 @@ HISTORY_BUDGET_SHARE = 0.3
 _MIN_COMPRESSED_CHUNK_TOKENS = 120
 
 
-def compress_chunk(chunk: Any, budget: int) -> Any | None:
+def _deduplicate_context_chunks(chunks: Sequence[Any]) -> list[Any]:
+    """Deduplicate context chunks sharing identical (file_path, start_line, end_line, content)."""
+    unique: list[Any] = []
+    seen: set[tuple[str, int, int, str]] = set()
+    for ch in chunks:
+        if isinstance(ch, str):
+            text = ch.strip()
+            if not text:
+                continue
+            key = ("__str__", 0, 0, text)
+            if key in seen:
+                continue
+            seen.add(key)
+            unique.append(ch)
+            continue
+        content = getattr(ch, "content", None)
+        if not isinstance(content, str) or not content.strip():
+            continue
+        fp = str(getattr(ch, "file_path", "") or "").replace("\\", "/").strip()
+        start_l = int(getattr(ch, "start_line", 1) or 1)
+        end_l = int(getattr(ch, "end_line", start_l) or start_l)
+        key = (fp, start_l, end_l, content.strip())
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(ch)
+    return unique
+
+
+def compress_chunk(chunk: Any, budget: int, *, encoding_name: str = "cl100k_base") -> Any | None:
     """Return a copy of ``chunk`` trimmed to whole leading lines that fit in ``budget`` tokens.
 
     Line numbers are adjusted so citations to the trimmed chunk stay accurate. Returns None
@@ -35,10 +64,10 @@ def compress_chunk(chunk: Any, budget: int) -> Any | None:
         return None
     lines = content.splitlines()
     kept: list[str] = []
-    header_budget = count_tokens(format_chunk(chunk).split("\n", 1)[0]) + 16
+    header_budget = count_tokens(format_chunk(chunk).split("\n", 1)[0], encoding_name=encoding_name) + 16
     used = header_budget
     for line in lines:
-        cost = count_tokens(line) + 1
+        cost = count_tokens(line, encoding_name=encoding_name) + 1
         if used + cost > budget:
             break
         kept.append(line)
@@ -80,17 +109,20 @@ def build_chat_context(
     memory: Sequence[MemoryEntry] | None = None,
     history: Sequence[ChatMessage | Mapping[str, Any] | Any] | None = None,
     related_files: Sequence[RepositoryFile] | None = None,
+    *,
+    encoding_name: str = "cl100k_base",
+    reserved_output_tokens: int = 0,
 ) -> AgentContext:
     """
     Assemble token-bounded AgentContext for repository chat.
 
     Steps:
-        1. Normalize and deduplicate memory entries by id.
+        1. Normalize and deduplicate memory entries and code chunks.
         2. Sort memory by created_at desc (most recent first).
-        3. Fit history, memory, and code chunks within available budget.
-        4. Calculate total tokens and return AgentContext.
+        3. Cap conversation history & memory so high-priority code chunks are not starved.
+        4. Fit code chunks (with leading-line compression fallback) and compute explicit budget telemetry.
     """
-    safe_chunks = list(chunks) if chunks is not None else []
+    safe_chunks = _deduplicate_context_chunks(chunks) if chunks is not None else []
     safe_memory = list(memory) if memory is not None else []
     safe_files = list(related_files) if related_files is not None else []
     safe_history = [ChatMessage.from_any(m) for m in (history or [])]
@@ -106,30 +138,49 @@ def build_chat_context(
     if safe_chunks:
         history_budget = int(available_budget * HISTORY_BUDGET_SHARE)
     history_tokens, history_kept = fit_history(
-        safe_history, history_budget, format_history_message
+        safe_history,
+        history_budget,
+        format_history_message,
+        encoding_name=encoding_name,
     )
     remaining_budget = max(0, available_budget - history_tokens)
 
+    # Guard memory against crowding out all code evidence when code chunks exist
+    memory_budget = remaining_budget
+    if safe_chunks and available_budget >= 400:
+        min_code_floor = max(200, int(available_budget * 0.4))
+        memory_budget = max(0, remaining_budget - min_code_floor)
     memory_tokens, memory_kept = fit_items(
-        deduped_memory, remaining_budget, format_memory
+        deduped_memory,
+        memory_budget,
+        format_memory,
+        encoding_name=encoding_name,
     )
     remaining_budget = max(0, remaining_budget - memory_tokens)
 
     chunk_tokens, chunks_kept = fit_items(
-        safe_chunks, remaining_budget, format_chunk
+        safe_chunks,
+        remaining_budget,
+        format_chunk,
+        encoding_name=encoding_name,
     )
     remaining_budget = max(0, remaining_budget - chunk_tokens)
 
-    # Context compression: the best-ranked chunk is the most likely to hold the answer. If it was
-    # skipped for being too large, include its leading lines instead of dropping it entirely.
+    # Context compression: ensure top-ranked relevant chunks are preserved cleanly instead of dropped.
     if safe_chunks and (not chunks_kept or chunks_kept[0] is not safe_chunks[0]):
-        compressed = compress_chunk(safe_chunks[0], remaining_budget)
-        if compressed is not None:
-            compressed_tokens = count_tokens(format_chunk(compressed))
-            if compressed_tokens <= remaining_budget:
-                chunks_kept = [compressed, *chunks_kept]
-                chunk_tokens += compressed_tokens
-                remaining_budget -= compressed_tokens
+        candidates = [safe_chunks[0]] if chunks_kept else safe_chunks[:3]
+        for candidate in candidates:
+            compressed = compress_chunk(candidate, remaining_budget, encoding_name=encoding_name)
+            if compressed is not None:
+                compressed_tokens = count_tokens(format_chunk(compressed), encoding_name=encoding_name)
+                if compressed_tokens <= remaining_budget:
+                    chunks_kept = [compressed, *chunks_kept]
+                    chunk_tokens += compressed_tokens
+                    remaining_budget -= compressed_tokens
+                    break
+
+    chunks_dropped = max(0, len(safe_chunks) - len(chunks_kept))
+    budget_exhausted = bool(safe_chunks and not chunks_kept)
 
     # ---- Step 5: Total token count --------------------------------------
     total = (
@@ -149,21 +200,40 @@ def build_chat_context(
         memory_tokens=memory_tokens,
         history_tokens=history_tokens,
         overhead_tokens=effective_overhead,
+        budget_tokens=max_tokens,
+        reserved_output_tokens=max(0, int(reserved_output_tokens)),
+        chunks_dropped_for_budget=chunks_dropped,
+        budget_exhausted=budget_exhausted,
     )
 
-    logger.info(
-        "context_built",
-        extra={
-            "total_tokens": total,
-            "max_tokens": max_tokens,
-            "chunks_in": len(safe_chunks),
-            "chunks_kept": len(chunks_kept),
-            "memory_in": len(safe_memory),
-            "memory_kept": len(memory_kept),
-            "history_messages": len(history_kept),
-            "related_files": len(safe_files),
-        },
-    )
+    if budget_exhausted:
+        logger.warning(
+            "context_budget_exhausted",
+            extra={
+                "total_tokens": total,
+                "max_tokens": max_tokens,
+                "reserved_output_tokens": reserved_output_tokens,
+                "chunks_in": len(safe_chunks),
+                "history_tokens": history_tokens,
+                "memory_tokens": memory_tokens,
+            },
+        )
+    else:
+        logger.debug(
+            "context_built",
+            extra={
+                "total_tokens": total,
+                "max_tokens": max_tokens,
+                "reserved_output_tokens": reserved_output_tokens,
+                "chunks_in": len(safe_chunks),
+                "chunks_kept": len(chunks_kept),
+                "chunks_dropped": chunks_dropped,
+                "memory_in": len(safe_memory),
+                "memory_kept": len(memory_kept),
+                "history_messages": len(history_kept),
+                "related_files": len(safe_files),
+            },
+        )
 
     return ctx
 

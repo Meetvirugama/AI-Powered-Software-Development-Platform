@@ -43,9 +43,10 @@ from app.core.redis import get_redis_async
 from app.models.github_installation import GitHubInstallation
 from app.models.repository import Repository, SyncStatus
 from app.core.secret_redaction import redact
+from app.core.stage_metrics import PipelinePerformanceTracker
 from app.models.sync_job import SYNC_ERROR_MAX_CHARS, SyncJob, SyncJobStage, SyncJobStatus
 from app.services.repository_sync import reconcile_stale_sync_jobs
-from indexer.incremental import IncrementalIndexer
+from indexer.incremental import IncrementalIndexer, IndexingError
 from scanner.walker import FileWalker
 
 logger = logging.getLogger(__name__)
@@ -63,6 +64,9 @@ __all__ = [
 def _user_facing_error(exc: BaseException) -> str:
     """Short, redacted failure reason safe to show in the UI (no tracebacks, no tokens)."""
     raw_message = str(exc).strip() or exc.__class__.__name__
+    if isinstance(exc, IndexingError):
+        message = raw_message.splitlines()[0]
+        return redact(f"{exc.__class__.__name__}: {message}")[:SYNC_ERROR_MAX_CHARS]
     if ("Remote branch" in raw_message and "not found" in raw_message) or "empty or branch" in raw_message:
         return "Repository is empty on GitHub (no commits or branch found). Push at least one commit to GitHub and click Sync again."
     if "is empty" in raw_message.lower():
@@ -280,6 +284,10 @@ async def process_sync_job(
               False if job encountered a retryable error or lock conflict.
     """
     settings = get_settings()
+    perf = PipelinePerformanceTracker(
+        "repository_sync",
+        slow_thresholds_ms={"github_download_ms": 15_000.0, "index_ms": 45_000.0, "total_ms": 60_000.0},
+    )
     clone_dir: Path | None = None
     assigned_worker = worker_id or f"sync-worker-{uuid.uuid4().hex[:8]}"
 
@@ -315,11 +323,22 @@ async def process_sync_job(
             )
             return True
 
-        # Step 2: Idempotency check — skip already indexed commit
+        # Step 2: Idempotency check — skip only commits that completed cleanly with persisted chunks
+        repo_synced_status = getattr(repo, "sync_status", None)
+        repo_file_count = getattr(repo, "file_count", None)
+        repo_chunk_count = getattr(repo, "chunk_count", None)
+        has_missing_chunks = (
+            isinstance(repo_file_count, int)
+            and repo_file_count > 0
+            and isinstance(repo_chunk_count, int)
+            and repo_chunk_count == 0
+        )
         if (
             not force
             and target_commit_sha
             and getattr(repo, "last_indexed_commit_sha", None) == target_commit_sha
+            and repo_synced_status == SyncStatus.SYNCED
+            and not has_missing_chunks
         ):
             logger.info(
                 "sync_skipped_already_indexed",
@@ -411,6 +430,9 @@ async def process_sync_job(
                 extra={"error": str(lock_exc)},
             )
 
+    scanned_files: list[Any] = []
+    files_by_category: dict[str, int] = {}
+
     try:
         # Step 4: Transition to RUNNING and resolve GitHub Installation
         with SessionLocal() as db:
@@ -457,36 +479,37 @@ async def process_sync_job(
         # longer resolves (e.g. a remote default branch rename such as master -> main).
         head_sha = target_commit_sha
         if not head_sha:
-            try:
-                live_sha = await github_service.get_branch_head_sha(
-                    owner, name, branch, installation_id=installation_id
-                )
-                if isinstance(live_sha, str) and live_sha:
-                    head_sha = live_sha
-            except Exception as sha_exc:
-                logger.debug("sync_head_sha_lookup_skipped", extra={"error": str(sha_exc)})
+            with perf.measure("head_sha_ms"):
                 try:
-                    live_branch = await github_service.get_default_branch(
-                        owner, name, installation_id=installation_id
+                    live_sha = await github_service.get_branch_head_sha(
+                        owner, name, branch, installation_id=installation_id
                     )
-                    if isinstance(live_branch, str) and live_branch and live_branch != branch:
-                        logger.info(
-                            "sync_default_branch_changed",
-                            extra={"repo_id": str(repository_id), "old": branch, "new": live_branch},
+                    if isinstance(live_sha, str) and live_sha:
+                        head_sha = live_sha
+                except Exception as sha_exc:
+                    logger.debug("sync_head_sha_lookup_skipped", extra={"error": str(sha_exc)})
+                    try:
+                        live_branch = await github_service.get_default_branch(
+                            owner, name, installation_id=installation_id
                         )
-                        branch = live_branch
-                        with SessionLocal() as db:
-                            repo_row = db.get(Repository, repository_id)
-                            if repo_row is not None:
-                                repo_row.default_branch = live_branch
-                                db.commit()
-                        live_sha = await github_service.get_branch_head_sha(
-                            owner, name, branch, installation_id=installation_id
-                        )
-                        if isinstance(live_sha, str) and live_sha:
-                            head_sha = live_sha
-                except Exception as branch_exc:
-                    logger.debug("sync_default_branch_refresh_skipped", extra={"error": str(branch_exc)})
+                        if isinstance(live_branch, str) and live_branch and live_branch != branch:
+                            logger.info(
+                                "sync_default_branch_changed",
+                                extra={"repo_id": str(repository_id), "old": branch, "new": live_branch},
+                            )
+                            branch = live_branch
+                            with SessionLocal() as db:
+                                repo_row = db.get(Repository, repository_id)
+                                if repo_row is not None:
+                                    repo_row.default_branch = live_branch
+                                    db.commit()
+                            live_sha = await github_service.get_branch_head_sha(
+                                owner, name, branch, installation_id=installation_id
+                            )
+                            if isinstance(live_sha, str) and live_sha:
+                                head_sha = live_sha
+                    except Exception as branch_exc:
+                        logger.debug("sync_default_branch_refresh_skipped", extra={"error": str(branch_exc)})
 
         # Step 5: Shallow clone workspace
         temp_root = Path(tempfile.gettempdir()) / "ai_platform_workspaces"
@@ -505,14 +528,15 @@ async def process_sync_job(
             },
         )
 
-        await github_service.clone_repository(
-            installation_id=installation_id,
-            owner=owner,
-            repo=name,
-            branch=branch,
-            workspace_path=str(clone_dir),
-            archive_revision=head_sha,
-        )
+        with perf.measure("github_download_ms"):
+            await github_service.clone_repository(
+                installation_id=installation_id,
+                owner=owner,
+                repo=name,
+                branch=branch,
+                workspace_path=str(clone_dir),
+                archive_revision=head_sha,
+            )
 
         if (clone_dir / ".git").is_dir():
             git = await asyncio.create_subprocess_exec(
@@ -539,7 +563,8 @@ async def process_sync_job(
         )
         await _set_job_progress_async(job_id, stage=SyncJobStage.SCANNING.value)
         walker = FileWalker()
-        scanned_files = await asyncio.to_thread(walker.walk, str(clone_dir))
+        with perf.measure("walk_ms"):
+            scanned_files = await asyncio.to_thread(walker.walk, str(clone_dir))
         logger.info(
             "sync_worker_files_scanned",
             extra={"repo_id": str(repository_id), "file_count": len(scanned_files)},
@@ -588,10 +613,11 @@ async def process_sync_job(
             max_requests_per_minute=settings.embedding_max_requests_per_minute,
         )
 
+        emb_batch_size = min(max(1, int(getattr(settings, "embedding_batch_size", 100))), 100)
         if EmbeddingService is _DEFAULT_EMBEDDING_SERVICE and embedding_provider is not None:
             embedding_service: Any = CachedEmbeddingService(
                 provider=embedding_provider,
-                batch_size=100,
+                batch_size=emb_batch_size,
                 max_concurrency=settings.embedding_max_concurrency,
                 rate_limiter=rate_limiter,
                 redis_client=redis,
@@ -599,7 +625,7 @@ async def process_sync_job(
         else:
             embedding_service = EmbeddingService(
                 provider=embedding_provider,
-                batch_size=100,
+                batch_size=emb_batch_size,
                 max_concurrency=settings.embedding_max_concurrency,
                 rate_limiter=rate_limiter,
             )
@@ -643,16 +669,17 @@ async def process_sync_job(
                 )
 
             max_index_timeout = float(settings.sync_job_timeout_seconds)
-            stats = await asyncio.wait_for(
-                indexer.sync(
-                    repository_id=repository_id,
-                    scanned_files=scanned_files,
-                    root_path=str(clone_dir),
-                    job_id=job_id,
-                    progress_callback=_on_indexer_progress,
-                ),
-                timeout=max_index_timeout,
-            )
+            with perf.measure("index_ms"):
+                stats = await asyncio.wait_for(
+                    indexer.sync(
+                        repository_id=repository_id,
+                        scanned_files=scanned_files,
+                        root_path=str(clone_dir),
+                        job_id=job_id,
+                        progress_callback=_on_indexer_progress,
+                    ),
+                    timeout=max_index_timeout,
+                )
         except TimeoutError as timeout_exc:
             logger.error(
                 "sync_worker_indexing_timeout",
@@ -668,7 +695,58 @@ async def process_sync_job(
         if lost_ownership_event.is_set():
             raise RuntimeError(f"Sync worker {assigned_worker} lost lock ownership during indexing")
 
-        # Step 9: Mark completed only if repository and job still exist
+        stats_dict = {k: int(v) for k, v in (stats or {}).items() if isinstance(v, (int, float))}
+        files_failed = stats_dict.get("files_failed", 0)
+        embedding_failed = stats_dict.get("embedding_failed", 0)
+        chunk_persistence_failed = stats_dict.get("chunk_persistence_failed", 0)
+        chunks_failed = stats_dict.get("chunks_failed", 0)
+        files_chunked = stats_dict.get("files_chunked", 0)
+        chunks_persisted = stats_dict.get("chunks_persisted", 0)
+        chunks_generated = stats_dict.get("chunks_generated", 0)
+        if (
+            files_failed > 0
+            or embedding_failed > 0
+            or chunk_persistence_failed > 0
+            or chunks_failed > 0
+            or (files_chunked > 0 and chunks_persisted == 0)
+            or (chunks_generated > 0 and chunks_persisted < chunks_generated)
+        ):
+            raise IndexingError(
+                f"Indexing incomplete: {files_failed} file(s) and {chunks_failed} chunk(s) failed "
+                f"(persisted {chunks_persisted}/{chunks_generated} chunks).",
+                stats=stats_dict,
+            )
+
+        # Step 9: Invalidate retrieval cache, then mark completed if repository and job still exist
+        raw_idx_timings = getattr(indexer, "last_timings_ms", None)
+        indexer_timings = dict(raw_idx_timings) if isinstance(raw_idx_timings, dict) else {}
+        raw_emb_metrics = getattr(indexer, "last_embedding_metrics", None)
+        indexer_emb_metrics = dict(raw_emb_metrics) if isinstance(raw_emb_metrics, dict) else {}
+
+        with perf.measure("cache_invalidate_ms"):
+            try:
+                from ai.retrieval.cache import get_retrieval_cache
+                cache = get_retrieval_cache(redis_client=redis)
+                # Always unique: a forced re-sync of the *same* commit (e.g. after re-embedding) must
+                # still move cached retrieval results to a new version.
+                commit_part = (head_sha or target_commit_sha or "v")[:12]
+                new_version = f"{commit_part}-{int(time.time() * 1000)}"
+                deleted = await cache.invalidate_repository(repository_id, new_index_version=new_version)
+                logger.info(
+                    "sync_retrieval_cache_invalidated",
+                    extra={
+                        "repo_id": str(repository_id),
+                        "new_index_version": new_version,
+                        "deleted_keys": deleted,
+                    },
+                )
+            except Exception as cache_exc:
+                logger.warning(
+                    "sync_retrieval_cache_invalidation_warning",
+                    extra={"repo_id": str(repository_id), "error": str(cache_exc)},
+                )
+
+        t_finalize0 = time.perf_counter()
         with SessionLocal() as db:
             from app.repositories.repository_repository import RepositoryRepository
 
@@ -687,11 +765,6 @@ async def process_sync_job(
             job.finished_at = now
             job.error_message = None
             job.commit_sha = head_sha
-            job.stats = {
-                "files_scanned": len(scanned_files),
-                "files_by_category": files_by_category,
-                **{k: int(v) for k, v in (stats or {}).items() if isinstance(v, (int, float))},
-            }
             repo.sync_status = SyncStatus.SYNCED
             repo.last_synced_at = now
             repo.last_sync_error = None
@@ -699,30 +772,28 @@ async def process_sync_job(
                 repo.last_indexed_commit_sha = head_sha
                 repo.active_commit_sha = head_sha
             RepositoryRepository(db).refresh_repository_counts(repository_id)
+            perf.record_stage("db_finalize_ms", (time.perf_counter() - t_finalize0) * 1000.0)
+            combined_timings = {
+                **indexer_timings,
+                **{k: round(v, 3) for k, v in perf.stages_ms.items()},
+            }
+            combined_timings["total_sync_ms"] = round(perf.total_ms(), 3)
+            job.stats = {
+                "files_scanned": len(scanned_files),
+                "files_by_category": files_by_category,
+                **stats_dict,
+                "timings_ms": combined_timings,
+                "embedding_metrics": indexer_emb_metrics,
+            }
             db.commit()
 
-        # Step 9b: Invalidate distributed retrieval cache for repository
-        try:
-            from ai.retrieval.cache import get_retrieval_cache
-            cache = get_retrieval_cache(redis_client=redis)
-            # Always unique: a forced re-sync of the *same* commit (e.g. after re-embedding) must
-            # still move cached retrieval results to a new version.
-            commit_part = (head_sha or target_commit_sha or "v")[:12]
-            new_version = f"{commit_part}-{int(time.time() * 1000)}"
-            deleted = await cache.invalidate_repository(repository_id, new_index_version=new_version)
-            logger.info(
-                "sync_retrieval_cache_invalidated",
-                extra={
-                    "repo_id": str(repository_id),
-                    "new_index_version": new_version,
-                    "deleted_keys": deleted,
-                },
-            )
-        except Exception as cache_exc:
-            logger.warning(
-                "sync_retrieval_cache_invalidation_warning",
-                extra={"repo_id": str(repository_id), "error": str(cache_exc)},
-            )
+        for k, v in stats_dict.items():
+            perf.increment(k, int(v))
+        perf.set_meta("repo_id", str(repository_id))
+        perf.set_meta("job_id", str(job_id))
+        if indexer_emb_metrics:
+            perf.set_meta("embedding_metrics", indexer_emb_metrics)
+        perf.log_summary(event_name="sync_worker_performance_summary", debug_only=False)
 
         # Step 10: Publish event
         try:
@@ -767,16 +838,39 @@ async def process_sync_job(
             "sync_worker_job_failed",
             extra={"job_id": str(job_id), "error": str(exc), "worker_id": assigned_worker},
         )
+        user_error = _user_facing_error(exc)
+        exc_stats = getattr(exc, "stats", None)
         with SessionLocal() as db:
             repo = db.get(Repository, repository_id)
             job = db.get(SyncJob, job_id)
             if repo and job:
+                failure_stats: dict[str, Any] = {
+                    "files_scanned": len(scanned_files),
+                    "files_by_category": files_by_category,
+                }
+                if isinstance(exc_stats, dict):
+                    failure_stats.update(
+                        {k: int(v) for k, v in exc_stats.items() if isinstance(v, (int, float))}
+                    )
+                elif isinstance(job.stats, dict):
+                    failure_stats = {**job.stats, **failure_stats}
+
                 job.status = SyncJobStatus.FAILED
                 job.stage = SyncJobStage.FAILED.value
-                job.error_message = _user_facing_error(exc)
+                job.error_message = user_error
                 job.finished_at = datetime.now(timezone.utc)
+                job.stats = failure_stats
                 repo.sync_status = SyncStatus.FAILED
-                repo.last_sync_error = job.error_message
+                repo.last_sync_error = user_error[:512] if user_error else None
+                try:
+                    from app.repositories.repository_repository import RepositoryRepository
+
+                    RepositoryRepository(db).refresh_repository_counts(repository_id)
+                except Exception as count_exc:
+                    logger.warning(
+                        "sync_failure_count_refresh_skipped",
+                        extra={"repository_id": str(repository_id), "error": str(count_exc)},
+                    )
                 db.commit()
 
         try:

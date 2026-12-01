@@ -202,13 +202,15 @@ def reconstruct_file_from_chunks(
     max_ln = end_line if end_line is not None else max(line_map.keys())
     selected_numbers = [ln for ln in sorted(line_map.keys()) if min_ln <= ln <= max_ln]
     if not selected_numbers:
+        if start_line is not None or end_line is not None:
+            return ""
         selected_numbers = sorted(line_map.keys())
 
-    # Preserve blank lines between contiguous ranges within the reconstructed span
+    # Preserve genuine blank lines within the reconstructed span without inventing content
     output_lines: list[str] = []
     prev_ln: int | None = None
     for ln in selected_numbers:
-        if prev_ln is not None and ln > prev_ln + 1 and (ln - prev_ln) <= 20:
+        if prev_ln is not None and ln > prev_ln + 1 and (ln - prev_ln) <= 50:
             output_lines.extend([""] * (ln - prev_ln - 1))
         output_lines.append(line_map[ln])
         prev_ln = ln
@@ -920,4 +922,114 @@ class SymbolChunker:
                 )
             )
 
+        # Cover all remaining non-whitespace lines (e.g. JS/TS app.use, app.get, module.exports,
+        # initialization statements, callbacks, and trailing code outside extracted symbols)
+        # in bounded, non-overlapping gap chunks so complete source coverage is preserved.
+        total_lines = len(lines)
+        covered_lines: set[int] = set()
+        for ch in chunks:
+            c_start = max(1, int(getattr(ch, "start_line", 1) or 1))
+            c_end = min(total_lines, int(getattr(ch, "end_line", total_lines) or total_lines))
+            covered_lines.update(range(c_start, c_end + 1))
+
+        gap_chunks = self._chunk_uncovered_regions(
+            repository_id=repository_id,
+            file_id=file_id,
+            lines=lines,
+            covered_lines=covered_lines,
+            language=language,
+            file_path=file_path,
+        )
+        chunks.extend(gap_chunks)
+
+        chunks.sort(key=lambda c: (c.start_line, c.end_line, 1 if c.chunk_type == "module" else 0))
         return chunks
+
+    def _chunk_uncovered_regions(
+        self,
+        *,
+        repository_id: UUID,
+        file_id: UUID,
+        lines: list[str],
+        covered_lines: set[int],
+        language: str,
+        file_path: str | None,
+    ) -> list[Chunk]:
+        """Emit bounded block chunks for source regions outside extracted symbol spans."""
+        total_lines = len(lines)
+        if total_lines == 0:
+            return []
+
+        raw_spans: list[tuple[int, int]] = []
+        span_start: int | None = None
+        for ln_no in range(1, total_lines + 1):
+            if ln_no not in covered_lines:
+                if span_start is None:
+                    span_start = ln_no
+            else:
+                if span_start is not None:
+                    raw_spans.append((span_start, ln_no - 1))
+                    span_start = None
+        if span_start is not None:
+            raw_spans.append((span_start, total_lines))
+
+        header = build_contextual_header(file_path=file_path, language=language)
+        emitted: list[Chunk] = []
+
+        for r_start, r_end in raw_spans:
+            # Trim leading/trailing blank lines so whitespace-only gaps emit nothing
+            while r_start <= r_end and not lines[r_start - 1].strip():
+                r_start += 1
+            while r_end >= r_start and not lines[r_end - 1].strip():
+                r_end -= 1
+            if r_start > r_end:
+                continue
+
+            cur = r_start
+            while cur <= r_end:
+                win_end = min(cur + 59, r_end)
+                while win_end > cur and not lines[win_end - 1].strip():
+                    win_end -= 1
+                while win_end > cur:
+                    cand = "\n".join(lines[cur - 1 : win_end])
+                    if self._token_count(cand) <= self.max_chunk_tokens:
+                        break
+                    win_end -= 1
+
+                raw_seg = "\n".join(lines[cur - 1 : win_end])
+                if raw_seg.strip():
+                    redacted_seg = redact(raw_seg)
+                    for sub_blk, sub_s, sub_e in self._enforce_token_ceiling(
+                        [(redacted_seg, cur, win_end)]
+                    ):
+                        meta: dict[str, Any] = {
+                            "gap_region": True,
+                            "chunker_version": CHUNKER_VERSION,
+                        }
+                        if header:
+                            meta["contextual_header"] = header
+                        emitted.append(
+                            Chunk(
+                                repository_id=repository_id,
+                                file_id=file_id,
+                                symbol_id=None,
+                                content=sub_blk,
+                                start_line=sub_s,
+                                end_line=sub_e,
+                                language=language,
+                                chunk_type="block",
+                                token_count=self._token_count(sub_blk),
+                                content_hash=self._content_hash(sub_blk),
+                                metadata=meta,
+                                embedding_text=build_contextual_embedding_input(
+                                    sub_blk,
+                                    header,
+                                    max_tokens=self.max_chunk_tokens,
+                                ),
+                            )
+                        )
+                cur = win_end + 1
+                while cur <= r_end and not lines[cur - 1].strip():
+                    cur += 1
+
+        return emitted

@@ -215,6 +215,9 @@ def init_rag_pipeline(app: FastAPI) -> bool:
             retriever=retriever,
             llm_gateway=llm_gateway,
             grounding_validator=grounding_validator,
+            max_context_tokens=getattr(settings, "ai_max_context_tokens", 100_000),
+            max_output_tokens=getattr(settings, "ai_max_output_tokens", 2048),
+            provider=getattr(settings, "ai_primary_provider", "gemini"),
             model=settings.active_chat_model,
             db_session=AsyncSessionLocal,
         )

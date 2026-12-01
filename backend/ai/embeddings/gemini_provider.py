@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import random
 from collections.abc import Sequence
 from itertools import cycle
 from typing import Any
@@ -124,6 +125,22 @@ class GeminiEmbeddingProvider(EmbeddingProvider):
         self._query_task_type = (
             _normalize_task_type(query_task_type) or GeminiTaskType.CODE_RETRIEVAL_QUERY.value
         )
+        self._total_requests: int = 0
+        self._total_retries: int = 0
+        self._total_failures: int = 0
+        self._total_rate_limit_hits: int = 0
+        self._last_batch_attempts: int = 0
+
+    @property
+    def metrics(self) -> dict[str, int]:
+        """Return cumulative embedding HTTP request, retry, and failure counters."""
+        return {
+            "requests": self._total_requests,
+            "retries": self._total_retries,
+            "failures": self._total_failures,
+            "rate_limit_hits": self._total_rate_limit_hits,
+            "last_batch_attempts": self._last_batch_attempts,
+        }
 
     @classmethod
     def v2(
@@ -284,6 +301,10 @@ class GeminiEmbeddingProvider(EmbeddingProvider):
             api_key = self._next_key()
             url = f"{_GEMINI_API_BASE}/{self._model}:batchEmbedContents"
             headers = {"x-goog-api-key": api_key}
+            self._total_requests += 1
+            self._last_batch_attempts = attempt
+            if attempt > 1:
+                self._total_retries += 1
 
             try:
                 response = await client.post(url, json=payload, headers=headers)
@@ -292,6 +313,7 @@ class GeminiEmbeddingProvider(EmbeddingProvider):
                     data = response.json()
                     embeddings_raw = data.get("embeddings", [])
                     if len(embeddings_raw) != len(texts):
+                        self._total_failures += 1
                         raise EmbeddingError(
                             f"Gemini returned {len(embeddings_raw)} embeddings for {len(texts)} texts.",
                             provider=self.provider_name,
@@ -299,6 +321,7 @@ class GeminiEmbeddingProvider(EmbeddingProvider):
                     return [item["values"] for item in embeddings_raw]
 
                 if response.status_code == 429:
+                    self._total_rate_limit_hits += 1
                     retry_after: float | None = None
                     ra_hdr = response.headers.get("Retry-After") if hasattr(response, "headers") else None
                     if ra_hdr:
@@ -318,12 +341,15 @@ class GeminiEmbeddingProvider(EmbeddingProvider):
                     if retry_after and retry_after > 0:
                         await asyncio.sleep(retry_after)
                     elif attempt >= len(self._api_keys):
-                        await asyncio.sleep(min(1.5 * (attempt // len(self._api_keys) + 1), 8.0))
+                        base_wait = min(1.5 * (attempt // len(self._api_keys) + 1), 8.0)
+                        await asyncio.sleep(base_wait * random.uniform(0.8, 1.2))
                     else:
-                        await asyncio.sleep(0.3)
+                        # Fresh API key available: rotate promptly with tiny jitter
+                        await asyncio.sleep(random.uniform(0.02, 0.06))
                     continue
 
                 if response.status_code in {401, 403}:
+                    self._total_failures += 1
                     raise AuthenticationError(
                         f"Gemini authentication failed (HTTP {response.status_code}): {_redact_key(response.text[:200], api_key)}",
                         status_code=response.status_code,
@@ -331,6 +357,7 @@ class GeminiEmbeddingProvider(EmbeddingProvider):
                     )
 
                 if response.status_code == 400:
+                    self._total_failures += 1
                     raise InvalidRequestError(
                         f"Gemini 400 Bad Request: {_redact_key(response.text[:200], api_key)}",
                         status_code=400,
@@ -354,13 +381,14 @@ class GeminiEmbeddingProvider(EmbeddingProvider):
                 )
 
             if attempt < max_attempts:
-                wait_time = min(_BACKOFF_BASE_SECONDS * (1.5 ** (attempt - 1)), 4.0)
+                wait_time = min(_BACKOFF_BASE_SECONDS * (1.5 ** (attempt - 1)), 4.0) * random.uniform(0.8, 1.2)
                 logger.info(
                     "gemini_embedding_retry_backoff",
-                    extra={"attempt": attempt, "wait_seconds": wait_time, "error": str(last_error)},
+                    extra={"attempt": attempt, "wait_seconds": round(wait_time, 3), "error": str(last_error)},
                 )
                 await asyncio.sleep(wait_time)
 
+        self._total_failures += 1
         if last_error is not None:
             raise last_error
 
