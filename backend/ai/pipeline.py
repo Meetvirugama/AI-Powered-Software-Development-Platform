@@ -215,31 +215,78 @@ class RAGPipeline:
         llm_gateway: Any = None,
         prompt_builder: PromptBuilder | None = None,
         grounding_validator: GroundingValidator | None = None,
-        max_context_tokens: int = 12_000,
+        max_context_tokens: int | None = None,
         model: str = _DEFAULT_MODEL,
         max_retrieval_top_k: int = _DEFAULT_TOP_K,
         max_repair_attempts: int = _DEFAULT_MAX_REPAIR_ATTEMPTS,
         db_session: Any = None,
+        max_output_tokens: int | None = None,
+        provider: str | None = None,
     ) -> None:
         self.retriever = retriever
-        self.context_builder = context_builder or ContextBuilder(max_context_tokens=max_context_tokens)
         self.llm = llm_gateway
         self.prompt_builder = prompt_builder or PromptBuilder()
         self.grounding_validator = grounding_validator or GroundingValidator(db_session=db_session)
         if getattr(self.grounding_validator, "_db", None) is None and db_session is not None:
             self.grounding_validator._db = db_session
+
+        settings_obj: Any = None
+        try:
+            from app.core.config import get_settings
+            settings_obj = get_settings()
+        except Exception:  # noqa: BLE001
+            settings_obj = None
+
         if (not model or model == self._DEFAULT_MODEL) and llm_gateway is not None:
             provider_default = getattr(getattr(llm_gateway, "provider", None), "default_model", None)
             if isinstance(provider_default, str) and provider_default.strip():
                 self._model = provider_default
+            elif settings_obj is not None and isinstance(getattr(settings_obj, "active_chat_model", None), str):
+                self._model = settings_obj.active_chat_model
             else:
-                try:
-                    from app.core.config import settings
-                    self._model = settings.active_chat_model
-                except Exception:  # noqa: BLE001
-                    self._model = model or self._DEFAULT_MODEL
+                self._model = model or self._DEFAULT_MODEL
         else:
             self._model = model or self._DEFAULT_MODEL
+
+        resolved_provider = provider if isinstance(provider, str) and provider.strip() else None
+        if resolved_provider is None and llm_gateway is not None:
+            gw_prov = getattr(getattr(llm_gateway, "provider", None), "provider_name", None) or getattr(
+                llm_gateway, "provider_name", None
+            )
+            if isinstance(gw_prov, str) and gw_prov.strip():
+                resolved_provider = gw_prov.strip()
+        if resolved_provider is None and settings_obj is not None:
+            cfg_prov = getattr(settings_obj, "ai_primary_provider", None)
+            if isinstance(cfg_prov, str) and cfg_prov.strip():
+                resolved_provider = cfg_prov.strip()
+        self._provider = resolved_provider
+
+        if max_context_tokens is not None:
+            resolved_max_ctx = int(max_context_tokens)
+        elif settings_obj is not None and isinstance(getattr(settings_obj, "ai_max_context_tokens", None), int):
+            resolved_max_ctx = int(settings_obj.ai_max_context_tokens)
+        else:
+            resolved_max_ctx = 12_000
+
+        if max_output_tokens is not None:
+            resolved_max_out = max(1, int(max_output_tokens))
+        elif settings_obj is not None and isinstance(getattr(settings_obj, "ai_max_output_tokens", None), int):
+            resolved_max_out = max(1, int(settings_obj.ai_max_output_tokens))
+        else:
+            resolved_max_out = 2048
+
+        self._max_output_tokens = resolved_max_out
+        if context_builder is not None:
+            self.context_builder = context_builder
+        else:
+            safe_out_reserve = resolved_max_out if resolved_max_ctx > resolved_max_out + 512 else 0
+            self.context_builder = ContextBuilder(
+                max_context_tokens=resolved_max_ctx,
+                provider=resolved_provider,
+                model=self._model,
+                reserved_output_tokens=safe_out_reserve,
+            )
+
         self._max_retrieval_top_k = max_retrieval_top_k
         self._max_repair_attempts = max_repair_attempts
         self._db_session = db_session
@@ -568,12 +615,24 @@ class RAGPipeline:
         context_build_ms: float,
         prompt_build_ms: float,
         prep_latency_ms: float,
+        ctx_builder: Any = None,
     ) -> dict[str, Any]:
         """Compute non-sensitive context-budget and preparation latency metrics."""
-        raw_budget = getattr(self.context_builder, "max_context_tokens", None)
+        active_builder = ctx_builder or self.context_builder
+        raw_budget = getattr(active_builder, "max_context_tokens", None)
         if not isinstance(raw_budget, (int, float)):
-            raw_budget = getattr(self.context_builder, "_max_tokens", 0)
+            raw_budget = getattr(active_builder, "_max_tokens", 0)
         token_budget = int(raw_budget) if isinstance(raw_budget, (int, float)) else 0
+        raw_reserved = getattr(active_builder, "reserved_output_tokens", None)
+        if not isinstance(raw_reserved, (int, float)):
+            raw_reserved = getattr(ctx, "reserved_output_tokens", 0)
+        reserved_output = int(raw_reserved) if isinstance(raw_reserved, (int, float)) else 0
+        raw_eff_budget = getattr(ctx, "budget_tokens", None)
+        effective_input_budget = (
+            int(raw_eff_budget)
+            if isinstance(raw_eff_budget, (int, float)) and raw_eff_budget > 0
+            else max(0, token_budget - reserved_output)
+        )
         raw_total_tokens = getattr(ctx, "total_tokens", 0)
         tokens_used = int(raw_total_tokens) if isinstance(raw_total_tokens, (int, float)) else 0
         raw_ret_metrics = getattr(self.retriever, "last_metrics", None)
@@ -584,17 +643,25 @@ class RAGPipeline:
         raw_chunk_t = getattr(ctx, "chunk_tokens", 0)
         raw_mem_t = getattr(ctx, "memory_tokens", 0)
         raw_hist_t = getattr(ctx, "history_tokens", 0)
+        raw_dropped = getattr(ctx, "chunks_dropped_for_budget", 0)
+        budget_exhausted = bool(getattr(ctx, "budget_exhausted", False))
         return {
             "chunks_input": int(chunks_input),
             "chunks_kept": len(kept_chunks) if isinstance(kept_chunks, (list, tuple)) else 0,
+            "chunks_dropped_for_budget": int(raw_dropped) if isinstance(raw_dropped, (int, float)) else 0,
+            "budget_exhausted": budget_exhausted,
             "files_metadata_count": len(related_files) if isinstance(related_files, (list, tuple)) else 0,
             "history_messages_kept": len(recent_history) if isinstance(recent_history, (list, tuple)) else 0,
             "token_budget": token_budget,
+            "reserved_output_tokens": reserved_output,
+            "effective_input_budget": effective_input_budget,
             "tokens_used": tokens_used,
             "chunk_tokens": int(raw_chunk_t) if isinstance(raw_chunk_t, (int, float)) else 0,
             "memory_tokens": int(raw_mem_t) if isinstance(raw_mem_t, (int, float)) else 0,
             "history_tokens": int(raw_hist_t) if isinstance(raw_hist_t, (int, float)) else 0,
-            "token_utilization": PipelinePerformanceTracker.compute_token_utilization(tokens_used, token_budget),
+            "token_utilization": PipelinePerformanceTracker.compute_token_utilization(
+                tokens_used, effective_input_budget or token_budget
+            ),
             "retrieval_latency_ms": round(retrieval_latency_ms, 3),
             "context_build_ms": round(context_build_ms, 3),
             "prompt_build_ms": round(prompt_build_ms, 3),
@@ -679,6 +746,9 @@ class RAGPipeline:
         memory: list[MemoryEntry] | None = None,
         model: str | None = None,
         agent_metadata: dict[str, Any] | None = None,
+        max_input_tokens: int | None = None,
+        max_output_tokens: int | None = None,
+        provider: str | None = None,
     ) -> RepositoryAnswer:
         """
         Produce a grounded final RepositoryAnswer from agent-accumulated evidence.
@@ -693,6 +763,7 @@ class RAGPipeline:
         memory = memory or []
         chat_history = self._normalise_history(history or [])
         selected_model = model or self._model
+        selected_provider = provider if isinstance(provider, str) and provider.strip() else self._provider
 
         # Guard against empty query
         if not cleaned_question:
@@ -714,9 +785,34 @@ class RAGPipeline:
                 agent_metadata=agent_metadata,
             )
 
+        active_builder: Any = self.context_builder
+        resolved_out_tokens = (
+            max(1, int(max_output_tokens))
+            if isinstance(max_output_tokens, int) and max_output_tokens > 0
+            else self._max_output_tokens
+        )
+        if isinstance(self.context_builder, ContextBuilder) and (
+            max_input_tokens is not None or max_output_tokens is not None or selected_provider != self._provider
+        ):
+            base_budget = int(self.context_builder.max_context_tokens)
+            capped_budget = (
+                min(base_budget, int(max_input_tokens))
+                if isinstance(max_input_tokens, int) and max_input_tokens > 0
+                else base_budget
+            )
+            safe_out_reserve = resolved_out_tokens if capped_budget > resolved_out_tokens + 512 else 0
+            active_builder = ContextBuilder(
+                max_context_tokens=capped_budget,
+                overhead_tokens=self.context_builder.overhead_tokens,
+                provider=selected_provider,
+                model=selected_model,
+                safety_factor=self.context_builder._safety_factor,
+                reserved_output_tokens=safe_out_reserve,
+            )
+
         # Context assembly
         t_ctx0 = time.perf_counter()
-        ctx: AgentContext = self.context_builder.build(
+        ctx: AgentContext = active_builder.build(
             chunks=evidence_chunks,
             memory=memory,
             history=chat_history,
@@ -731,13 +827,18 @@ class RAGPipeline:
                 chunks_budget_exhausted=True,
             )
 
-        # Prompt construction
+        # Prompt construction (preserving bounded conversation history cleanly)
         t_prompt0 = time.perf_counter()
-        rendered_data = redact(self.context_builder.render_repository_data(ctx))
-        messages = self.prompt_builder.build_chat_prompt(
-            context=rendered_data,
-            question=cleaned_question,
-        )
+        rendered_data = redact(active_builder.render_repository_data(ctx))
+        prompt_kwargs: dict[str, Any] = {
+            "context": rendered_data,
+            "question": cleaned_question,
+        }
+        if ctx.recent_history and hasattr(active_builder, "render_history_section"):
+            rendered_history = active_builder.render_history_section(ctx)
+            if isinstance(rendered_history, str) and rendered_history.strip():
+                prompt_kwargs["history"] = redact(rendered_history)
+        messages = self.prompt_builder.build_chat_prompt(**prompt_kwargs)
         prompt_build_ms = (time.perf_counter() - t_prompt0) * 1000.0
 
         # LLM call with JSON repair loop
@@ -746,6 +847,7 @@ class RAGPipeline:
             messages=messages,
             original_question=cleaned_question,
             model=selected_model,
+            max_tokens=resolved_out_tokens,
         )
         llm_latency_ms = (time.perf_counter() - t_llm0) * 1000.0
 
@@ -767,6 +869,7 @@ class RAGPipeline:
             context_build_ms=context_build_ms,
             prompt_build_ms=prompt_build_ms,
             prep_latency_ms=context_build_ms + prompt_build_ms,
+            ctx_builder=active_builder,
         )
         context_metrics["llm_latency_ms"] = round(llm_latency_ms, 3)
         context_metrics["finalize_latency_ms"] = round(total_latency_ms, 3)
@@ -1164,6 +1267,7 @@ class RAGPipeline:
         messages: list[Message],
         original_question: str,
         model: str | None = None,
+        max_tokens: int | None = None,
     ) -> RepositoryAnswer:
         """
         Call the LLM and apply a self-healing JSON repair loop if output is malformed.
@@ -1187,6 +1291,7 @@ class RAGPipeline:
         req = LLMRequest(
             model=target_model,
             messages=list(messages),
+            max_tokens=max_tokens or self._max_output_tokens,
             response_schema=RepositoryAnswer,
         )
 

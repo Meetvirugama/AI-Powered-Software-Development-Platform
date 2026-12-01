@@ -411,6 +411,7 @@ async def test_hybrid_retrieval_and_rag_pipeline_record_stage_latencies(db_sessi
         llm_gateway=mock_llm,
         grounding_validator=GroundingValidator(db_session=db_session),
         db_session=db_session,
+        max_context_tokens=12_000,
     )
 
     # First query: cold retrieval (vector + lexical run concurrently)
@@ -505,6 +506,7 @@ async def test_phase3_benchmark_suite_small_medium_large(
         llm_gateway=mock_llm,
         grounding_validator=GroundingValidator(db_session=db_session),
         db_session=db_session,
+        max_context_tokens=12_000,
     )
 
     question = "How does router handle handleService0 and AuthGuard1 verification?"
@@ -815,3 +817,272 @@ def test_commit3_lexical_and_vector_sql_avoid_correlated_symbol_subqueries() -> 
     assert "WITH q AS" in lex_sql
     assert "LEFT JOIN code_symbols cs ON cs.id = th.symbol_id" in vec_sql
     assert "(SELECT cs.importance_score FROM code_symbols cs" not in vec_sql
+
+
+@pytest.mark.asyncio
+async def test_commit4_rag_pipeline_defaults_and_output_reservation_from_settings(db_session: Session) -> None:
+    from ai.llm.schemas import LLMResponse
+    from app.core.config import get_settings
+
+    settings = get_settings()
+    repo_id = uuid4()
+
+    retriever = AsyncMock()
+    retriever.retrieve.return_value = [
+        RetrievedCodeChunk(
+            id=uuid4(),
+            repository_id=repo_id,
+            file_id=uuid4(),
+            symbol_id=None,
+            file_path="src/auth.py",
+            start_line=1,
+            end_line=6,
+            content="def verify_token(token: str) -> bool:\n    return bool(token)\n",
+            token_count=15,
+            content_hash="hash_verify_token",
+            score=0.92,
+        )
+    ]
+    llm = AsyncMock()
+    llm.provider = SimpleNamespace(default_model="gemini-3.8-flash")
+    captured_requests: list[Any] = []
+
+    async def _fake_generate(req: Any) -> LLMResponse:
+        captured_requests.append(req)
+        return LLMResponse(
+            content=json.dumps(
+                {
+                    "answer": "verify_token checks whether token is truthy in src/auth.py.",
+                    "sources": [{"file": "src/auth.py", "start_line": 1, "end_line": 6}],
+                    "confidence": "high",
+                }
+            ),
+            model="gemini-3.8-flash",
+            provider="gemini",
+        )
+
+    llm.generate.side_effect = _fake_generate
+
+    pipeline = RAGPipeline(retriever=retriever, llm_gateway=llm, db_session=db_session)
+    assert pipeline.context_builder.max_context_tokens == settings.ai_max_context_tokens
+    assert pipeline.context_builder.reserved_output_tokens == settings.ai_max_output_tokens
+    assert pipeline.context_builder.effective_max_tokens < settings.ai_max_context_tokens
+    assert pipeline._max_output_tokens == settings.ai_max_output_tokens
+
+    answer = await pipeline.chat(question="How does verify_token work?", repository_id=repo_id, history=[])
+    assert "verify_token" in answer.answer
+    assert len(captured_requests) == 1
+    assert captured_requests[0].max_tokens == settings.ai_max_output_tokens
+
+
+@pytest.mark.asyncio
+async def test_commit4_agent_orchestrator_enforces_token_limits_and_compacts_stale_tool_outputs(
+    db_session: Session,
+) -> None:
+    from ai.agent.budget import AgentBudget
+    from ai.agent.state import AgentState
+    from ai.llm.schemas import Message
+
+    # 1. Tool history compaction preserves latest round verbatim & compacts stale large tool payloads
+    state = AgentState(
+        request_id="req_compact_test",
+        question="Inspect server startup",
+        repository_id=uuid4(),
+        budget=AgentBudget(max_rounds=4, max_input_tokens=1_200, max_output_tokens=2_000),
+    )
+    large_tool_payload = "line_data_entry()\n" * 400
+    state.messages = [
+        Message.system("You inspect repos."),
+        Message.user("Inspect server startup"),
+        Message.assistant(
+            content="",
+            tool_calls=[LLMToolCall(id="call_old", name="read_file_range", arguments={"path": "old.py"})],
+        ),
+        Message.tool_result("call_old", "read_file_range", large_tool_payload),
+        Message.assistant(
+            content="",
+            tool_calls=[LLMToolCall(id="call_latest", name="read_file_range", arguments={"path": "new.py"})],
+        ),
+        Message.tool_result("call_latest", "read_file_range", "RECENT_VERBATIM_CODE = True"),
+    ]
+    AgentOrchestrator._compact_tool_history_if_needed(state, provider="gemini", model="gemini-3.8-flash")
+    assert "compacted" in (state.messages[3].content or "")
+    assert state.messages[5].content == "RECENT_VERBATIM_CODE = True"
+
+    # 2. Orchestrator forwards agent_max_input_tokens / agent_max_output_tokens & preserves history in final prompt
+    repo_id = uuid4()
+    finalized_kwargs: dict[str, Any] = {}
+    captured_prompt_kwargs: dict[str, Any] = {}
+
+    llm = AsyncMock()
+    llm.provider = SimpleNamespace(default_model="gemini-3.8-flash")
+    llm.generate_with_tools.return_value = LLMToolResponse(
+        content="Ready to finalize.",
+        tool_calls=[],
+        finish_reason="stop",
+        model="gemini-3.8-flash",
+        provider="gemini",
+        usage={"prompt_tokens": 50, "completion_tokens": 10},
+    )
+    llm.generate.return_value = LLMResponse(
+        content=json.dumps(
+            {
+                "answer": "express() app starts in src/server.js.",
+                "sources": [{"file": "src/server.js", "start_line": 1, "end_line": 10}],
+                "confidence": "high",
+            }
+        ),
+        model="gemini-3.8-flash",
+        provider="gemini",
+    )
+
+    retriever = AsyncMock()
+    retriever.retrieve.return_value = [
+        RetrievedCodeChunk(
+            id=uuid4(),
+            repository_id=repo_id,
+            file_id=uuid4(),
+            symbol_id=None,
+            file_path="src/server.js",
+            start_line=1,
+            end_line=10,
+            content="const app = express();\napp.listen(3000);\n",
+            token_count=12,
+            content_hash="hash_server_js",
+            score=0.95,
+        )
+    ]
+
+    rag = RAGPipeline(
+        retriever=retriever,
+        llm_gateway=llm,
+        db_session=db_session,
+    )
+    orig_build_prompt = rag.prompt_builder.build_chat_prompt
+
+    def _spy_build_prompt(*args: Any, **kwargs: Any) -> Any:
+        captured_prompt_kwargs.update(kwargs)
+        return orig_build_prompt(*args, **kwargs)
+
+    rag.prompt_builder.build_chat_prompt = _spy_build_prompt  # type: ignore[method-assign]
+    import functools
+
+    orig_finalize = rag.finalize_agent_chat
+
+    @functools.wraps(orig_finalize)
+    async def _spy_finalize(*args: Any, **kwargs: Any) -> Any:
+        finalized_kwargs.update(kwargs)
+        return await orig_finalize(*args, **kwargs)
+
+    rag.finalize_agent_chat = _spy_finalize  # type: ignore[method-assign]
+
+    orchestrator = AgentOrchestrator(llm_gateway=llm, rag_pipeline=rag)
+    orchestrator._verify_repo_access = AsyncMock(return_value=True)  # type: ignore[method-assign]
+
+    answer = await orchestrator.run(
+        question="How does server start?",
+        repository_id=repo_id,
+        user_id=uuid4(),
+        history=[{"role": "user", "content": "Previous question about routes"}],
+    )
+    assert "express()" in answer.answer
+    assert finalized_kwargs["max_input_tokens"] == 12_000
+    assert finalized_kwargs["max_output_tokens"] == 2_000
+    assert "Previous question about routes" in (captured_prompt_kwargs.get("history") or "")
+
+
+def test_commit4_context_builder_dedups_chunks_guards_code_floor_and_flags_exhaustion() -> None:
+    from ai.context.builder import ContextBuilder
+    from ai.context.models import ChatMessage, CodeChunk as ContextCodeChunk, MemoryEntry
+
+    repo_id = uuid4()
+    chunk_a = ContextCodeChunk(
+        id=uuid4(),
+        repository_id=repo_id,
+        file_id=uuid4(),
+        symbol_id=None,
+        file_path="app/auth.py",
+        start_line=1,
+        end_line=15,
+        content="def authenticate(req):\n" + ("    check_header(req)\n" * 10),
+        token_count=80,
+        content_hash="hash_auth_py",
+        score=0.95,
+    )
+    chunk_dup = ContextCodeChunk(
+        id=uuid4(),
+        repository_id=repo_id,
+        file_id=uuid4(),
+        symbol_id=None,
+        file_path="app/auth.py",
+        start_line=1,
+        end_line=15,
+        content="def authenticate(req):\n" + ("    check_header(req)\n" * 10),
+        token_count=80,
+        content_hash="hash_auth_py",
+        score=0.95,
+    )
+    extra_chunks = [
+        ContextCodeChunk(
+            id=uuid4(),
+            repository_id=repo_id,
+            file_id=uuid4(),
+            symbol_id=None,
+            file_path=f"app/mod_{i}.py",
+            start_line=1,
+            end_line=40,
+            content=f"def handler_{i}():\n" + ("    x = compute_value(123)\n" * 30),
+            token_count=200,
+            content_hash=f"hash_mod_{i}",
+            score=0.80 - i * 0.05,
+        )
+        for i in range(8)
+    ]
+
+    huge_memories = [
+        MemoryEntry(
+            id=f"mem_{i}",
+            type="decision",
+            content=f"Architectural note {i}: " + ("important historical decision context " * 18),
+            created_at=f"2026-01-0{i + 1}T00:00:00Z",
+        )
+        for i in range(6)
+    ]
+    long_history = [
+        ChatMessage(role="user", content="Prior discussion about modules " * 12),
+        ChatMessage(role="assistant", content="Earlier explanation about services " * 12),
+    ]
+
+    builder = ContextBuilder(
+        max_context_tokens=1_200,
+        overhead_tokens=100,
+        provider="gemini",
+        model="gemini-3.8-flash",
+        reserved_output_tokens=200,
+    )
+    ctx = builder.build(
+        chunks=[chunk_a, chunk_dup, *extra_chunks],
+        memory=huge_memories,
+        history=long_history,
+    )
+    # Duplicate chunk_dup eliminated, >=40% code floor preserved despite large memories, drops surfaced
+    assert len(ctx.code_chunks) >= 1
+    assert len(ctx.code_chunks) < 9
+    assert ctx.code_chunks[0].file_path == "app/auth.py"
+    assert ctx.chunk_tokens > 0
+    assert ctx.reserved_output_tokens == 200
+    assert ctx.chunks_dropped_for_budget == 9 - len(ctx.code_chunks)
+    assert ctx.budget_exhausted is False
+
+    # When budget is too tight to fit even a single compressed chunk, budget_exhausted=True is flagged explicitly
+    tiny_builder = ContextBuilder(
+        max_context_tokens=220,
+        overhead_tokens=100,
+        provider="gemini",
+        model="gemini-3.8-flash",
+        reserved_output_tokens=80,
+    )
+    ctx_exhausted = tiny_builder.build(chunks=[chunk_a])
+    assert ctx_exhausted.code_chunks == []
+    assert ctx_exhausted.chunks_dropped_for_budget == 1
+    assert ctx_exhausted.budget_exhausted is True

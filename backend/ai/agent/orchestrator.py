@@ -14,6 +14,7 @@ Coordinates the multi-turn repository investigation loop:
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 import time
 import uuid
@@ -25,6 +26,7 @@ from ai.agent.schemas import AgentEvidenceItem, AgentToolContext
 from ai.agent.state import AgentState
 from ai.agent.tool_executor import ToolExecutor
 from ai.agent.tool_registry import ToolRegistry, create_default_registry
+from ai.context.token_budget import estimate_messages_tokens
 from ai.llm.client import LLMGateway
 from ai.llm.schemas import (
     LLMRateLimitError,
@@ -225,12 +227,18 @@ class AgentOrchestrator:
                 state.stop_reason = "timeout"
                 break
 
+            self._compact_tool_history_if_needed(
+                state,
+                provider=state.provider_used or self._primary_provider,
+                model=self._model,
+            )
+
             tool_req = LLMToolRequest.create(
                 model=self._model,
                 messages=state.messages,
                 tools=self._tool_registry.get_definitions(),
                 temperature=0.0,
-                max_tokens=512,
+                max_tokens=min(512, max(128, state.budget.max_output_tokens)),
                 request_id=request_id,
                 allow_fallback=self._fallback_enabled,
             )
@@ -417,6 +425,19 @@ class AgentOrchestrator:
                 # Only when present, so pipelines whose finalize_agent_chat predates memory keep working.
                 finalize_kwargs["memory"] = memory
             try:
+                sig_params = inspect.signature(self._rag_pipeline.finalize_agent_chat).parameters
+                optional_ctx_kwargs = {
+                    "model": state.model_used or self._model,
+                    "max_input_tokens": state.budget.max_input_tokens,
+                    "max_output_tokens": state.budget.max_output_tokens,
+                    "provider": state.provider_used or self._primary_provider,
+                }
+                for opt_k, opt_v in optional_ctx_kwargs.items():
+                    if opt_k in sig_params:
+                        finalize_kwargs[opt_k] = opt_v
+            except (TypeError, ValueError):
+                pass
+            try:
                 return await asyncio.wait_for(
                     self._rag_pipeline.finalize_agent_chat(**finalize_kwargs),
                     timeout=final_timeout,
@@ -448,3 +469,49 @@ class AgentOrchestrator:
             status="completed",
             agent_metadata=agent_metadata,
         )
+
+    @staticmethod
+    def _compact_tool_history_if_needed(
+        state: AgentState,
+        *,
+        provider: str | None = None,
+        model: str | None = None,
+    ) -> None:
+        """Compact stale tool-output messages from earlier rounds when nearing max_input_tokens.
+
+        Full evidence remains preserved in ``state.evidence`` for ``finalize_agent_chat``;
+        this keeps multi-round tool-calling prompts compact without dropping recent round outputs.
+        """
+        max_in = int(getattr(state.budget, "max_input_tokens", 12_000) or 12_000)
+        soft_limit = int(max_in * 0.80)
+        if len(state.messages) <= 4 or soft_limit <= 0:
+            return
+        est = estimate_messages_tokens(state.messages, provider=provider, model=model)
+        if est <= soft_limit:
+            return
+
+        # Find the start of the most recent assistant turn so we keep the latest round verbatim
+        last_assistant_idx = max(
+            (idx for idx, m in enumerate(state.messages) if getattr(m, "role", "") == "assistant"),
+            default=len(state.messages),
+        )
+        compacted_count = 0
+        for idx in range(last_assistant_idx):
+            msg = state.messages[idx]
+            if getattr(msg, "role", "") != "tool":
+                continue
+            raw_content = getattr(msg, "content", "") or ""
+            if len(raw_content) <= 250:
+                continue
+            tool_label = getattr(msg, "name", "tool") or "tool"
+            state.messages[idx] = Message.tool_result(
+                getattr(msg, "tool_call_id", "") or "",
+                tool_label,
+                f"[Earlier {tool_label} output compacted ({len(raw_content)} chars); full evidence retained]",
+            )
+            compacted_count += 1
+        if compacted_count:
+            logger.debug(
+                "agent_tool_history_compacted",
+                extra={"compacted_messages": compacted_count, "before_tokens": est, "soft_limit": soft_limit},
+            )
