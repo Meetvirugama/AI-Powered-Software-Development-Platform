@@ -16,8 +16,11 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
+import time
 from typing import Any, Self
 from uuid import UUID
+
+from app.core.stage_metrics import PipelinePerformanceTracker
 
 from .base import CodeChunk, RetrievalUnavailableError, Retriever
 from .cache import RetrievalResultCache
@@ -60,6 +63,7 @@ class HybridRetriever(Retriever):
         self._cache = cache
         self._vector_top_k = vector_top_k
         self._lexical_top_k = lexical_top_k
+        self.last_metrics: dict[str, Any] = {}
 
     @property
     def vector_retriever(self) -> Retriever | None:
@@ -110,6 +114,14 @@ class HybridRetriever(Retriever):
         # Step 1: Detect query intent
         intent = query_intent or self._fusion.detect_query_intent(query)
 
+        perf = PipelinePerformanceTracker(
+            "hybrid_retrieval",
+            slow_thresholds_ms={"vector_latency_ms": 1500.0, "lexical_latency_ms": 1500.0, "total_ms": 2500.0},
+        )
+        perf.set_meta("repo_id", str(repo_uuid))
+        perf.set_meta("intent", str(intent))
+        perf.set_meta("cache_hit", False)
+
         # Step 2: Check Two-Level / Distributed Cache
         effective_index_gen = index_generation
         if (effective_index_gen == 0 or effective_index_gen == "0") and self._cache is not None:
@@ -128,15 +140,20 @@ class HybridRetriever(Retriever):
         )
 
         if self._cache is not None:
+            t_cache0 = time.perf_counter()
             cached_results = await self._cache.get(cache_key)
+            perf.record_stage("cache_lookup_ms", (time.perf_counter() - t_cache0) * 1000.0)
             if cached_results is not None:
+                perf.set_meta("cache_hit", True)
+                perf.increment("final_count", len(cached_results))
+                self.last_metrics = perf.log_summary(event_name="hybrid_retrieval_metrics", debug_only=True)
                 logger.debug(
                     "hybrid_retrieval_cache_hit",
                     extra={"repo_id": str(repo_uuid), "key": cache_key, "count": len(cached_results)},
                 )
                 return cached_results
 
-        # Step 3: Run vector and lexical retrieval concurrently
+        # Step 3: Run vector and lexical retrieval concurrently (timed independently)
         vector_chunks: list[CodeChunk] = []
         lexical_chunks: list[CodeChunk] = []
         vector_failed = False
@@ -145,6 +162,13 @@ class HybridRetriever(Retriever):
         lexical_exc: Exception | None = None
         vector_err_str: str | None = None
         lexical_err_str: str | None = None
+
+        async def _timed_coro(stage: str, coro: Any) -> Any:
+            t0 = time.perf_counter()
+            try:
+                return await coro
+            finally:
+                perf.record_stage(stage, (time.perf_counter() - t0) * 1000.0)
 
         tasks = []
         if self._vector_retriever is not None:
@@ -160,17 +184,25 @@ class HybridRetriever(Retriever):
             if "profile" in vec_sig.parameters:
                 vec_kwargs["profile"] = resolve_hnsw_profile(str(intent))
 
-            tasks.append(("vector", self._vector_retriever.retrieve(**vec_kwargs)))
+            tasks.append(("vector", _timed_coro("vector_latency_ms", self._vector_retriever.retrieve(**vec_kwargs))))
         else:
             vector_failed = True
             vector_err_str = "Vector retriever not configured."
 
         if self._lexical_retriever is not None:
-            tasks.append(("lexical", self._lexical_retriever.retrieve(
-                query=query,
-                repository_id=repo_uuid,
-                top_k=self._lexical_top_k,
-            )))
+            tasks.append(
+                (
+                    "lexical",
+                    _timed_coro(
+                        "lexical_latency_ms",
+                        self._lexical_retriever.retrieve(
+                            query=query,
+                            repository_id=repo_uuid,
+                            top_k=self._lexical_top_k,
+                        ),
+                    ),
+                )
+            )
         else:
             lexical_failed = True
             lexical_err_str = "Lexical retriever not configured."
@@ -201,8 +233,13 @@ class HybridRetriever(Retriever):
                     else:
                         lexical_chunks = res or []
 
+        perf.increment("vector_count", len(vector_chunks))
+        perf.increment("lexical_count", len(lexical_chunks))
+
         # If both retrievers failed, this is an infrastructure outage, NOT zero matching code.
         if vector_failed and lexical_failed:
+            perf.set_meta("all_sources_failed", True)
+            self.last_metrics = perf.snapshot()
             logger.error(
                 "hybrid_retrieval_all_sources_failed",
                 extra={
@@ -219,6 +256,7 @@ class HybridRetriever(Retriever):
             )
 
         fallback_used = vector_failed or lexical_failed
+        perf.set_meta("fallback_used", fallback_used)
         if fallback_used:
             surviving = "lexical" if vector_failed else "vector"
             failed_source = "vector" if vector_failed else "lexical"
@@ -235,11 +273,11 @@ class HybridRetriever(Retriever):
 
         # Legitimate empty result: at least one source succeeded without error, but 0 matches were found.
         if not vector_chunks and not lexical_chunks:
+            self.last_metrics = perf.log_summary(event_name="hybrid_retrieval_metrics", debug_only=True)
             logger.debug(
                 "hybrid_retrieval_empty",
                 extra={
                     "repo_id": str(repo_uuid),
-                    "query_preview": query[:80],
                     "vector_status": "failed" if vector_failed else "success",
                     "lexical_status": "failed" if lexical_failed else "success",
                     "fallback_used": fallback_used,
@@ -250,65 +288,74 @@ class HybridRetriever(Retriever):
         candidate_n = max(top_k, self._DEFAULT_CANDIDATE_TOP_K)
 
         # Step 4: Initial Reciprocal Rank Fusion
-        fused = self._fusion.fuse_adaptive(
-            query,
-            vector_chunks,
-            lexical_chunks,
-            top_n=candidate_n,
-        )
+        with perf.measure("fusion_latency_ms"):
+            fused = self._fusion.fuse_adaptive(
+                query,
+                vector_chunks,
+                lexical_chunks,
+                top_n=candidate_n,
+            )
 
         if not fused:
+            self.last_metrics = perf.log_summary(event_name="hybrid_retrieval_metrics", debug_only=True)
             return []
 
         # Step 5: Bounded Symbol-Graph Expansion
         if self._graph_expander is not None:
-            try:
-                graph_chunks = await self._graph_expander.expand(
-                    candidates=fused,
-                    repository_id=repo_uuid,
-                    intent=str(intent),
-                )
-                if graph_chunks:
-                    fused = self._fusion.fuse_adaptive(
-                        query,
-                        vector_chunks,
-                        lexical_chunks,
-                        graph_results=graph_chunks,
-                        top_n=candidate_n,
+            with perf.measure("graph_expansion_ms"):
+                try:
+                    graph_chunks = await self._graph_expander.expand(
+                        candidates=fused,
+                        repository_id=repo_uuid,
+                        intent=str(intent),
                     )
-            except Exception as graph_exc:  # noqa: BLE001
-                logger.warning(
-                    "hybrid_retrieval_graph_expansion_error",
-                    extra={"repo_id": str(repo_uuid), "error": str(graph_exc)},
-                )
+                    if graph_chunks:
+                        fused = self._fusion.fuse_adaptive(
+                            query,
+                            vector_chunks,
+                            lexical_chunks,
+                            graph_results=graph_chunks,
+                            top_n=candidate_n,
+                        )
+                except Exception as graph_exc:  # noqa: BLE001
+                    logger.warning(
+                        "hybrid_retrieval_graph_expansion_error",
+                        extra={"repo_id": str(repo_uuid), "error": str(graph_exc)},
+                    )
+
+        perf.increment("fused_count", len(fused))
 
         # Step 6: Optional Cross-Encoder Reranking
         final_results: list[CodeChunk]
         rerank_failed = False
         if self._reranker is not None:
-            try:
-                final_results = await asyncio.to_thread(
-                    self._reranker.rerank,
-                    query=query,
-                    candidates=fused,
-                    top_n=top_k,
-                )
-            except Exception as rerank_exc:  # noqa: BLE001
-                # The reranker is an optional precision step (e.g. ONNX session or model download
-                # failure); it must never turn a successful retrieval into a failed chat request.
-                rerank_failed = True
-                logger.warning(
-                    "hybrid_retrieval_rerank_failed_using_fused_order",
-                    extra={"repo_id": str(repo_uuid), "error": str(rerank_exc)},
-                )
-                final_results = fused[:top_k]
+            with perf.measure("rerank_latency_ms"):
+                try:
+                    final_results = await asyncio.to_thread(
+                        self._reranker.rerank,
+                        query=query,
+                        candidates=fused,
+                        top_n=top_k,
+                    )
+                except Exception as rerank_exc:  # noqa: BLE001
+                    # The reranker is an optional precision step (e.g. ONNX session or model download
+                    # failure); it must never turn a successful retrieval into a failed chat request.
+                    rerank_failed = True
+                    logger.warning(
+                        "hybrid_retrieval_rerank_failed_using_fused_order",
+                        extra={"repo_id": str(repo_uuid), "error": str(rerank_exc)},
+                    )
+                    final_results = fused[:top_k]
         else:
             final_results = fused[:top_k]
 
         # Step 7: Store Final Results in Redis Cache (skip caching degraded fallback results)
         if self._cache is not None and final_results and not fallback_used and not rerank_failed:
-            await self._cache.set(cache_key, final_results)
+            with perf.measure("cache_write_ms"):
+                await self._cache.set(cache_key, final_results)
 
+        perf.increment("final_count", len(final_results))
+        self.last_metrics = perf.log_summary(event_name="hybrid_retrieval_metrics", debug_only=True)
         return final_results
 
     async def aclose(self) -> None:

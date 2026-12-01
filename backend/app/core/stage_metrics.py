@@ -219,3 +219,88 @@ class StageExecutionTimer:
         )
 
         return metrics
+
+
+class PipelinePerformanceTracker:
+    """Lightweight stage timer and counter tracker for indexing, retrieval, and chat prep."""
+
+    def __init__(self, operation_name: str, *, slow_thresholds_ms: dict[str, float] | None = None) -> None:
+        self.operation_name = operation_name
+        self._start = time.perf_counter()
+        self.stages_ms: dict[str, float] = {}
+        self.counters: dict[str, int] = {}
+        self.metadata: dict[str, Any] = {}
+        self._thresholds = dict(slow_thresholds_ms or {})
+
+    @contextlib.contextmanager
+    def measure(self, stage_name: str) -> Generator[None, None, None]:
+        """Accumulate elapsed milliseconds for ``stage_name``."""
+        t0 = time.perf_counter()
+        try:
+            yield
+        finally:
+            self.record_stage(stage_name, (time.perf_counter() - t0) * 1000.0)
+
+    def record_stage(self, stage_name: str, elapsed_ms: float) -> None:
+        """Add ``elapsed_ms`` to ``stage_name``."""
+        self.stages_ms[stage_name] = self.stages_ms.get(stage_name, 0.0) + max(0.0, float(elapsed_ms))
+
+    def increment(self, counter_name: str, delta: int = 1) -> None:
+        """Increment an integer counter."""
+        self.counters[counter_name] = self.counters.get(counter_name, 0) + int(delta)
+
+    def set_meta(self, key: str, value: Any) -> None:
+        """Attach scalar/dict observability metadata (never raw secrets or source snippets)."""
+        self.metadata[key] = value
+
+    def total_ms(self) -> float:
+        """Total elapsed wall time in milliseconds since tracker creation."""
+        return (time.perf_counter() - self._start) * 1000.0
+
+    def slow_stages(self) -> dict[str, float]:
+        """Return stages whose accumulated duration meets or exceeds configured thresholds."""
+        slow: dict[str, float] = {}
+        for stage, threshold in self._thresholds.items():
+            val = self.total_ms() if stage == "total_ms" else self.stages_ms.get(stage, 0.0)
+            if val >= threshold:
+                slow[stage] = round(val, 2)
+        return slow
+
+    @staticmethod
+    def compute_token_utilization(tokens_used: int, token_budget: int) -> float:
+        """Return bounded token-budget utilization ratio [0.0, ...]."""
+        if token_budget <= 0:
+            return 0.0
+        return round(max(0, tokens_used) / float(token_budget), 4)
+
+    def snapshot(self) -> dict[str, Any]:
+        """Return a JSON-serializable timing and counter snapshot."""
+        timings = {k: round(v, 3) for k, v in self.stages_ms.items()}
+        timings["total_ms"] = round(self.total_ms(), 3)
+        return {
+            "operation": self.operation_name,
+            "timings_ms": timings,
+            "counters": dict(self.counters),
+            "metadata": dict(self.metadata),
+        }
+
+    def log_summary(self, *, event_name: str | None = None, debug_only: bool = False) -> dict[str, Any]:
+        """Emit structured metrics at WARNING when slow, else DEBUG/INFO (zero secrets/code)."""
+        snap = self.snapshot()
+        slow = self.slow_stages()
+        extra = {
+            "request_id": request_id_context.get(),
+            "operation": self.operation_name,
+            "timings_ms": snap["timings_ms"],
+            "counters": snap["counters"],
+            "metadata": snap["metadata"],
+        }
+        if slow:
+            extra["slow_stages_ms"] = slow
+            logger.warning(event_name or f"{self.operation_name}_slow", extra=extra)
+        elif debug_only:
+            logger.debug(event_name or f"{self.operation_name}_metrics", extra=extra)
+        else:
+            logger.info(event_name or f"{self.operation_name}_metrics", extra=extra)
+        return snap
+

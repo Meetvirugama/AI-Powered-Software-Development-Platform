@@ -36,6 +36,7 @@ from uuid import UUID
 
 from app.core.errors import APIError, ErrorCode
 from app.core.secret_redaction import redact
+from app.core.stage_metrics import PipelinePerformanceTracker
 
 from ai.context.builder import AgentContext, ChatMessage, ContextBuilder, MemoryEntry
 from ai.llm.schemas import (
@@ -67,6 +68,12 @@ class _PreparedChat:
     ctx: AgentContext
     messages: list[Message]
     retrieval_latency_ms: float
+    context_build_ms: float = 0.0
+    prompt_build_ms: float = 0.0
+    prep_latency_ms: float = 0.0
+    chunks_input: int = 0
+    token_budget: int = 0
+    token_utilization: float = 0.0
 
 
 _JSON_ESCAPES = {'"': '"', "\\": "\\", "/": "/", "b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t"}
@@ -236,6 +243,7 @@ class RAGPipeline:
         self._max_retrieval_top_k = max_retrieval_top_k
         self._max_repair_attempts = max_repair_attempts
         self._db_session = db_session
+        self.last_metrics: dict[str, Any] = {}
 
     # ------------------------------------------------------------------
     # Properties & Configuration
@@ -499,12 +507,14 @@ class RAGPipeline:
             )
 
         # ---- Step 3: Context assembly ------------------------------------
+        t_ctx0 = time.perf_counter()
         ctx: AgentContext = self.context_builder.build(
             chunks=chunks,
             memory=memory,
             history=chat_history,
             related_files=related_files,
         )
+        context_build_ms = (time.perf_counter() - t_ctx0) * 1000.0
         if isinstance(chunks, (list, tuple)) and len(chunks) > 0 and not ctx.code_chunks:
             return await self._build_no_evidence_answer(
                 repo_uuid=repo_uuid,
@@ -513,6 +523,7 @@ class RAGPipeline:
             )
 
         # ---- Step 4: Prompt construction ---------------------------------
+        t_prompt0 = time.perf_counter()
         rendered_data = redact(self.context_builder.render_repository_data(ctx))
         prompt_kwargs: dict[str, Any] = {"context": rendered_data, "question": cleaned_question}
         rendered_history = self.context_builder.render_history_section(ctx) if ctx.recent_history else ""
@@ -521,6 +532,17 @@ class RAGPipeline:
         if system_instruction is not None:
             prompt_kwargs["system_instruction"] = system_instruction
         messages = self.prompt_builder.build_chat_prompt(**prompt_kwargs)
+        prompt_build_ms = (time.perf_counter() - t_prompt0) * 1000.0
+        prep_latency_ms = retrieval_latency_ms + context_build_ms + prompt_build_ms
+        prep_metrics = self._build_context_metrics(
+            ctx=ctx,
+            chunks_input=len(chunks),
+            retrieval_latency_ms=retrieval_latency_ms,
+            context_build_ms=context_build_ms,
+            prompt_build_ms=prompt_build_ms,
+            prep_latency_ms=prep_latency_ms,
+        )
+        self.last_metrics = prep_metrics
 
         return _PreparedChat(
             repo_uuid=repo_uuid,
@@ -529,7 +551,56 @@ class RAGPipeline:
             ctx=ctx,
             messages=messages,
             retrieval_latency_ms=retrieval_latency_ms,
+            context_build_ms=context_build_ms,
+            prompt_build_ms=prompt_build_ms,
+            prep_latency_ms=prep_latency_ms,
+            chunks_input=len(chunks),
+            token_budget=prep_metrics["token_budget"],
+            token_utilization=prep_metrics["token_utilization"],
         )
+
+    def _build_context_metrics(
+        self,
+        *,
+        ctx: AgentContext,
+        chunks_input: int,
+        retrieval_latency_ms: float,
+        context_build_ms: float,
+        prompt_build_ms: float,
+        prep_latency_ms: float,
+    ) -> dict[str, Any]:
+        """Compute non-sensitive context-budget and preparation latency metrics."""
+        raw_budget = getattr(self.context_builder, "max_context_tokens", None)
+        if not isinstance(raw_budget, (int, float)):
+            raw_budget = getattr(self.context_builder, "_max_tokens", 0)
+        token_budget = int(raw_budget) if isinstance(raw_budget, (int, float)) else 0
+        raw_total_tokens = getattr(ctx, "total_tokens", 0)
+        tokens_used = int(raw_total_tokens) if isinstance(raw_total_tokens, (int, float)) else 0
+        raw_ret_metrics = getattr(self.retriever, "last_metrics", None)
+        retrieval_metrics = dict(raw_ret_metrics) if isinstance(raw_ret_metrics, dict) else {}
+        kept_chunks = getattr(ctx, "code_chunks", None)
+        related_files = getattr(ctx, "related_files", None)
+        recent_history = getattr(ctx, "recent_history", None)
+        raw_chunk_t = getattr(ctx, "chunk_tokens", 0)
+        raw_mem_t = getattr(ctx, "memory_tokens", 0)
+        raw_hist_t = getattr(ctx, "history_tokens", 0)
+        return {
+            "chunks_input": int(chunks_input),
+            "chunks_kept": len(kept_chunks) if isinstance(kept_chunks, (list, tuple)) else 0,
+            "files_metadata_count": len(related_files) if isinstance(related_files, (list, tuple)) else 0,
+            "history_messages_kept": len(recent_history) if isinstance(recent_history, (list, tuple)) else 0,
+            "token_budget": token_budget,
+            "tokens_used": tokens_used,
+            "chunk_tokens": int(raw_chunk_t) if isinstance(raw_chunk_t, (int, float)) else 0,
+            "memory_tokens": int(raw_mem_t) if isinstance(raw_mem_t, (int, float)) else 0,
+            "history_tokens": int(raw_hist_t) if isinstance(raw_hist_t, (int, float)) else 0,
+            "token_utilization": PipelinePerformanceTracker.compute_token_utilization(tokens_used, token_budget),
+            "retrieval_latency_ms": round(retrieval_latency_ms, 3),
+            "context_build_ms": round(context_build_ms, 3),
+            "prompt_build_ms": round(prompt_build_ms, 3),
+            "prep_latency_ms": round(prep_latency_ms, 3),
+            "retrieval_metrics": retrieval_metrics,
+        }
 
     async def _ground_and_redact(self, raw_answer: RepositoryAnswer, prepared: "_PreparedChat") -> RepositoryAnswer:
         """Step 6: drop hallucinated citations and redact secrets."""
@@ -550,12 +621,21 @@ class RAGPipeline:
         llm_latency_ms: float,
     ) -> None:
         ctx = prepared.ctx
+        total_ms = (time.monotonic() - start_time) * 1000
+        self.last_metrics = {
+            **dict(self.last_metrics),
+            "llm_latency_ms": round(llm_latency_ms, 3),
+            "total_latency_ms": round(total_ms, 3),
+        }
         logger.info(
             "rag_pipeline_complete",
             extra={
                 "repo_id": str(prepared.repo_uuid),
+                "chunks_input": prepared.chunks_input,
                 "chunks_used": len(ctx.code_chunks),
+                "token_budget": prepared.token_budget,
                 "total_tokens": getattr(ctx, "total_tokens", 0),
+                "token_utilization": prepared.token_utilization,
                 "chunk_tokens": getattr(ctx, "chunk_tokens", 0),
                 "memory_tokens": getattr(ctx, "memory_tokens", 0),
                 "history_tokens": getattr(ctx, "history_tokens", 0),
@@ -563,8 +643,11 @@ class RAGPipeline:
                 "sources_after": len(validated.sources),
                 "confidence": validated.confidence,
                 "retrieval_latency_ms": round(prepared.retrieval_latency_ms, 2),
+                "context_build_ms": round(prepared.context_build_ms, 2),
+                "prompt_build_ms": round(prepared.prompt_build_ms, 2),
+                "prep_latency_ms": round(prepared.prep_latency_ms, 2),
                 "llm_latency_ms": round(llm_latency_ms, 2),
-                "total_latency_ms": round((time.monotonic() - start_time) * 1000, 2),
+                "total_latency_ms": round(total_ms, 2),
             },
         )
 
@@ -632,12 +715,14 @@ class RAGPipeline:
             )
 
         # Context assembly
+        t_ctx0 = time.perf_counter()
         ctx: AgentContext = self.context_builder.build(
             chunks=evidence_chunks,
             memory=memory,
             history=chat_history,
             related_files=related_files,
         )
+        context_build_ms = (time.perf_counter() - t_ctx0) * 1000.0
         if isinstance(evidence_chunks, (list, tuple)) and len(evidence_chunks) > 0 and not ctx.code_chunks:
             return await self._build_no_evidence_answer(
                 repo_uuid=repo_uuid,
@@ -647,18 +732,22 @@ class RAGPipeline:
             )
 
         # Prompt construction
+        t_prompt0 = time.perf_counter()
         rendered_data = redact(self.context_builder.render_repository_data(ctx))
         messages = self.prompt_builder.build_chat_prompt(
             context=rendered_data,
             question=cleaned_question,
         )
+        prompt_build_ms = (time.perf_counter() - t_prompt0) * 1000.0
 
         # LLM call with JSON repair loop
+        t_llm0 = time.perf_counter()
         raw_answer = await self._generate_with_repair(
             messages=messages,
             original_question=cleaned_question,
             model=selected_model,
         )
+        llm_latency_ms = (time.perf_counter() - t_llm0) * 1000.0
 
         # Grounding validation & secret redaction
         try:
@@ -670,21 +759,54 @@ class RAGPipeline:
                 raw_answer, repo_uuid
             )
 
+        total_latency_ms = (time.monotonic() - start_time) * 1000.0
+        context_metrics = self._build_context_metrics(
+            ctx=ctx,
+            chunks_input=len(evidence_chunks),
+            retrieval_latency_ms=0.0,
+            context_build_ms=context_build_ms,
+            prompt_build_ms=prompt_build_ms,
+            prep_latency_ms=context_build_ms + prompt_build_ms,
+        )
+        context_metrics["llm_latency_ms"] = round(llm_latency_ms, 3)
+        context_metrics["finalize_latency_ms"] = round(total_latency_ms, 3)
+        self.last_metrics = context_metrics
+
+        updated_meta: dict[str, Any] | None = dict(agent_metadata) if isinstance(agent_metadata, dict) else None
+        if updated_meta is not None:
+            timings_existing = dict(updated_meta.get("timings_ms") or {})
+            timings_existing.update(
+                {
+                    "context_build_ms": round(context_build_ms, 3),
+                    "prompt_build_ms": round(prompt_build_ms, 3),
+                    "finalize_llm_ms": round(llm_latency_ms, 3),
+                    "finalize_total_ms": round(total_latency_ms, 3),
+                }
+            )
+            updated_meta["timings_ms"] = timings_existing
+            updated_meta["context_metrics"] = context_metrics
+
         validated = validated.model_copy(
             update={
                 "answer": redact(validated.answer),
-                "agent_metadata": agent_metadata,
+                "agent_metadata": updated_meta,
             }
         )
 
-        total_latency_ms = (time.monotonic() - start_time) * 1000.0
         logger.info(
             "rag_agent_finalize_complete",
             extra={
                 "repo_id": str(repo_uuid),
                 "evidence_chunks": len(evidence_chunks),
+                "chunks_used": len(ctx.code_chunks),
+                "token_budget": context_metrics["token_budget"],
+                "total_tokens": context_metrics["tokens_used"],
+                "token_utilization": context_metrics["token_utilization"],
                 "sources_after": len(validated.sources),
                 "confidence": validated.confidence,
+                "context_build_ms": round(context_build_ms, 2),
+                "prompt_build_ms": round(prompt_build_ms, 2),
+                "llm_latency_ms": round(llm_latency_ms, 2),
                 "total_latency_ms": round(total_latency_ms, 2),
             },
         )

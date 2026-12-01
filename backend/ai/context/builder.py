@@ -141,6 +141,11 @@ class ContextBuilder:
         self._safety_factor = safety_factor
 
     @property
+    def max_context_tokens(self) -> int:
+        """Configured maximum input context token budget."""
+        return self._max_tokens
+
+    @property
     def safety_factor(self) -> float:
         """Effective safety factor for token budget calculation."""
         return get_safety_factor(provider=self._provider, custom_factor=self._safety_factor)

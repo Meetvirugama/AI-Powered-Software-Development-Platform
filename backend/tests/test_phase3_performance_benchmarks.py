@@ -1,0 +1,539 @@
+"""Phase 3 Observability Tests & Reproducible Multi-Scale Pipeline Benchmarks.
+
+Measures and verifies:
+1. Per-stage instrumentation across GitHub clone/download, walking, parsing/extraction,
+   chunking, embedding batches/retries, DB persistence, graph building, hybrid retrieval,
+   context construction, and prompt preparation.
+2. Zero secret / API key / raw source leakage in structured performance logs.
+3. Reproducible Small (10 files), Medium (50 files), and Large (150 files) benchmarks
+   reporting identical stage timings, embedding request/retry counts, retrieval latencies,
+   context duration, and token utilization before & after Phase 3 optimizations.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import re
+import time
+from contextlib import nullcontext
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock
+from uuid import UUID, uuid4
+
+import pytest
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from ai.agent.orchestrator import AgentOrchestrator
+from ai.agent.tool_executor import ToolExecutor
+from ai.agent.tool_registry import create_default_registry
+from ai.embeddings.client import EmbeddingError, EmbeddingProfile, EmbeddingProvider, RateLimitError, l2_normalize_vector
+from ai.embeddings.gemini_provider import GeminiEmbeddingProvider
+from ai.embeddings.service import CachedEmbeddingService, EmbeddingService
+from ai.llm.schemas import LLMResponse, LLMToolCall, LLMToolRequest, LLMToolResponse
+from ai.pipeline import RAGPipeline
+from ai.retrieval.base import CodeChunk as RetrievedCodeChunk, Retriever
+from ai.retrieval.cache import InMemoryRetrievalCache
+from ai.retrieval.hybrid import HybridRetriever
+from ai.schemas.grounding import GroundingValidator
+from app.core.stage_metrics import PipelinePerformanceTracker
+from app.models.code_chunk import CodeChunk as DBCodeChunk
+from app.models.github_installation import GitHubInstallation
+from app.models.repository import Repository, SyncStatus
+from app.models.repository_file import RepositoryFile as DBRepoFile
+from app.models.sync_job import SyncJob, SyncJobStatus
+from app.models.user import User
+from app.services.sync_worker import process_sync_job
+from indexer.incremental import IncrementalIndexer
+from scanner.walker import FileWalker
+
+
+class _TimedMockEmbeddingProvider(EmbeddingProvider):
+    """Deterministic v2 provider with configurable per-request latency and optional transient 429."""
+
+    def __init__(
+        self,
+        *,
+        dimensions: int = 768,
+        batch_delay_s: float = 0.002,
+        fail_first_call_429: bool = False,
+    ) -> None:
+        self._dimensions = dimensions
+        self._batch_delay_s = batch_delay_s
+        self._fail_first_call_429 = fail_first_call_429
+        self._calls = 0
+        self._retries = 0
+        self._failures = 0
+
+    @property
+    def embedding_dimensions(self) -> int:
+        return self._dimensions
+
+    @property
+    def provider_name(self) -> str:
+        return "gemini"
+
+    @property
+    def model_name(self) -> str:
+        return "models/gemini-embedding-001"
+
+    @property
+    def profile(self) -> EmbeddingProfile:
+        return EmbeddingProfile.v2_gemini(dimensions=self._dimensions)
+
+    @property
+    def metrics(self) -> dict[str, int]:
+        return {
+            "requests": self._calls,
+            "retries": self._retries,
+            "failures": self._failures,
+            "rate_limit_hits": 1 if self._fail_first_call_429 and self._retries > 0 else 0,
+        }
+
+    async def embed(self, text: str) -> list[float]:
+        vecs = await self.embed_documents([text])
+        return vecs[0]
+
+    async def embed_query(self, text: str) -> list[float]:
+        vecs = await self.embed_batch([text])
+        return vecs[0]
+
+    async def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        return await self.embed_batch(texts)
+
+    async def embed_batch(self, texts: list[str]) -> list[list[float]]:
+        self._calls += 1
+        if self._fail_first_call_429 and self._calls == 1:
+            self._retries += 1
+            await asyncio.sleep(0.001)
+            self._calls += 1
+        if self._batch_delay_s > 0:
+            await asyncio.sleep(self._batch_delay_s)
+        base = l2_normalize_vector([0.6, 0.8] + [0.0] * (self._dimensions - 2), expected_dim=self._dimensions)
+        return [list(base) for _ in texts]
+
+
+class _SQLiteBenchRetriever(Retriever):
+    """Real SQLite-backed retriever simulating independent vector and lexical stages."""
+
+    def __init__(self, db_session: Session, *, mode: str = "lexical", delay_s: float = 0.001) -> None:
+        self._db = db_session
+        self._mode = mode
+        self._delay_s = delay_s
+        self.calls = 0
+
+    async def retrieve(
+        self,
+        query: str,
+        repository_id: UUID | str,
+        top_k: int = 8,
+        **kwargs: Any,
+    ) -> list[RetrievedCodeChunk]:
+        self.calls += 1
+        if self._delay_s > 0:
+            await asyncio.sleep(self._delay_s)
+        repo_uuid = repository_id if isinstance(repository_id, UUID) else UUID(str(repository_id))
+        rows = self._db.execute(
+            select(DBCodeChunk, DBRepoFile.path)
+            .join(DBRepoFile, DBCodeChunk.file_id == DBRepoFile.id)
+            .where(DBCodeChunk.repository_id == repo_uuid)
+        ).all()
+        tokens = [t.lower() for t in re.findall(r"[a-zA-Z0-9_./-]+", query) if len(t) >= 2]
+        scored: list[tuple[float, DBCodeChunk, str]] = []
+        for chunk, file_path in rows:
+            haystack = f"{file_path}\n{chunk.content}".lower()
+            hits = sum(1 for tok in tokens if tok in haystack)
+            if hits == 0 and tokens:
+                continue
+            score = float(hits) + (0.25 if self._mode == "vector" else 0.1)
+            scored.append((score, chunk, file_path))
+        scored.sort(key=lambda item: (-item[0], item[2], item[1].start_line))
+        return [
+            RetrievedCodeChunk(
+                id=chunk.id,
+                repository_id=chunk.repository_id,
+                file_id=chunk.file_id,
+                symbol_id=chunk.symbol_id,
+                content=chunk.content,
+                token_count=chunk.token_count,
+                start_line=chunk.start_line,
+                end_line=chunk.end_line,
+                content_hash=chunk.content_hash,
+                score=score,
+                file_path=file_path,
+                lexical_rank=score if self._mode == "lexical" else None,
+                vector_similarity=min(0.99, score / 10.0) if self._mode == "vector" else None,
+            )
+            for score, chunk, file_path in scored[:top_k]
+        ]
+
+
+def _seed_bench_repo(db_session: Session, *, name: str) -> tuple[User, Repository]:
+    login = f"bench-{uuid4().hex[:6]}"
+    user = User(id=uuid4(), github_id=f"gh-{uuid4().hex[:8]}", login=login, email=f"{login}@example.com")
+    db_session.add(user)
+    db_session.flush()
+    inst = GitHubInstallation(
+        id=uuid4(), user_id=user.id, installation_id="999000", account_login=login, permissions={"contents": "read"}
+    )
+    db_session.add(inst)
+    db_session.flush()
+    repo = Repository(
+        id=uuid4(),
+        user_id=user.id,
+        installation_id=inst.id,
+        github_repo_id=f"repo-{uuid4().hex[:8]}",
+        owner=login,
+        name=name,
+        default_branch="main",
+        language="JavaScript",
+        sync_status=SyncStatus.NOT_SYNCED,
+    )
+    db_session.add(repo)
+    db_session.commit()
+    return user, repo
+
+
+def _generate_repo_files(root: Path, *, num_files: int) -> list[str]:
+    """Generate deterministic multi-language Express + TypeScript + Python files."""
+    paths: list[str] = []
+    for i in range(num_files):
+        mod = i % 3
+        if mod == 0:
+            rel = f"src/routes/service_{i}.js"
+            src = "\n".join(
+                [
+                    "const express = require('express');",
+                    f"const router = express.Router();",
+                    f"router.get('/items/{i}', (req, res) => {{",
+                    f"  const payload = {{ serviceId: {i}, user: req.user?.id || 'anon' }};",
+                    "  return res.json(payload);",
+                    "});",
+                    f"function handleService{i}(req, res) {{",
+                    f"  return res.status(201).json({{ created: {i} }});",
+                    "}",
+                    f"router.post('/items/{i}', handleService{i});",
+                    f"module.exports = {{ router, handleService{i} }};",
+                ]
+            )
+        elif mod == 1:
+            rel = f"src/middleware/guard_{i}.ts"
+            src = "\n".join(
+                [
+                    f"export interface GuardConfig{i} {{ enabled: boolean; role: string; }}",
+                    f"export class AuthGuard{i} {{",
+                    f"  verify(token: string): boolean {{ return token.startsWith('tok_{i}'); }}",
+                    "}",
+                    f"export const runGuard{i} = (token: string, cfg: GuardConfig{i}): boolean => {{",
+                    f"  return cfg.enabled && new AuthGuard{i}().verify(token);",
+                    "};",
+                ]
+            )
+        else:
+            rel = f"workers/job_{i}.py"
+            src = "\n".join(
+                [
+                    f"def compute_metrics_{i}(items: list[int]) -> int:",
+                    f"    total = sum(items) + {i}",
+                    "    return total",
+                    "",
+                    f"class JobRunner{i}:",
+                    "    def run(self, values: list[int]) -> dict[str, int]:",
+                    f"        return {{'total': compute_metrics_{i}(values), 'id': {i}}}",
+                ]
+            )
+        target = root / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(src, encoding="utf-8")
+        paths.append(rel)
+    return paths
+
+
+# =====================================================================
+# Commit 1 Tests: Instrumentation & Privacy / Safety Invariants
+# =====================================================================
+
+
+def test_pipeline_performance_tracker_timings_and_slow_threshold(caplog: pytest.LogCaptureFixture) -> None:
+    tracker = PipelinePerformanceTracker(
+        "bench_op", slow_thresholds_ms={"slow_stage_ms": 0.1, "fast_stage_ms": 10000.0}
+    )
+    with tracker.measure("fast_stage_ms"):
+        _ = 1 + 1
+    tracker.record_stage("slow_stage_ms", 5.25)
+    tracker.increment("chunks", 12)
+    assert tracker.compute_token_utilization(4000, 10000) == 0.4
+    assert tracker.compute_token_utilization(100, 0) == 0.0
+
+    with caplog.at_level(logging.WARNING):
+        snap = tracker.log_summary()
+    assert snap["timings_ms"]["slow_stage_ms"] == 5.25
+    assert snap["counters"]["chunks"] == 12
+    assert "slow_stage_ms" in tracker.slow_stages()
+    assert any(rec.levelname == "WARNING" and "bench_op_slow" in rec.message for rec in caplog.records)
+
+
+@pytest.mark.asyncio
+async def test_sync_worker_and_indexer_record_all_stage_timings_without_leaking_secrets(
+    db_session: Session,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    user, repo = _seed_bench_repo(db_session, name="obs-repo")
+    secret_sentinel = "AIzaSyFakeSecretDoNotLog1234567890"
+    monkeypatch.setattr("app.services.sync_worker.SessionLocal", lambda: nullcontext(db_session))
+    monkeypatch.setattr("app.services.sync_worker.AsyncSessionLocal", db_session)
+    monkeypatch.setenv("GEMINI_API_KEY", secret_sentinel)
+    from app.core.config import get_settings
+    get_settings.cache_clear()
+
+    async def _fake_eval(script: str, numkeys: int, *args: Any) -> Any:
+        key_arg = str(args[0]) if args else ""
+        if "rate_limit" in key_arg:
+            return [1, "0"]
+        return 1
+
+    async def _empty_scan_iter(*args: Any, **kwargs: Any):
+        if False:
+            yield None
+
+    fake_redis = AsyncMock()
+    fake_redis.set = AsyncMock(return_value=True)
+    fake_redis.delete = AsyncMock(return_value=1)
+    fake_redis.eval = AsyncMock(side_effect=_fake_eval)
+    fake_redis.publish = AsyncMock(return_value=1)
+    fake_redis.get = AsyncMock(return_value=None)
+    fake_redis.setex = AsyncMock(return_value=True)
+    fake_redis.incr = AsyncMock(return_value=1)
+    fake_redis.scan = AsyncMock(return_value=(0, []))
+    fake_redis.scan_iter = _empty_scan_iter
+    monkeypatch.setattr("app.services.sync_worker.get_redis_async", AsyncMock(return_value=fake_redis))
+
+    async def _fake_clone(
+        *,
+        installation_id: int,
+        owner: str,
+        repo: str,
+        branch: str,
+        workspace_path: str,
+        archive_revision: str | None = None,
+    ) -> str:
+        _generate_repo_files(Path(workspace_path), num_files=6)
+        return workspace_path
+
+    mock_github = MagicMock()
+    mock_github.get_branch_head_sha = AsyncMock(return_value="a" * 40)
+    mock_github.clone_repository = AsyncMock(side_effect=_fake_clone)
+
+    class _FastProvider(_TimedMockEmbeddingProvider):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            super().__init__(dimensions=768, batch_delay_s=0.001, fail_first_call_429=False)
+
+    monkeypatch.setattr("app.services.sync_worker.GeminiEmbeddingProvider", _FastProvider)
+    job = SyncJob(id=uuid4(), repository_id=repo.id, user_id=user.id, status=SyncJobStatus.QUEUED)
+    db_session.add(job)
+    db_session.commit()
+
+    with caplog.at_level(logging.INFO):
+        ok = await process_sync_job(job_id=job.id, repository_id=repo.id, user_id=user.id, github_service=mock_github)
+    get_settings.cache_clear()
+
+    assert ok is True
+    db_session.refresh(job)
+    assert job.status == SyncJobStatus.COMPLETED
+    timings = job.stats["timings_ms"]
+    for key in (
+        "head_sha_ms",
+        "github_download_ms",
+        "walk_ms",
+        "index_ms",
+        "db_load_state_ms",
+        "file_read_ms",
+        "parse_extract_ms",
+        "chunk_ms",
+        "embed_ms",
+        "db_persist_ms",
+        "db_commit_ms",
+        "db_finalize_ms",
+        "cache_invalidate_ms",
+        "total_sync_ms",
+    ):
+        assert key in timings, f"Missing timing key: {key}"
+        assert timings[key] >= 0.0
+
+    emb_metrics = job.stats["embedding_metrics"]
+    assert emb_metrics["requests"] >= 1
+    assert emb_metrics["sub_batches"] >= 1
+    assert secret_sentinel not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_hybrid_retrieval_and_rag_pipeline_record_stage_latencies(db_session: Session) -> None:
+    user, repo = _seed_bench_repo(db_session, name="obs-chat-repo")
+    tmp_dir = Path("C:/Windows/Temp")  # unused; create real chunk directly via IncrementalIndexer
+    assert tmp_dir is not None
+
+    # Seed 4 files into SQLite via IncrementalIndexer
+    import tempfile
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        _generate_repo_files(root, num_files=4)
+        scanned = FileWalker().walk(str(root))
+        emb = CachedEmbeddingService(provider=_TimedMockEmbeddingProvider(batch_delay_s=0.001), batch_size=100)
+        indexer = IncrementalIndexer(db_session=db_session, embedding_service=emb)
+        await indexer.sync(repo.id, scanned, root_path=str(root))
+
+    vec_ret = _SQLiteBenchRetriever(db_session, mode="vector", delay_s=0.002)
+    lex_ret = _SQLiteBenchRetriever(db_session, mode="lexical", delay_s=0.002)
+    hybrid = HybridRetriever(
+        vector_retriever=vec_ret,
+        lexical_retriever=lex_ret,
+        cache=InMemoryRetrievalCache(maxsize=32, default_ttl_seconds=60.0),
+    )
+
+    mock_llm = AsyncMock()
+    mock_llm.provider_name = "gemini"
+    mock_llm.generate.return_value = LLMResponse(
+        content=json.dumps({"answer": "Handled by router.", "sources": [], "confidence": "high"}),
+        model="gemini-3.8-flash",
+        input_tokens=150,
+        output_tokens=20,
+        latency_ms=5.0,
+        provider="gemini",
+    )
+    rag = RAGPipeline(
+        retriever=hybrid,
+        llm_gateway=mock_llm,
+        grounding_validator=GroundingValidator(db_session=db_session),
+        db_session=db_session,
+    )
+
+    # First query: cold retrieval (vector + lexical run concurrently)
+    ans1 = await rag.chat("How does router handle handleService0 items?", repo.id, [])
+    assert ans1.status == "completed"
+    ret_m1 = hybrid.last_metrics
+    assert ret_m1["metadata"]["cache_hit"] is False
+    assert ret_m1["timings_ms"]["vector_latency_ms"] >= 0.5
+    assert ret_m1["timings_ms"]["lexical_latency_ms"] >= 0.5
+    assert rag.last_metrics["token_budget"] > 0
+    assert rag.last_metrics["tokens_used"] > 0
+    assert rag.last_metrics["token_utilization"] > 0
+    assert rag.last_metrics["context_build_ms"] >= 0.0
+    assert rag.last_metrics["prompt_build_ms"] >= 0.0
+
+    # Repeated identical query: cache hit skips SQLite vector/lexical calls
+    ans2 = await rag.chat("How does router handle handleService0 items?", repo.id, [])
+    assert ans2.status == "completed"
+    assert hybrid.last_metrics["metadata"]["cache_hit"] is True
+    assert vec_ret.calls == 1 and lex_ret.calls == 1
+
+
+# =====================================================================
+# Mandatory Reproducible Benchmarks: Small / Medium / Large
+# =====================================================================
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("tier", "num_files"),
+    [
+        ("small", 10),
+        ("medium", 50),
+        ("large", 150),
+    ],
+)
+async def test_phase3_benchmark_suite_small_medium_large(
+    tier: str,
+    num_files: int,
+    db_session: Session,
+    tmp_path: Path,
+) -> None:
+    """
+    Reproducible end-to-end benchmark across Small (10), Medium (50), and Large (150) repositories.
+    Captures exact timings for download, walking, parsing/chunking, embedding (incl. retries),
+    DB persistence, retrieval (cold & warm), context construction, token utilization, and chat prep.
+    """
+    user, repo = _seed_bench_repo(db_session, name=f"bench-{tier}")
+    repo_root = tmp_path / f"repo_{tier}"
+    repo_root.mkdir(parents=True, exist_ok=True)
+
+    # Stage 1: Simulated deterministic GitHub clone/download timing
+    t_dl0 = time.perf_counter()
+    await asyncio.sleep(0.002)
+    _generate_repo_files(repo_root, num_files=num_files)
+    github_download_ms = round((time.perf_counter() - t_dl0) * 1000.0, 3)
+
+    # Stage 2: File walking & filtering
+    t_walk0 = time.perf_counter()
+    scanned = FileWalker().walk(str(repo_root))
+    walk_ms = round((time.perf_counter() - t_walk0) * 1000.0, 3)
+    assert len(scanned) == num_files
+
+    # Stage 3: Incremental indexing + embedding + DB persistence
+    emb_provider = _TimedMockEmbeddingProvider(
+        dimensions=768,
+        batch_delay_s=0.002,
+        fail_first_call_429=(tier == "small"),
+    )
+    emb_service = CachedEmbeddingService(provider=emb_provider, batch_size=100, max_concurrency=5)
+    indexer = IncrementalIndexer(db_session=db_session, embedding_service=emb_service)
+    t_sync0 = time.perf_counter()
+    sync_stats = await indexer.sync(repo.id, scanned, root_path=str(repo_root))
+    total_index_ms = round((time.perf_counter() - t_sync0) * 1000.0, 3)
+
+    assert sync_stats["files_persisted"] == num_files
+    assert sync_stats["chunks_persisted"] == sync_stats["chunks_generated"]
+    assert sync_stats["files_failed"] == 0
+
+    # Stage 4: Retrieval & Context Construction + Chat Prep (cold + cached)
+    vec_ret = _SQLiteBenchRetriever(db_session, mode="vector", delay_s=0.002)
+    lex_ret = _SQLiteBenchRetriever(db_session, mode="lexical", delay_s=0.002)
+    hybrid = HybridRetriever(
+        vector_retriever=vec_ret,
+        lexical_retriever=lex_ret,
+        cache=InMemoryRetrievalCache(maxsize=64, default_ttl_seconds=300.0),
+    )
+    mock_llm = AsyncMock()
+    mock_llm.provider_name = "gemini"
+    rag = RAGPipeline(
+        retriever=hybrid,
+        llm_gateway=mock_llm,
+        grounding_validator=GroundingValidator(db_session=db_session),
+        db_session=db_session,
+    )
+
+    question = "How does router handle handleService0 and AuthGuard1 verification?"
+    prepared_cold = await rag._prepare_chat(question, repo.id, [], None, None, None)
+    assert not isinstance(prepared_cold, dict)
+    cold_metrics = dict(rag.last_metrics)
+
+    prepared_warm = await rag._prepare_chat(question, repo.id, [], None, None, None)
+    warm_metrics = dict(rag.last_metrics)
+    assert warm_metrics["retrieval_metrics"]["metadata"]["cache_hit"] is True
+
+    report = {
+        "tier": tier,
+        "files_indexed": num_files,
+        "chunks_persisted": sync_stats["chunks_persisted"],
+        "github_download_ms": github_download_ms,
+        "walk_ms": walk_ms,
+        "total_sync_ms": round(github_download_ms + walk_ms + total_index_ms, 3),
+        "indexer_timings_ms": indexer.last_timings_ms,
+        "embedding_requests": indexer.last_embedding_metrics.get("requests", 0),
+        "embedding_retries": indexer.last_embedding_metrics.get("retries", 0),
+        "retrieval_cold_ms": cold_metrics["retrieval_latency_ms"],
+        "retrieval_warm_ms": warm_metrics["retrieval_latency_ms"],
+        "context_build_ms": cold_metrics["context_build_ms"],
+        "prompt_build_ms": cold_metrics["prompt_build_ms"],
+        "prep_latency_ms": cold_metrics["prep_latency_ms"],
+        "token_budget": cold_metrics["token_budget"],
+        "tokens_used": cold_metrics["tokens_used"],
+        "token_utilization": cold_metrics["token_utilization"],
+    }
+    print(f"\n[BENCHMARK_REPORT_{tier.upper()}] {json.dumps(report)}")
+    assert report["token_budget"] > 0 and report["tokens_used"] > 0

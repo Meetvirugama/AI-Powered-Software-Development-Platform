@@ -142,7 +142,11 @@ class AgentOrchestrator:
 
         # Step 1: Initial baseline retrieval using existing RAG retrieval
         initial_chunks: list[CodeChunk] = []
+        initial_retrieval_ms = 0.0
+        model_wait_ms = 0.0
+        tool_execution_ms = 0.0
         if self._rag_pipeline and hasattr(self._rag_pipeline, "_retrieve"):
+            t_ret0 = time.perf_counter()
             try:
                 state.record_event("retrieval_started", "Executing initial repository retrieval")
                 raw_initial = await self._rag_pipeline._retrieve(question, repo_uuid)
@@ -164,6 +168,8 @@ class AgentOrchestrator:
                         ])
             except Exception as exc:  # noqa: BLE001
                 logger.warning("agent_initial_retrieval_skipped", extra={"error": str(exc)})
+            finally:
+                initial_retrieval_ms = (time.perf_counter() - t_ret0) * 1000.0
 
         # Step 2: Build conversation messages
         state.messages.append(Message.system(SYSTEM_PROMPT))
@@ -229,6 +235,7 @@ class AgentOrchestrator:
                 allow_fallback=self._fallback_enabled,
             )
 
+            t_model0 = time.perf_counter()
             try:
                 llm_resp: LLMToolResponse = await asyncio.wait_for(
                     self._llm_gateway.generate_with_tools(tool_req),
@@ -246,6 +253,8 @@ class AgentOrchestrator:
                 logger.error("agent_llm_unexpected_error", extra={"error": str(exc)})
                 state.stop_reason = "llm_error"
                 break
+            finally:
+                model_wait_ms += (time.perf_counter() - t_model0) * 1000.0
 
             state.budget.record_model_call(llm_resp.input_tokens, llm_resp.output_tokens)
             state.model_used = llm_resp.model
@@ -284,7 +293,9 @@ class AgentOrchestrator:
                     break
 
                 # Execute tool
+                t_tool0 = time.perf_counter()
                 tool_res = await self._tool_executor.execute(tc, tool_context)
+                tool_execution_ms += (time.perf_counter() - t_tool0) * 1000.0
 
                 if tool_res.evidence:
                     state.add_evidence(tool_res.evidence)
@@ -382,6 +393,12 @@ class AgentOrchestrator:
                     for ch in unique_chunks
                 }
             ),
+            "timings_ms": {
+                "initial_retrieval_ms": round(initial_retrieval_ms, 3),
+                "model_wait_ms": round(model_wait_ms, 3),
+                "tool_execution_ms": round(tool_execution_ms, 3),
+                "agent_loop_total_ms": total_duration_ms,
+            },
             "tool_summary": tool_summary,
         }
 

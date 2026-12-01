@@ -69,6 +69,42 @@ class EmbeddingService:
         self._batch_size = batch_size
         self._max_concurrency = max_concurrency
         self._rate_limiter = rate_limiter
+        self._metrics: dict[str, Any] = {
+            "requests": 0,
+            "sub_batches": 0,
+            "batch_sizes": [],
+            "retries": 0,
+            "failures": 0,
+            "cache_hits": 0,
+            "cache_misses": 0,
+            "dedup_reused": 0,
+            "duration_ms": 0.0,
+        }
+
+    @property
+    def metrics(self) -> dict[str, Any]:
+        """Return cumulative embedding service performance and batching metrics."""
+        prov_metrics = getattr(self._provider, "metrics", None)
+        merged = dict(self._metrics)
+        if isinstance(prov_metrics, dict):
+            for k in ("requests", "retries", "failures", "rate_limit_hits"):
+                if isinstance(prov_metrics.get(k), int):
+                    merged[k] = max(int(merged.get(k, 0)), prov_metrics[k])
+        return merged
+
+    def reset_metrics(self) -> None:
+        """Reset cumulative counters (useful for reproducible benchmarks)."""
+        self._metrics = {
+            "requests": 0,
+            "sub_batches": 0,
+            "batch_sizes": [],
+            "retries": 0,
+            "failures": 0,
+            "cache_hits": 0,
+            "cache_misses": 0,
+            "dedup_reused": 0,
+            "duration_ms": 0.0,
+        }
 
     # ------------------------------------------------------------------
     # Properties
@@ -211,76 +247,15 @@ class EmbeddingService:
         )
         return vector
 
-    async def embed_documents(
+    async def _run_batched_embedding(
         self,
         texts: Sequence[str],
         *,
-        normalize: bool = True,
+        normalize: bool,
+        use_documents_endpoint: bool,
+        event_name: str,
     ) -> list[list[float]]:
-        """
-        Embed repository code chunks using `RETRIEVAL_DOCUMENT` task type, bounded concurrency,
-        and strict L2 normalization on write.
-        """
-        if not texts:
-            return []
-
-        text_list = list(texts)
-        total_count = len(text_list)
-        start_time = time.perf_counter()
-
-        sub_batches: list[list[str]] = [
-            text_list[i : i + self._batch_size]
-            for i in range(0, total_count, self._batch_size)
-        ]
-
-        semaphore = asyncio.Semaphore(self._max_concurrency)
-
-        async def _run_doc_sub_batch(batch: list[str]) -> list[list[float]]:
-            async with semaphore:
-                if self._rate_limiter is not None and hasattr(self._rate_limiter, "acquire"):
-                    await self._rate_limiter.acquire(getattr(self._provider, "provider_name", "gemini"))
-                if hasattr(self._provider, "embed_documents") and callable(self._provider.embed_documents):
-                    return await self._provider.embed_documents(batch)
-                return await self._provider.embed_batch(batch)
-
-        batch_results: list[list[list[float]]] = await asyncio.gather(
-            *[_run_doc_sub_batch(batch) for batch in sub_batches]
-        )
-
-        all_vectors: list[list[float]] = []
-        for idx, (batch, batch_vectors) in enumerate(zip(sub_batches, batch_results)):
-            if len(batch_vectors) != len(batch):
-                raise EmbeddingError(
-                    f"Provider returned {len(batch_vectors)} vectors for sub-batch {idx} of {len(batch)} inputs."
-                )
-            for vector in batch_vectors:
-                self._validate_dimensions(vector)
-                if normalize:
-                    vector = self.normalize_vector(vector)
-                all_vectors.append(vector)
-
-        if len(all_vectors) != total_count:
-            raise EmbeddingError(
-                f"EmbeddingService total vector count mismatch: expected {total_count}, got {len(all_vectors)}."
-            )
-
-        duration_ms = (time.perf_counter() - start_time) * 1000.0
-        logger.info(
-            "document_batch_embedding_complete",
-            extra={
-                "total_texts": total_count,
-                "num_batches": len(sub_batches),
-                "provider": self._provider.provider_name,
-                "profile_version": self.profile_version,
-                "duration_ms": round(duration_ms, 2),
-            },
-        )
-        return all_vectors
-
-    async def embed_batch(self, texts: Sequence[str], *, normalize: bool = False) -> list[list[float]]:
-        """
-        Embed a sequence of texts with automatic batching and bounded concurrency.
-        """
+        """Execute chunked embedding calls with bounded concurrency, validation, and telemetry."""
         if not texts:
             return []
 
@@ -299,15 +274,38 @@ class EmbeddingService:
             async with semaphore:
                 if self._rate_limiter is not None and hasattr(self._rate_limiter, "acquire"):
                     await self._rate_limiter.acquire(getattr(self._provider, "provider_name", "gemini"))
+                if use_documents_endpoint and hasattr(self._provider, "embed_documents") and callable(self._provider.embed_documents):
+                    return await self._provider.embed_documents(batch)
                 return await self._provider.embed_batch(batch)
 
-        batch_results: list[list[list[float]]] = await asyncio.gather(
-            *[_run_sub_batch(batch) for batch in sub_batches]
-        )
+        prev_prov_metrics = dict(getattr(self._provider, "metrics", {}) or {})
+        try:
+            batch_results: list[list[list[float]]] = await asyncio.gather(
+                *[_run_sub_batch(batch) for batch in sub_batches]
+            )
+        except Exception:
+            self._metrics["failures"] = int(self._metrics.get("failures", 0)) + 1
+            raise
+        finally:
+            elapsed_ms = (time.perf_counter() - start_time) * 1000.0
+            self._metrics["duration_ms"] = round(float(self._metrics.get("duration_ms", 0.0)) + elapsed_ms, 3)
+            self._metrics["sub_batches"] = int(self._metrics.get("sub_batches", 0)) + len(sub_batches)
+            batch_sizes = list(self._metrics.get("batch_sizes", []))
+            batch_sizes.extend(len(b) for b in sub_batches)
+            self._metrics["batch_sizes"] = batch_sizes[-50:]
+            curr_prov_metrics = dict(getattr(self._provider, "metrics", {}) or {})
+            if curr_prov_metrics and "requests" in curr_prov_metrics:
+                req_delta = max(0, int(curr_prov_metrics.get("requests", 0)) - int(prev_prov_metrics.get("requests", 0)))
+                ret_delta = max(0, int(curr_prov_metrics.get("retries", 0)) - int(prev_prov_metrics.get("retries", 0)))
+                self._metrics["requests"] = int(self._metrics.get("requests", 0)) + req_delta
+                self._metrics["retries"] = int(self._metrics.get("retries", 0)) + ret_delta
+            else:
+                self._metrics["requests"] = int(self._metrics.get("requests", 0)) + len(sub_batches)
 
         all_vectors: list[list[float]] = []
         for idx, (batch, batch_vectors) in enumerate(zip(sub_batches, batch_results)):
             if len(batch_vectors) != len(batch):
+                self._metrics["failures"] = int(self._metrics.get("failures", 0)) + 1
                 raise EmbeddingError(
                     f"Provider returned {len(batch_vectors)} vectors for sub-batch {idx} of {len(batch)} inputs."
                 )
@@ -318,21 +316,50 @@ class EmbeddingService:
                 all_vectors.append(vector)
 
         if len(all_vectors) != total_count:
+            self._metrics["failures"] = int(self._metrics.get("failures", 0)) + 1
             raise EmbeddingError(
                 f"EmbeddingService total vector count mismatch: expected {total_count}, got {len(all_vectors)}."
             )
 
         duration_ms = (time.perf_counter() - start_time) * 1000.0
-        logger.info(
-            "batch_embedding_complete",
-            extra={
-                "total_texts": total_count,
-                "num_batches": len(sub_batches),
-                "provider": self._provider.provider_name,
-                "duration_ms": round(duration_ms, 2),
-            },
-        )
+        extra: dict[str, Any] = {
+            "total_texts": total_count,
+            "num_batches": len(sub_batches),
+            "provider": self._provider.provider_name,
+            "duration_ms": round(duration_ms, 2),
+        }
+        if use_documents_endpoint:
+            extra["profile_version"] = self.profile_version
+        logger.debug(event_name, extra=extra)
         return all_vectors
+
+    async def embed_documents(
+        self,
+        texts: Sequence[str],
+        *,
+        normalize: bool = True,
+    ) -> list[list[float]]:
+        """
+        Embed repository code chunks using `RETRIEVAL_DOCUMENT` task type, bounded concurrency,
+        and strict L2 normalization on write.
+        """
+        return await self._run_batched_embedding(
+            texts,
+            normalize=normalize,
+            use_documents_endpoint=True,
+            event_name="document_batch_embedding_complete",
+        )
+
+    async def embed_batch(self, texts: Sequence[str], *, normalize: bool = False) -> list[list[float]]:
+        """
+        Embed a sequence of texts with automatic batching and bounded concurrency.
+        """
+        return await self._run_batched_embedding(
+            texts,
+            normalize=normalize,
+            use_documents_endpoint=False,
+            event_name="batch_embedding_complete",
+        )
 
     async def aclose(self) -> None:
         """Release underlying provider and rate limiter resources."""
@@ -477,11 +504,13 @@ class CachedEmbeddingService(EmbeddingService):
         missing_texts_by_key: OrderedDict[str, str] = OrderedDict()
 
         for text_item, key in zip(text_list, keys):
-            if key in results_by_key:
+            if key in results_by_key or key in missing_texts_by_key:
+                self._metrics["dedup_reused"] = int(self._metrics.get("dedup_reused", 0)) + 1
                 continue
             if key in self._memory_cache:
                 self._memory_cache.move_to_end(key)
                 results_by_key[key] = list(self._memory_cache[key])
+                self._metrics["cache_hits"] = int(self._metrics.get("cache_hits", 0)) + 1
                 continue
             if self._redis is not None:
                 try:
@@ -493,9 +522,11 @@ class CachedEmbeddingService(EmbeddingService):
                         self._validate_dimensions(vec)
                         self._store_memory(key, vec)
                         results_by_key[key] = vec
+                        self._metrics["cache_hits"] = int(self._metrics.get("cache_hits", 0)) + 1
                         continue
                 except Exception as exc:
                     logger.debug("embedding_doc_cache_read_failed", extra={"error": str(exc)})
+            self._metrics["cache_misses"] = int(self._metrics.get("cache_misses", 0)) + 1
             missing_texts_by_key[key] = text_item
 
         if missing_texts_by_key:
