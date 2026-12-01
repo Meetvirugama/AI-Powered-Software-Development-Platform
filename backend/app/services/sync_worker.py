@@ -866,8 +866,11 @@ async def process_sync_job(
                     from app.repositories.repository_repository import RepositoryRepository
 
                     RepositoryRepository(db).refresh_repository_counts(repository_id)
-                except Exception:
-                    pass
+                except Exception as count_exc:
+                    logger.warning(
+                        "sync_failure_count_refresh_skipped",
+                        extra={"repository_id": str(repository_id), "error": str(count_exc)},
+                    )
                 db.commit()
 
         try:

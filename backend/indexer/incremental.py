@@ -1587,7 +1587,8 @@ class IncrementalIndexer:
                 if len(vec) != expected_dim or sum(v * v for v in vec) <= 0.0:
                     continue
                 reusable[fp_key] = vec
-            except Exception:
+            except (json.JSONDecodeError, TypeError, ValueError) as parse_exc:
+                logger.debug("reusable_chunk_vector_skipped", extra={"error": str(parse_exc)})
                 continue
         return reusable
 
