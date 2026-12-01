@@ -300,7 +300,7 @@ async def test_phase1_embedding_api_429_failure_fails_repo_and_preserves_error(t
             "routes.py": "def health():\n    return {'ok': True}\n",
         }
         scanned = _scan_dir(repo_dir, files)
-        secret_token = "AIzaSyB12345678901234567890123456789012"
+        secret_token = "AIzaSyFakeTestKeyDoNotUse12345678901234"
         embedder = _FakeEmbeddingService(
             fail_all_exc=RuntimeError(f"HTTP 429 Too Many Requests for key {secret_token}")
         )
