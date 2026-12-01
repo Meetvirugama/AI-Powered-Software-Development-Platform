@@ -64,6 +64,7 @@ class CodeChunk:
     lexical_rank: float | None = None
     graph_score: float | None = None
     importance_score: float | None = None
+    metadata: dict[str, Any] | None = None
 
     def __post_init__(self) -> None:
         """Defensively ensure UUID types for primary identification fields."""

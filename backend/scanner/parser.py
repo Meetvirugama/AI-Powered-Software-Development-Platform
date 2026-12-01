@@ -91,15 +91,18 @@ _LANGUAGE_BINDING_MODULES: dict[str, tuple[str, tuple[str, ...]]] = {
 }
 
 
+def _strip_comments_and_strings(raw_line: str) -> str:
+    """Strip quoted strings/backticks before trailing line comments so URLs stay intact."""
+    no_strings = re.sub(r'(["\'`])(?:\\.|(?!\1).)*\1', '""', raw_line)
+    return re.sub(r"//.*$", "", no_strings)
+
+
 def _find_matching_brace_line(lines: list[str], start_idx: int) -> tuple[int, bool]:
     """Find 0-indexed ending line of a brace-delimited block starting at `start_idx`."""
     depth = 0
     opened = False
     for idx in range(start_idx, len(lines)):
-        raw = lines[idx]
-        # Strip string literals and line comments before counting braces
-        cleaned = re.sub(r"//.*$", "", raw)
-        cleaned = re.sub(r'(["\'])(?:\\.|(?!\1).)*\1', '""', cleaned)
+        cleaned = _strip_comments_and_strings(lines[idx])
         for ch in cleaned:
             if ch == "{":
                 depth += 1
@@ -113,6 +116,44 @@ def _find_matching_brace_line(lines: list[str], start_idx: int) -> tuple[int, bo
     if opened and depth != 0:
         return len(lines) - 1, True
     return start_idx, False
+
+
+def _find_js_statement_end(lines: list[str], start_idx: int) -> int:
+    """Find 0-indexed ending line of a multiline JS/TS declaration, arrow function, or import."""
+    brace_depth = 0
+    paren_depth = 0
+    bracket_depth = 0
+    opened = False
+
+    for idx in range(start_idx, len(lines)):
+        cleaned = _strip_comments_and_strings(lines[idx])
+        for ch in cleaned:
+            if ch == "{":
+                brace_depth += 1
+                opened = True
+            elif ch == "}":
+                brace_depth = max(0, brace_depth - 1)
+            elif ch == "(":
+                paren_depth += 1
+                opened = True
+            elif ch == ")":
+                paren_depth = max(0, paren_depth - 1)
+            elif ch == "[":
+                bracket_depth += 1
+                opened = True
+            elif ch == "]":
+                bracket_depth = max(0, bracket_depth - 1)
+
+        if brace_depth == 0 and paren_depth == 0 and bracket_depth == 0:
+            stripped = cleaned.strip()
+            if opened or stripped.endswith((";", "}")):
+                return idx
+            # Multi-line RHS continuation ending with =
+            if stripped.endswith("=") and idx + 1 < len(lines):
+                continue
+            return idx
+
+    return start_idx
 
 
 def _check_balanced_delimiters(content: str, line_comment_prefix: str = "//") -> bool:
@@ -594,15 +635,16 @@ def _build_structural_cst(ts_lang_name: str, content: str) -> tuple[StructuralSy
             if stripped.startswith("import ") or re.match(
                 r"^(?:const|let|var)\s+.+=\s*require\s*\(", stripped
             ):
+                end_row = _find_js_statement_end(lines, i)
                 children.append(
                     StructuralCSTNode(
                         type="import_statement",
                         start_point=(i, 0),
-                        end_point=(i, len(raw_line)),
-                        text=raw_line.encode("utf-8", errors="replace"),
+                        end_point=(end_row, len(lines[end_row])),
+                        text="\n".join(lines[i : end_row + 1]).encode("utf-8", errors="replace"),
                     )
                 )
-                i += 1
+                i = end_row + 1
                 continue
 
             m_ts_iface = re.match(
@@ -706,15 +748,23 @@ def _build_structural_cst(ts_lang_name: str, content: str) -> tuple[StructuralSy
             )
             if m_ts_const and not stripped.startswith("module.exports"):
                 c_name = m_ts_const.group(1)
+                end_row = _find_js_statement_end(lines, i)
+                stmt_text = "\n".join(lines[i : end_row + 1])
+                is_fn_expr = bool(re.search(r"=>|\bfunction\b\s*\(", stripped)) or bool(
+                    re.search(r"\)\s*(?::[^=]+)?=>", stmt_text)
+                )
+                node_t = "function_declaration" if is_fn_expr else "assignment"
                 children.append(
                     StructuralCSTNode(
-                        type="assignment",
+                        type=node_t,
                         start_point=(i, 0),
-                        end_point=(i, len(raw_line)),
-                        text=raw_line.encode("utf-8", errors="replace"),
+                        end_point=(end_row, len(lines[end_row])),
+                        text=stmt_text.encode("utf-8", errors="replace"),
                         children=[_make_ident(c_name, i)],
                     )
                 )
+                i = end_row + 1
+                continue
 
         i += 1
 

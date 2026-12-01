@@ -52,16 +52,22 @@ class AgentState:
         self.provider_used: str | None = None
         self.model_used: str | None = None
         self.activity_events: list[AgentActivityEvent] = []
+        self.tool_failures: list[dict[str, Any]] = []
 
-        # Deduplication index: (file_path, start_line, end_line)
-        self._evidence_keys: set[tuple[str, int, int]] = set()
+        # Deduplication index: (file_path, start_line, end_line) -> index in self.evidence
+        self._evidence_keys: dict[tuple[str, int, int], int] = {}
+
+    @staticmethod
+    def _evidence_priority(item: AgentEvidenceItem) -> tuple[int, int]:
+        src_rank = 2 if item.source_type in ("file_read", "symbol") else (1 if item.source_type == "caller" else 0)
+        return (src_rank, len(item.content or ""))
 
     def add_evidence(self, items: list[AgentEvidenceItem]) -> int:
         """
-        Add new evidence items, deduplicating overlapping spans and respecting total byte limits.
+        Add new evidence items, upgrading identical spans when fuller source reads arrive.
 
         Returns:
-            Count of newly accepted evidence items.
+            Count of newly accepted or upgraded evidence items.
         """
         added = 0
         current_bytes = sum(len(e.content.encode("utf-8")) for e in self.evidence)
@@ -69,6 +75,15 @@ class AgentState:
         for item in items:
             key = (item.file_path, item.start_line, item.end_line)
             if key in self._evidence_keys:
+                existing_idx = self._evidence_keys[key]
+                existing_item = self.evidence[existing_idx]
+                if self._evidence_priority(item) > self._evidence_priority(existing_item):
+                    existing_bytes = len(existing_item.content.encode("utf-8"))
+                    new_bytes = len(item.content.encode("utf-8"))
+                    if (current_bytes - existing_bytes) + new_bytes <= self.max_evidence_bytes:
+                        self.evidence[existing_idx] = item
+                        current_bytes = (current_bytes - existing_bytes) + new_bytes
+                        added += 1
                 continue
 
             item_bytes = len(item.content.encode("utf-8"))
@@ -78,17 +93,35 @@ class AgentState:
                 if remaining_bytes > 256:
                     item.content = item.content[:remaining_bytes] + "\n[... Evidence capacity reached ...]"
                     item.is_truncated = True
+                    self._evidence_keys[key] = len(self.evidence)
                     self.evidence.append(item)
-                    self._evidence_keys.add(key)
                     added += 1
                 break
 
+            self._evidence_keys[key] = len(self.evidence)
             self.evidence.append(item)
-            self._evidence_keys.add(key)
             current_bytes += item_bytes
             added += 1
 
         return added
+
+    def record_tool_failure(
+        self,
+        *,
+        tool_name: str,
+        arguments: dict[str, Any] | None = None,
+        status: str | None = None,
+        error_message: str | None = None,
+    ) -> None:
+        """Record a failed tool invocation so downstream finalization reports retrieval gaps cleanly."""
+        self.tool_failures.append(
+            {
+                "tool": tool_name,
+                "arguments": dict(arguments or {}),
+                "status": status or "error",
+                "error": error_message or "Tool execution failed",
+            }
+        )
 
     def record_event(
         self,

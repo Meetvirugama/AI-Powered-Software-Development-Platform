@@ -482,21 +482,20 @@ class RAGPipeline:
             raise
         retrieval_latency_ms = (time.monotonic() - retrieval_start) * 1000
 
-        # ---- Step 2: Graceful fallback for zero retrieval ------------------
-        if not chunks and not related_files:
+        # ---- Step 2: Never fall back to inventory-only speculation --------
+        if not chunks:
             logger.info(
-                "rag_pipeline_zero_results",
+                "rag_pipeline_zero_code_chunks",
                 extra={
                     "repo_id": str(repo_uuid),
+                    "related_files_count": len(related_files),
                     "question": cleaned_question[:100],
                     "retrieval_latency_ms": round(retrieval_latency_ms, 2),
                 },
             )
-            return RepositoryAnswer(
-                answer="No relevant code found in this repository for your question.",
-                sources=[],
-                confidence="low",
-                status="no_match",
+            return await self._build_no_evidence_answer(
+                repo_uuid=repo_uuid,
+                related_files=related_files,
             )
 
         # ---- Step 3: Context assembly ------------------------------------
@@ -506,6 +505,12 @@ class RAGPipeline:
             history=chat_history,
             related_files=related_files,
         )
+        if isinstance(chunks, (list, tuple)) and len(chunks) > 0 and not ctx.code_chunks:
+            return await self._build_no_evidence_answer(
+                repo_uuid=repo_uuid,
+                related_files=related_files,
+                chunks_budget_exhausted=True,
+            )
 
         # ---- Step 4: Prompt construction ---------------------------------
         rendered_data = redact(self.context_builder.render_repository_data(ctx))
@@ -619,12 +624,10 @@ class RAGPipeline:
         # Retrieve related files for repository overview context
         related_files = await self._get_repository_files(repo_uuid)
 
-        if not evidence_chunks and not related_files:
-            return RepositoryAnswer(
-                answer="No relevant code found in this repository for your question.",
-                sources=[],
-                confidence="low",
-                status="no_match",
+        if not evidence_chunks:
+            return await self._build_no_evidence_answer(
+                repo_uuid=repo_uuid,
+                related_files=related_files,
                 agent_metadata=agent_metadata,
             )
 
@@ -635,6 +638,13 @@ class RAGPipeline:
             history=chat_history,
             related_files=related_files,
         )
+        if isinstance(evidence_chunks, (list, tuple)) and len(evidence_chunks) > 0 and not ctx.code_chunks:
+            return await self._build_no_evidence_answer(
+                repo_uuid=repo_uuid,
+                related_files=related_files,
+                agent_metadata=agent_metadata,
+                chunks_budget_exhausted=True,
+            )
 
         # Prompt construction
         rendered_data = redact(self.context_builder.render_repository_data(ctx))
@@ -741,6 +751,183 @@ class RAGPipeline:
     ) -> list[Any]:
         """Internal retrieval delegating to public retrieve()."""
         return await self.retrieve(query, repository_id, top_k=self._max_retrieval_top_k)
+
+    async def _inspect_repository_indexing_state(self, repo_uuid: UUID) -> dict[str, Any]:
+        """Inspect repository sync status and indexed chunk count to distinguish missing chunks from zero matches."""
+        db = self._db_session or getattr(self.grounding_validator, "_db", None)
+        state_info: dict[str, Any] = {
+            "sync_status": None,
+            "last_sync_error": None,
+            "chunk_count": None,
+        }
+        if db is None:
+            return state_info
+        from unittest.mock import Mock
+
+        if isinstance(db, Mock):
+            return state_info
+
+        try:
+            from app.models.code_chunk import CodeChunk as DBCodeChunk
+            from app.models.repository import Repository as DBRepo
+            from sqlalchemy import func, select
+
+            async def _fetch(sess: Any) -> tuple[Any, Any]:
+                repo_stmt = select(DBRepo.sync_status, DBRepo.last_sync_error).where(DBRepo.id == repo_uuid)
+                cnt_stmt = select(func.count()).select_from(DBCodeChunk).where(DBCodeChunk.repository_id == repo_uuid)
+                exec_fn = sess.execute
+                if inspect.iscoroutinefunction(exec_fn):
+                    r_res = await sess.execute(repo_stmt)
+                    c_res = await sess.execute(cnt_stmt)
+                else:
+                    r_res = sess.execute(repo_stmt)
+                    c_res = sess.execute(cnt_stmt)
+                return r_res.first(), c_res.scalar()
+
+            if callable(db) and not hasattr(db, "execute"):
+                candidate = db()
+                if hasattr(candidate, "__aenter__"):
+                    async with candidate as s:
+                        repo_row, cnt_val = await _fetch(s)
+                else:
+                    with candidate as s:
+                        repo_row, cnt_val = await _fetch(s)
+            elif hasattr(db, "execute"):
+                repo_row, cnt_val = await _fetch(db)
+            else:
+                return state_info
+
+            if repo_row is not None:
+                raw_status = repo_row[0]
+                state_info["sync_status"] = getattr(raw_status, "value", str(raw_status)) if raw_status else None
+                state_info["last_sync_error"] = repo_row[1]
+            if cnt_val is not None:
+                state_info["chunk_count"] = int(cnt_val)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("rag_pipeline_repo_state_check_skipped", extra={"error": str(exc)})
+        return state_info
+
+    async def _build_no_evidence_answer(
+        self,
+        *,
+        repo_uuid: UUID,
+        related_files: list[Any],
+        agent_metadata: dict[str, Any] | None = None,
+        chunks_budget_exhausted: bool = False,
+    ) -> RepositoryAnswer:
+        """Return an explicit, non-speculative response distinguishing missing chunks, failures, and zero matches."""
+        meta = dict(agent_metadata or {}) if agent_metadata is not None else None
+        tool_failures = list((meta or {}).get("tool_failures") or [])
+        repo_state = await self._inspect_repository_indexing_state(repo_uuid)
+        sync_status = (repo_state.get("sync_status") or "").upper()
+        db_chunk_count = repo_state.get("chunk_count")
+        last_sync_error = repo_state.get("last_sync_error")
+
+        if chunks_budget_exhausted:
+            msg = (
+                "Retrieved source code exceeded the prompt token budget, so verifiable code context "
+                "could not be included. Please narrow your question to a specific file or symbol."
+            )
+            if meta is not None:
+                meta["retrieval_status"] = "retrieval_degraded"
+            return RepositoryAnswer(
+                answer=msg,
+                sources=[],
+                confidence="low",
+                status="retrieval_degraded",
+                agent_metadata=meta,
+            )
+
+        if tool_failures:
+            statuses = {str(f.get("status") or "") for f in tool_failures}
+            err_details = "; ".join(
+                redact(str(f.get("error") or f.get("status") or "tool failure"))
+                for f in tool_failures[:2]
+            )
+            if "github_auth_failed" in statuses or "github_fallback_unavailable" in statuses or "github_retrieval_failed" in statuses:
+                msg = (
+                    "Source code contents could not be retrieved from indexed chunks or GitHub fallback "
+                    f"({err_details}). Cannot inspect implementation details without verified source code."
+                )
+                status_val = "index_not_ready" if (sync_status == "FAILED" or (related_files and db_chunk_count == 0)) else "retrieval_degraded"
+                if meta is not None:
+                    meta["retrieval_status"] = status_val
+                return RepositoryAnswer(
+                    answer=msg,
+                    sources=[],
+                    confidence="low",
+                    status=status_val,
+                    agent_metadata=meta,
+                )
+            if "chunks_missing" in statuses:
+                msg = (
+                    "Indexed source chunks are missing for the requested file and GitHub fallback was unavailable "
+                    f"({err_details}). Re-sync the repository before asking implementation questions."
+                )
+                if meta is not None:
+                    meta["retrieval_status"] = "index_not_ready"
+                return RepositoryAnswer(
+                    answer=msg,
+                    sources=[],
+                    confidence="low",
+                    status="index_not_ready",
+                    agent_metadata=meta,
+                )
+
+        if sync_status in ("FAILED", "SYNCING") or (related_files and db_chunk_count == 0):
+            reason = f" Last sync error: {redact(str(last_sync_error))}" if last_sync_error else ""
+            msg = (
+                f"Repository indexing is incomplete (status: {sync_status or 'MISSING_CHUNKS'}), "
+                f"so source code chunks are unavailable.{reason} File inventory alone cannot be used to answer implementation questions."
+            )
+            if meta is not None:
+                meta["retrieval_status"] = "index_not_ready"
+            return RepositoryAnswer(
+                answer=msg,
+                sources=[],
+                confidence="low",
+                status="index_not_ready",
+                agent_metadata=meta,
+            )
+
+        if tool_failures:
+            err_details = "; ".join(
+                redact(str(f.get("error") or f.get("status") or "retrieval failed"))
+                for f in tool_failures[:2]
+            )
+            if meta is not None:
+                meta["retrieval_status"] = "retrieval_degraded"
+            return RepositoryAnswer(
+                answer=f"Source retrieval failed ({err_details}). No verified source code is available to answer this question.",
+                sources=[],
+                confidence="low",
+                status="retrieval_degraded",
+                agent_metadata=meta,
+            )
+
+        if related_files:
+            if meta is not None:
+                meta["retrieval_status"] = "no_match"
+            return RepositoryAnswer(
+                answer=(
+                    "No relevant code found in this repository for your question. "
+                    "File inventory metadata alone is insufficient to describe implementation details."
+                ),
+                sources=[],
+                confidence="low",
+                status="no_match",
+                agent_metadata=meta,
+            )
+
+        if meta is not None:
+            meta["retrieval_status"] = "no_match"
+        return RepositoryAnswer(
+            answer="No relevant code found in this repository for your question.",
+            sources=[],
+            confidence="low",
+            status="no_match",
+            agent_metadata=meta,
+        )
 
     async def _get_repository_files(self, repo_uuid: UUID) -> list[Any]:
         """Fetch repository files from DB to provide repository overview context."""

@@ -11,6 +11,7 @@ except ImportError:
 from .parser import (
     Parser,
     StructuralCSTNode,
+    _find_js_statement_end,
     _find_matching_brace_line,
     _sanitize_source_text,
 )
@@ -329,15 +330,18 @@ class SymbolExtractor:
                 for c in node.children:
                     if c.type in ("variable_declarator",):
                         dname = ""
+                        is_callable = False
                         for gc in c.children:
-                            if gc.type in ("identifier", "object_pattern"):
+                            if gc.type in ("identifier", "object_pattern") and not dname:
                                 dname = get_text(gc)
-                                break
+                            if gc.type in ("arrow_function", "function_expression", "function", "generator_function"):
+                                is_callable = True
+                        sym_kind = "import" if is_req else ("function" if is_callable else "constant")
                         symbols.append(
                             Symbol(
                                 id=uuid4(),
                                 name=dname or sig,
-                                kind="import" if is_req else "constant",
+                                kind=sym_kind,
                                 file_id=file_id,
                                 start_line=node.start_point[0] + 1,
                                 end_line=node.end_point[0] + 1,
@@ -581,6 +585,7 @@ class SymbolExtractor:
             if stripped.startswith("import ") or re.match(
                 r"^(?:const|let|var)\s+.+=\s*require\s*\(", stripped
             ):
+                end_idx = _find_js_statement_end(lines, i)
                 imp_name = stripped
                 m_req_lhs = re.match(
                     r"^(?:const|let|var)\s+(\{[^}]+\}|[A-Za-z_$][\w$]*)\s*=\s*require\s*\(",
@@ -595,12 +600,12 @@ class SymbolExtractor:
                         kind="import",
                         file_id=file_id,
                         start_line=lineno,
-                        end_line=lineno,
+                        end_line=end_idx + 1,
                         signature=stripped,
                         parent_id=None,
                     )
                 )
-                i += 1
+                i = end_idx + 1
                 continue
 
             # 2. Interface declaration
@@ -705,24 +710,31 @@ class SymbolExtractor:
                 i = end_idx + 1
                 continue
 
-            # 5. Top-level const / let / var constant assignment
+            # 5. Top-level const / let / var declarations (arrow functions or multiline values)
             m_const = re.match(
                 r"^(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*(?!require\s*\()",
                 stripped,
             )
             if m_const and not stripped.startswith("module.exports"):
+                end_idx = _find_js_statement_end(lines, i)
+                stmt_text = "\n".join(lines[i : end_idx + 1])
+                is_fn_expr = bool(re.search(r"=>|\bfunction\b\s*\(", stripped)) or bool(
+                    re.search(r"\)\s*(?::[^=]+)?=>", stmt_text)
+                )
                 symbols.append(
                     Symbol(
                         id=uuid4(),
                         name=m_const.group(1),
-                        kind="constant",
+                        kind="function" if is_fn_expr else "constant",
                         file_id=file_id,
                         start_line=lineno,
-                        end_line=lineno,
+                        end_line=end_idx + 1,
                         signature=stripped,
                         parent_id=None,
                     )
                 )
+                i = end_idx + 1
+                continue
 
             i += 1
         return symbols

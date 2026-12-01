@@ -386,6 +386,24 @@ class GroundingValidator:
                         break
 
                 if file_row is None:
+                    # Normalize repo-name-prefixed citations (e.g. 'my-repo/src/server.js' -> 'src/server.js')
+                    from app.models.repository import Repository as RepoModel
+
+                    repo_obj = await _run_query(select(RepoModel).where(RepoModel.id == repository_id))
+                    repo_name = (getattr(repo_obj, "name", None) or "").strip() if repo_obj else ""
+                    suffix_p = clean_file.lstrip("/").removeprefix("./")
+                    if repo_name and suffix_p.startswith(f"{repo_name}/"):
+                        stripped_repo = suffix_p[len(repo_name) + 1 :]
+                        if stripped_repo:
+                            repo_prefix_stmt = select(RepositoryFile).where(
+                                RepositoryFile.repository_id == repository_id,
+                                RepositoryFile.path == stripped_repo,
+                            )
+                            file_row = await _run_query(repo_prefix_stmt)
+                            if file_row is not None:
+                                source.file = file_row.path
+
+                if file_row is None:
                     # Suffix match fallback at a strict path-segment boundary ('/' + suffix_p):
                     # e.g. model cites "css/style.css" for "SchoolWeb/css/style.css",
                     # but "init.py" must NOT match "src/__init__.py".
@@ -400,6 +418,20 @@ class GroundingValidator:
                             source.file = file_row.path
 
             if file_row is None:
+                # Allow citations verified against authorized GitHub-fallback chunks when repository_files
+                # row is absent (e.g. incomplete index where read_file_range/get_symbol read live GitHub).
+                if retrieved_chunks is not None:
+                    norm_cited = clean_file.replace("\\", "/").strip().lstrip("/")
+                    for ch in retrieved_chunks:
+                        ch_meta = getattr(ch, "metadata", None) or {}
+                        if ch_meta.get("retrieval_source") != "github_fallback":
+                            continue
+                        ch_path = (getattr(ch, "file_path", "") or "").replace("\\", "/").strip().lstrip("/")
+                        if ch_path == norm_cited or ch_path.endswith("/" + norm_cited) or norm_cited.endswith("/" + ch_path):
+                            max_allowed = ch_meta.get("total_file_lines") or getattr(ch, "end_line", None)
+                            if max_allowed is not None and source.end_line > int(max_allowed):
+                                return GroundingResult(source=source, grounded=False, reason="line_range_invalid")
+                            return GroundingResult(source=source, grounded=True, reason="ok_github_fallback")
                 return GroundingResult(source=source, grounded=False, reason="file_not_found")
 
             line_count = getattr(file_row, "line_count", None)

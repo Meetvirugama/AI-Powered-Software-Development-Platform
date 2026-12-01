@@ -131,9 +131,70 @@ class GitHubSourceService:
             )
         return installation
 
+    def _uses_async_db(self) -> bool:
+        import inspect
+
+        return inspect.iscoroutinefunction(getattr(self._db, "execute", None)) or (
+            callable(self._db) and not hasattr(self._db, "execute")
+        )
+
+    async def _db_scalar_one_or_none(self, stmt: Any) -> Any:
+        import inspect
+
+        if callable(self._db) and not hasattr(self._db, "execute"):
+            candidate = self._db()
+            if hasattr(candidate, "__aenter__"):
+                async with candidate as s:
+                    res = await s.execute(stmt)
+                    return res.scalar_one_or_none()
+            with candidate as s:
+                return s.execute(stmt).scalar_one_or_none()
+        execute_fn = self._db.execute
+        if inspect.iscoroutinefunction(execute_fn):
+            res = await self._db.execute(stmt)
+        else:
+            res = self._db.execute(stmt)
+        return res.scalar_one_or_none()
+
+    async def _get_authorized_repository_async(
+        self,
+        repository_id: UUID,
+        user_id: UUID,
+    ) -> Repository:
+        from sqlalchemy import select
+
+        stmt = select(Repository).where(
+            Repository.id == repository_id,
+            Repository.user_id == user_id,
+        )
+        repository = await self._db_scalar_one_or_none(stmt)
+        if repository is None:
+            raise APIError(
+                404,
+                ErrorCode.REPOSITORY_NOT_FOUND,
+                "Repository does not exist or you do not have access.",
+            )
+        return repository
+
+    async def _get_installation_async(self, installation_id: UUID) -> GitHubInstallation:
+        from sqlalchemy import select
+
+        stmt = select(GitHubInstallation).where(GitHubInstallation.id == installation_id)
+        installation = await self._db_scalar_one_or_none(stmt)
+        if installation is None:
+            raise APIError(
+                404,
+                ErrorCode.NOT_FOUND,
+                "GitHub App installation not found.",
+            )
+        return installation
+
     async def _get_client(self, repository: Repository) -> GitHubClient:
         """Build an authenticated client for a repository."""
-        installation = self._get_installation(repository.installation_id)
+        if self._uses_async_db():
+            installation = await self._get_installation_async(repository.installation_id)
+        else:
+            installation = self._get_installation(repository.installation_id)
         try:
             token = await GitHubClient.get_installation_token(
                 installation.installation_id,
@@ -258,80 +319,109 @@ class GitHubSourceService:
                 "end_line must be greater than or equal to start_line.",
             )
 
-        repository = self._get_authorized_repository(repository_id, user_id)
+        if self._uses_async_db():
+            repository = await self._get_authorized_repository_async(repository_id, user_id)
+        else:
+            repository = self._get_authorized_repository(repository_id, user_id)
         client = await self._get_client(repository)
         ref = safe_req_ref or repository.default_branch or "main"
 
         # 1. Resolve commit SHA for mutable refs to prevent silent drift
         commit_sha = await self.resolve_commit_sha(repository, ref, client)
 
+        # Candidate paths: exact normalized path, plus safe repo-prefix-stripped path when repo.name wraps it
+        path_candidates = [request.path]
+        repo_name = (getattr(repository, "name", None) or "").strip()
+        if repo_name and request.path.startswith(f"{repo_name}/"):
+            stripped_repo_path = request.path[len(repo_name) + 1 :]
+            if stripped_repo_path:
+                path_candidates.append(stripped_repo_path)
+
         # 2. Check SourceRevisionCache with revision integrity verification
         if allow_cache:
-            cached = self._cache.get(
-                repository_id=repository_id,
-                revision=ref,
-                path=request.path,
-                expected_commit_sha=commit_sha,
-            )
-            if cached is not None:
-                content = redact(cached["content"])
-                lines = content.splitlines(keepends=True)
-                total_lines = len(lines)
-                if request.start_line or request.end_line:
-                    if request.start_line and request.start_line > total_lines:
-                        content = ""
-                        total_lines = 0
-                    else:
-                        start = (request.start_line or 1) - 1
-                        end = min(request.end_line or total_lines, total_lines)
-                        content = "".join(lines[start:end])
-                        total_lines = max(0, end - start)
-
-                source_ref = SourceReference(
-                    repository_id=str(repository_id),
-                    file_path=request.path,
-                    start_line=request.start_line,
-                    end_line=request.end_line,
+            for cache_path in path_candidates:
+                cached = self._cache.get(
+                    repository_id=repository_id,
                     revision=ref,
-                    commit_sha=cached.get("commit_sha") or commit_sha,
+                    path=cache_path,
+                    expected_commit_sha=commit_sha,
                 )
-                return FileContentResponse(
-                    path=request.path,
-                    content=content,
-                    encoding="utf-8",
-                    size_bytes=len(content.encode("utf-8")),
-                    line_count=total_lines,
-                    language=self._detect_language(request.path),
-                    sha=cached.get("blob_sha"),
-                    commit_sha=cached.get("commit_sha") or commit_sha,
-                    ref=ref,
-                    is_binary=cached.get("is_binary", False),
-                    from_cache=True,
-                    truncated=cached.get("truncated", False),
-                    source_reference=source_ref,
-                )
+                if cached is not None:
+                    content = redact(cached["content"])
+                    lines = content.splitlines(keepends=True)
+                    total_lines = len(lines)
+                    if request.start_line or request.end_line:
+                        if request.start_line and request.start_line > total_lines:
+                            content = ""
+                            total_lines = 0
+                        else:
+                            start = (request.start_line or 1) - 1
+                            end = min(request.end_line or total_lines, total_lines)
+                            content = "".join(lines[start:end])
+                            total_lines = max(0, end - start)
 
-        # 3. Cache miss: fetch exact content from GitHub API
-        try:
-            data = await client.get_file_content(
-                repository.owner,
-                repository.name,
-                request.path,
-                ref=ref,
-            )
-        except GitHubAPIError as exc:
-            if exc.status_code == 404:
+                    source_ref = SourceReference(
+                        repository_id=str(repository_id),
+                        file_path=cache_path,
+                        start_line=request.start_line,
+                        end_line=request.end_line,
+                        revision=ref,
+                        commit_sha=cached.get("commit_sha") or commit_sha,
+                    )
+                    return FileContentResponse(
+                        path=cache_path,
+                        content=content,
+                        encoding="utf-8",
+                        size_bytes=len(content.encode("utf-8")),
+                        line_count=total_lines,
+                        language=self._detect_language(cache_path),
+                        sha=cached.get("blob_sha"),
+                        commit_sha=cached.get("commit_sha") or commit_sha,
+                        ref=ref,
+                        is_binary=cached.get("is_binary", False),
+                        from_cache=True,
+                        truncated=cached.get("truncated", False),
+                        source_reference=source_ref,
+                    )
+
+        # 3. Cache miss: fetch exact content from GitHub API (with safe repo-prefix fallback on 404)
+        resolved_path = request.path
+        data = None
+        last_not_found: GitHubAPIError | None = None
+        for idx, gh_path in enumerate(path_candidates):
+            try:
+                data = await client.get_file_content(
+                    repository.owner,
+                    repository.name,
+                    gh_path,
+                    ref=ref,
+                )
+                resolved_path = gh_path
+                break
+            except GitHubAPIError as exc:
+                if exc.status_code == 404:
+                    last_not_found = exc
+                    if idx < len(path_candidates) - 1:
+                        continue
+                    raise APIError(
+                        404,
+                        ErrorCode.NOT_FOUND,
+                        f"File '{request.path}' was not found at revision '{ref}'. It may have been deleted, moved, or does not exist.",
+                    ) from exc
                 raise APIError(
-                    404,
-                    ErrorCode.NOT_FOUND,
-                    f"File '{request.path}' was not found at revision '{ref}'. It may have been deleted, moved, or does not exist.",
+                    exc.status_code if exc.status_code in (401, 403) else 502,
+                    ErrorCode.SERVICE_UNAVAILABLE,
+                    f"GitHub API error: {exc}",
+                    retryable=exc.retryable,
                 ) from exc
+
+        if data is None and last_not_found is not None:
             raise APIError(
-                502,
-                ErrorCode.SERVICE_UNAVAILABLE,
-                f"GitHub API error: {exc}",
-                retryable=exc.retryable,
-            ) from exc
+                404,
+                ErrorCode.NOT_FOUND,
+                f"File '{request.path}' was not found at revision '{ref}'. It may have been deleted, moved, or does not exist.",
+            )
+        request.path = resolved_path
 
         # Validate response shape
         if not isinstance(data, dict):
