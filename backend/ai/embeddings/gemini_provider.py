@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import random
 from collections.abc import Sequence
 from itertools import cycle
 from typing import Any
@@ -340,9 +341,11 @@ class GeminiEmbeddingProvider(EmbeddingProvider):
                     if retry_after and retry_after > 0:
                         await asyncio.sleep(retry_after)
                     elif attempt >= len(self._api_keys):
-                        await asyncio.sleep(min(1.5 * (attempt // len(self._api_keys) + 1), 8.0))
+                        base_wait = min(1.5 * (attempt // len(self._api_keys) + 1), 8.0)
+                        await asyncio.sleep(base_wait * random.uniform(0.8, 1.2))
                     else:
-                        await asyncio.sleep(0.3)
+                        # Fresh API key available: rotate promptly with tiny jitter
+                        await asyncio.sleep(random.uniform(0.02, 0.06))
                     continue
 
                 if response.status_code in {401, 403}:
@@ -378,10 +381,10 @@ class GeminiEmbeddingProvider(EmbeddingProvider):
                 )
 
             if attempt < max_attempts:
-                wait_time = min(_BACKOFF_BASE_SECONDS * (1.5 ** (attempt - 1)), 4.0)
+                wait_time = min(_BACKOFF_BASE_SECONDS * (1.5 ** (attempt - 1)), 4.0) * random.uniform(0.8, 1.2)
                 logger.info(
                     "gemini_embedding_retry_backoff",
-                    extra={"attempt": attempt, "wait_seconds": wait_time, "error": str(last_error)},
+                    extra={"attempt": attempt, "wait_seconds": round(wait_time, 3), "error": str(last_error)},
                 )
                 await asyncio.sleep(wait_time)
 

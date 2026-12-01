@@ -537,3 +537,126 @@ async def test_phase3_benchmark_suite_small_medium_large(
     }
     print(f"\n[BENCHMARK_REPORT_{tier.upper()}] {json.dumps(report)}")
     assert report["token_budget"] > 0 and report["tokens_used"] > 0
+
+
+# =====================================================================
+# Commit 2 Tests: Chunk Vector Reuse, Bulk Redis Cache, Fast 429 Rotation
+# =====================================================================
+
+
+@pytest.mark.asyncio
+async def test_commit2_incremental_chunk_vector_reuse_reduces_embedding_calls(
+    db_session: Session,
+    tmp_path: Path,
+) -> None:
+    _, repo = _seed_bench_repo(db_session, name="reuse-repo")
+    file_path = tmp_path / "src" / "handlers.py"
+    file_path.parent.mkdir(parents=True, exist_ok=True)
+
+    def _make_fn(name: str, factor: int) -> str:
+        body = "\n".join(f"    acc += (x + {k}) * {factor}" for k in range(1, 28))
+        return f"def {name}(x: int) -> int:\n    acc = 0\n{body}\n    return acc"
+
+    src_v1 = "\n\n".join([_make_fn("alpha", 1), _make_fn("beta", 2), _make_fn("gamma", 3)])
+    file_path.write_text(src_v1, encoding="utf-8")
+
+    recorded_batches: list[list[str]] = []
+
+    class _CountingProvider(_TimedMockEmbeddingProvider):
+        async def embed_batch(self, texts: list[str]) -> list[list[float]]:
+            recorded_batches.append(list(texts))
+            return await super().embed_batch(texts)
+
+    provider = _CountingProvider(batch_delay_s=0.0)
+    emb = EmbeddingService(provider=provider, batch_size=100)
+    indexer = IncrementalIndexer(db_session=db_session, embedding_service=emb)
+
+    scanned_v1 = FileWalker().walk(str(tmp_path))
+    stats_v1 = await indexer.sync(repo.id, scanned_v1, root_path=str(tmp_path))
+    assert stats_v1["chunks_persisted"] >= 3
+    first_call_texts = sum(len(b) for b in recorded_batches)
+    recorded_batches.clear()
+
+    # Modify ONLY `gamma`; `alpha` and `beta` remain byte-identical
+    src_v2 = "\n\n".join([_make_fn("alpha", 1), _make_fn("beta", 2), _make_fn("gamma", 99)])
+    file_path.write_text(src_v2, encoding="utf-8")
+    scanned_v2 = FileWalker().walk(str(tmp_path))
+    stats_v2 = await indexer.sync(repo.id, scanned_v2, root_path=str(tmp_path))
+    assert stats_v2["files_persisted"] == 1
+    assert stats_v2["chunks_persisted"] == stats_v1["chunks_persisted"]
+    second_call_texts = sum(len(b) for b in recorded_batches)
+    assert 1 <= second_call_texts < first_call_texts
+
+
+@pytest.mark.asyncio
+async def test_commit2_cached_embedding_service_uses_bulk_mget_and_pipeline() -> None:
+    store: dict[str, str] = {}
+    calls = {"mget": 0, "get": 0, "pipe_exec": 0}
+
+    class _Pipeline:
+        def __init__(self) -> None:
+            self._ops: list[tuple[str, str]] = []
+
+        def setex(self, key: str, ttl: int, val: str) -> None:
+            self._ops.append((key, val))
+
+        async def execute(self) -> list[bool]:
+            calls["pipe_exec"] += 1
+            for k, v in self._ops:
+                store[k] = v
+            return [True] * len(self._ops)
+
+    class _BulkRedis:
+        async def mget(self, keys: list[str]) -> list[str | None]:
+            calls["mget"] += 1
+            return [store.get(k) for k in keys]
+
+        async def get(self, key: str) -> str | None:
+            calls["get"] += 1
+            return store.get(key)
+
+        def pipeline(self, transaction: bool = False) -> _Pipeline:
+            return _Pipeline()
+
+    svc = CachedEmbeddingService(
+        provider=_TimedMockEmbeddingProvider(batch_delay_s=0.0),
+        batch_size=100,
+        redis_client=_BulkRedis(),
+    )
+    vecs = await svc.embed_documents(["fn one() {}", "fn two() {}", "fn three() {}"])
+    assert len(vecs) == 3
+    assert calls["mget"] == 1
+    assert calls["pipe_exec"] == 1
+    assert calls["get"] == 0
+
+
+@pytest.mark.asyncio
+async def test_commit2_gemini_provider_key_rotation_on_429_is_fast_and_jittered() -> None:
+    import httpx
+
+    attempts = {"count": 0}
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        attempts["count"] += 1
+        if attempts["count"] == 1:
+            return httpx.Response(429, text="rate limited")
+        return httpx.Response(200, json={"embeddings": [{"values": [0.1] * 768}]})
+
+    transport = httpx.MockTransport(_handler)
+    async with httpx.AsyncClient(transport=transport) as client:
+        provider = GeminiEmbeddingProvider(
+            api_keys=["key-one-fake", "key-two-fake"],
+            dimensions=768,
+            client=client,
+            max_retries=2,
+            profile_version="v2",
+        )
+        t0 = time.perf_counter()
+        vecs = await provider.embed_documents(["const x = 1;"])
+        elapsed = time.perf_counter() - t0
+
+    assert len(vecs) == 1
+    assert provider.metrics["requests"] == 2
+    assert provider.metrics["retries"] == 1
+    assert provider.metrics["rate_limit_hits"] == 1
+    assert elapsed < 0.25

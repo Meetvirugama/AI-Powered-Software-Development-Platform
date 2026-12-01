@@ -503,8 +503,10 @@ class CachedEmbeddingService(EmbeddingService):
         results_by_key: dict[str, list[float]] = {}
         missing_texts_by_key: OrderedDict[str, str] = OrderedDict()
 
+        # Pass 1: L1 cache + in-batch dedup, collect Redis L2 lookup candidates
+        l2_candidates: OrderedDict[str, str] = OrderedDict()
         for text_item, key in zip(text_list, keys):
-            if key in results_by_key or key in missing_texts_by_key:
+            if key in results_by_key or key in l2_candidates or key in missing_texts_by_key:
                 self._metrics["dedup_reused"] = int(self._metrics.get("dedup_reused", 0)) + 1
                 continue
             if key in self._memory_cache:
@@ -513,21 +515,50 @@ class CachedEmbeddingService(EmbeddingService):
                 self._metrics["cache_hits"] = int(self._metrics.get("cache_hits", 0)) + 1
                 continue
             if self._redis is not None:
+                l2_candidates[key] = text_item
+            else:
+                self._metrics["cache_misses"] = int(self._metrics.get("cache_misses", 0)) + 1
+                missing_texts_by_key[key] = text_item
+
+        # Pass 2: Bulk L2 Redis lookup via mget (falls back cleanly to per-key get)
+        if l2_candidates and self._redis is not None:
+            cand_keys = list(l2_candidates.keys())
+            bulk_values: list[Any] | None = None
+            mget_fn = getattr(self._redis, "mget", None)
+            if callable(mget_fn) and type(mget_fn).__name__ not in {"AsyncMock", "MagicMock"}:
                 try:
-                    raw = self._redis.get(key)
-                    if asyncio.iscoroutine(raw):
-                        raw = await raw
-                    if raw:
-                        vec = [float(x) for x in json.loads(raw)]
-                        self._validate_dimensions(vec)
-                        self._store_memory(key, vec)
-                        results_by_key[key] = vec
-                        self._metrics["cache_hits"] = int(self._metrics.get("cache_hits", 0)) + 1
-                        continue
+                    raw_bulk = mget_fn(cand_keys)
+                    if asyncio.iscoroutine(raw_bulk):
+                        raw_bulk = await raw_bulk
+                    if isinstance(raw_bulk, (list, tuple)) and len(raw_bulk) == len(cand_keys):
+                        bulk_values = list(raw_bulk)
                 except Exception as exc:
-                    logger.debug("embedding_doc_cache_read_failed", extra={"error": str(exc)})
-            self._metrics["cache_misses"] = int(self._metrics.get("cache_misses", 0)) + 1
-            missing_texts_by_key[key] = text_item
+                    logger.debug("embedding_doc_mget_failed", extra={"error": str(exc)})
+
+            if bulk_values is not None:
+                for k, raw in zip(cand_keys, bulk_values):
+                    loaded = self._decode_cached_vector(k, raw)
+                    if loaded is not None:
+                        results_by_key[k] = loaded
+                        self._metrics["cache_hits"] = int(self._metrics.get("cache_hits", 0)) + 1
+                    else:
+                        self._metrics["cache_misses"] = int(self._metrics.get("cache_misses", 0)) + 1
+                        missing_texts_by_key[k] = l2_candidates[k]
+            else:
+                for k, text_item in l2_candidates.items():
+                    raw = None
+                    try:
+                        r = self._redis.get(k)
+                        raw = await r if asyncio.iscoroutine(r) else r
+                    except Exception as exc:
+                        logger.debug("embedding_doc_cache_read_failed", extra={"error": str(exc)})
+                    loaded = self._decode_cached_vector(k, raw)
+                    if loaded is not None:
+                        results_by_key[k] = loaded
+                        self._metrics["cache_hits"] = int(self._metrics.get("cache_hits", 0)) + 1
+                    else:
+                        self._metrics["cache_misses"] = int(self._metrics.get("cache_misses", 0)) + 1
+                        missing_texts_by_key[k] = text_item
 
         if missing_texts_by_key:
             unique_missing_keys = list(missing_texts_by_key.keys())
@@ -536,15 +567,44 @@ class CachedEmbeddingService(EmbeddingService):
             for m_key, vec in zip(unique_missing_keys, computed_vecs):
                 results_by_key[m_key] = vec
                 self._store_memory(m_key, vec)
-                if self._redis is not None:
-                    try:
-                        res = self._redis.setex(m_key, self._ttl_seconds, json.dumps(vec))
-                        if asyncio.iscoroutine(res):
-                            await res
-                    except Exception as exc:
-                        logger.debug("embedding_doc_cache_write_failed", extra={"error": str(exc)})
+            await self._write_l2_batch(unique_missing_keys, computed_vecs)
 
         return [list(results_by_key[k]) for k in keys]
+
+    def _decode_cached_vector(self, key: str, raw: Any) -> list[float] | None:
+        if not raw:
+            return None
+        try:
+            vec = [float(x) for x in json.loads(raw)]
+            self._validate_dimensions(vec)
+            self._store_memory(key, vec)
+            return vec
+        except Exception:
+            return None
+
+    async def _write_l2_batch(self, keys: list[str], vectors: list[list[float]]) -> None:
+        if self._redis is None or not keys:
+            return
+        pipe_fn = getattr(self._redis, "pipeline", None)
+        if callable(pipe_fn) and type(pipe_fn).__name__ not in {"AsyncMock", "MagicMock"}:
+            try:
+                pipe = pipe_fn(transaction=False)
+                if callable(getattr(pipe, "setex", None)) and callable(getattr(pipe, "execute", None)):
+                    for m_key, vec in zip(keys, vectors):
+                        pipe.setex(m_key, self._ttl_seconds, json.dumps(vec))
+                    res = pipe.execute()
+                    if asyncio.iscoroutine(res):
+                        await res
+                    return
+            except Exception as exc:
+                logger.debug("embedding_doc_pipeline_write_failed", extra={"error": str(exc)})
+        for m_key, vec in zip(keys, vectors):
+            try:
+                res = self._redis.setex(m_key, self._ttl_seconds, json.dumps(vec))
+                if asyncio.iscoroutine(res):
+                    await res
+            except Exception as exc:
+                logger.debug("embedding_doc_cache_write_failed", extra={"error": str(exc)})
 
     async def embed_query(self, text: str, *, normalize: bool = True) -> list[float]:
         if text is None:

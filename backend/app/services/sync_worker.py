@@ -613,10 +613,11 @@ async def process_sync_job(
             max_requests_per_minute=settings.embedding_max_requests_per_minute,
         )
 
+        emb_batch_size = min(max(1, int(getattr(settings, "embedding_batch_size", 100))), 100)
         if EmbeddingService is _DEFAULT_EMBEDDING_SERVICE and embedding_provider is not None:
             embedding_service: Any = CachedEmbeddingService(
                 provider=embedding_provider,
-                batch_size=100,
+                batch_size=emb_batch_size,
                 max_concurrency=settings.embedding_max_concurrency,
                 rate_limiter=rate_limiter,
                 redis_client=redis,
@@ -624,7 +625,7 @@ async def process_sync_job(
         else:
             embedding_service = EmbeddingService(
                 provider=embedding_provider,
-                batch_size=100,
+                batch_size=emb_batch_size,
                 max_concurrency=settings.embedding_max_concurrency,
                 rate_limiter=rate_limiter,
             )
