@@ -45,7 +45,7 @@ from app.models.repository import Repository, SyncStatus
 from app.core.secret_redaction import redact
 from app.models.sync_job import SYNC_ERROR_MAX_CHARS, SyncJob, SyncJobStage, SyncJobStatus
 from app.services.repository_sync import reconcile_stale_sync_jobs
-from indexer.incremental import IncrementalIndexer
+from indexer.incremental import IncrementalIndexer, IndexingError
 from scanner.walker import FileWalker
 
 logger = logging.getLogger(__name__)
@@ -63,6 +63,9 @@ __all__ = [
 def _user_facing_error(exc: BaseException) -> str:
     """Short, redacted failure reason safe to show in the UI (no tracebacks, no tokens)."""
     raw_message = str(exc).strip() or exc.__class__.__name__
+    if isinstance(exc, IndexingError):
+        message = raw_message.splitlines()[0]
+        return redact(f"{exc.__class__.__name__}: {message}")[:SYNC_ERROR_MAX_CHARS]
     if ("Remote branch" in raw_message and "not found" in raw_message) or "empty or branch" in raw_message:
         return "Repository is empty on GitHub (no commits or branch found). Push at least one commit to GitHub and click Sync again."
     if "is empty" in raw_message.lower():
@@ -315,11 +318,22 @@ async def process_sync_job(
             )
             return True
 
-        # Step 2: Idempotency check — skip already indexed commit
+        # Step 2: Idempotency check — skip only commits that completed cleanly with persisted chunks
+        repo_synced_status = getattr(repo, "sync_status", None)
+        repo_file_count = getattr(repo, "file_count", None)
+        repo_chunk_count = getattr(repo, "chunk_count", None)
+        has_missing_chunks = (
+            isinstance(repo_file_count, int)
+            and repo_file_count > 0
+            and isinstance(repo_chunk_count, int)
+            and repo_chunk_count == 0
+        )
         if (
             not force
             and target_commit_sha
             and getattr(repo, "last_indexed_commit_sha", None) == target_commit_sha
+            and repo_synced_status == SyncStatus.SYNCED
+            and not has_missing_chunks
         ):
             logger.info(
                 "sync_skipped_already_indexed",
@@ -410,6 +424,9 @@ async def process_sync_job(
                 "sync_lock_setup_warning",
                 extra={"error": str(lock_exc)},
             )
+
+    scanned_files: list[Any] = []
+    files_by_category: dict[str, int] = {}
 
     try:
         # Step 4: Transition to RUNNING and resolve GitHub Installation
@@ -668,6 +685,28 @@ async def process_sync_job(
         if lost_ownership_event.is_set():
             raise RuntimeError(f"Sync worker {assigned_worker} lost lock ownership during indexing")
 
+        stats_dict = {k: int(v) for k, v in (stats or {}).items() if isinstance(v, (int, float))}
+        files_failed = stats_dict.get("files_failed", 0)
+        embedding_failed = stats_dict.get("embedding_failed", 0)
+        chunk_persistence_failed = stats_dict.get("chunk_persistence_failed", 0)
+        chunks_failed = stats_dict.get("chunks_failed", 0)
+        files_chunked = stats_dict.get("files_chunked", 0)
+        chunks_persisted = stats_dict.get("chunks_persisted", 0)
+        chunks_generated = stats_dict.get("chunks_generated", 0)
+        if (
+            files_failed > 0
+            or embedding_failed > 0
+            or chunk_persistence_failed > 0
+            or chunks_failed > 0
+            or (files_chunked > 0 and chunks_persisted == 0)
+            or (chunks_generated > 0 and chunks_persisted < chunks_generated)
+        ):
+            raise IndexingError(
+                f"Indexing incomplete: {files_failed} file(s) and {chunks_failed} chunk(s) failed "
+                f"(persisted {chunks_persisted}/{chunks_generated} chunks).",
+                stats=stats_dict,
+            )
+
         # Step 9: Mark completed only if repository and job still exist
         with SessionLocal() as db:
             from app.repositories.repository_repository import RepositoryRepository
@@ -690,7 +729,7 @@ async def process_sync_job(
             job.stats = {
                 "files_scanned": len(scanned_files),
                 "files_by_category": files_by_category,
-                **{k: int(v) for k, v in (stats or {}).items() if isinstance(v, (int, float))},
+                **stats_dict,
             }
             repo.sync_status = SyncStatus.SYNCED
             repo.last_synced_at = now
@@ -767,16 +806,36 @@ async def process_sync_job(
             "sync_worker_job_failed",
             extra={"job_id": str(job_id), "error": str(exc), "worker_id": assigned_worker},
         )
+        user_error = _user_facing_error(exc)
+        exc_stats = getattr(exc, "stats", None)
         with SessionLocal() as db:
             repo = db.get(Repository, repository_id)
             job = db.get(SyncJob, job_id)
             if repo and job:
+                failure_stats: dict[str, Any] = {
+                    "files_scanned": len(scanned_files),
+                    "files_by_category": files_by_category,
+                }
+                if isinstance(exc_stats, dict):
+                    failure_stats.update(
+                        {k: int(v) for k, v in exc_stats.items() if isinstance(v, (int, float))}
+                    )
+                elif isinstance(job.stats, dict):
+                    failure_stats = {**job.stats, **failure_stats}
+
                 job.status = SyncJobStatus.FAILED
                 job.stage = SyncJobStage.FAILED.value
-                job.error_message = _user_facing_error(exc)
+                job.error_message = user_error
                 job.finished_at = datetime.now(timezone.utc)
+                job.stats = failure_stats
                 repo.sync_status = SyncStatus.FAILED
-                repo.last_sync_error = job.error_message
+                repo.last_sync_error = user_error[:512] if user_error else None
+                try:
+                    from app.repositories.repository_repository import RepositoryRepository
+
+                    RepositoryRepository(db).refresh_repository_counts(repository_id)
+                except Exception:
+                    pass
                 db.commit()
 
         try:
