@@ -1068,7 +1068,12 @@ class RAGPipeline:
                 session_factory = session
                 session = None
 
-            stmt = select(DBRepoFile).where(DBRepoFile.repository_id == repo_uuid)
+            stmt = (
+                select(DBRepoFile)
+                .where(DBRepoFile.repository_id == repo_uuid)
+                .order_by(DBRepoFile.path)
+                .limit(500)
+            )
             rows: list[Any] = []
             if session_factory is not None:
                 sf: Any = session_factory

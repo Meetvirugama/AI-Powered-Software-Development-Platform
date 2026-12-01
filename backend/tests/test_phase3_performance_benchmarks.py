@@ -660,3 +660,158 @@ async def test_commit2_gemini_provider_key_rotation_on_429_is_fast_and_jittered(
     assert provider.metrics["retries"] == 1
     assert provider.metrics["rate_limit_hits"] == 1
     assert elapsed < 0.25
+
+
+# =====================================================================
+# Commit 3 Tests: Hybrid Deduplication, Cache Isolation & SQL Plans
+# =====================================================================
+
+
+@pytest.mark.asyncio
+async def test_commit3_hybrid_deduplicates_duplicate_spans_and_merges_scores() -> None:
+    repo_id = uuid4()
+    file_id = uuid4()
+    chunk_a = RetrievedCodeChunk(
+        id=uuid4(),
+        repository_id=repo_id,
+        file_id=file_id,
+        symbol_id=None,
+        content="function authenticate(req) { return true; }",
+        token_count=10,
+        start_line=10,
+        end_line=15,
+        content_hash="hash_same_span",
+        score=0.9,
+        file_path="src/auth.js",
+        vector_similarity=0.92,
+    )
+    chunk_a_dup = RetrievedCodeChunk(
+        id=uuid4(),  # Different UUID, identical file/span/hash
+        repository_id=repo_id,
+        file_id=file_id,
+        symbol_id=None,
+        content="function authenticate(req) { return true; }",
+        token_count=10,
+        start_line=10,
+        end_line=15,
+        content_hash="hash_same_span",
+        score=0.8,
+        file_path="src/auth.js",
+        lexical_rank=0.85,
+    )
+    chunk_b = RetrievedCodeChunk(
+        id=uuid4(),
+        repository_id=repo_id,
+        file_id=file_id,
+        symbol_id=None,
+        content="function verifyRole(user) { return user.role === 'admin'; }",
+        token_count=12,
+        start_line=20,
+        end_line=25,
+        content_hash="hash_other_span",
+        score=0.7,
+        file_path="src/auth.js",
+        lexical_rank=0.7,
+    )
+
+    vec_ret = AsyncMock()
+    vec_ret.retrieve.return_value = [chunk_a]
+    lex_ret = AsyncMock()
+    lex_ret.retrieve.return_value = [chunk_a_dup, chunk_b]
+
+    hybrid = HybridRetriever(
+        vector_retriever=vec_ret,
+        lexical_retriever=lex_ret,
+        cache=InMemoryRetrievalCache(maxsize=16, default_ttl_seconds=60.0),
+    )
+    results = await hybrid.retrieve("authenticate verifyRole", repo_id, top_k=5)
+    assert len(results) == 2
+    assert results[0].file_path == "src/auth.js"
+    assert results[0].vector_similarity == 0.92
+    assert results[0].lexical_rank == 0.85
+    assert hybrid.last_metrics["counters"]["dedup_removed"] == 1
+
+
+@pytest.mark.asyncio
+async def test_commit3_cache_invalidation_prevents_stale_hits_and_skips_degraded() -> None:
+    repo_id = uuid4()
+    file_id = uuid4()
+    cache = InMemoryRetrievalCache(maxsize=16, default_ttl_seconds=60.0)
+
+    # Empty or degraded dict results must never be cached
+    assert await cache.set("empty_key", []) is False
+    assert await cache.set("err_key", {"error": "down"}) is False
+    assert await cache.set("inc_key", {"incomplete": True, "items": []}) is False
+
+    v1_chunk = RetrievedCodeChunk(
+        id=uuid4(),
+        repository_id=repo_id,
+        file_id=file_id,
+        symbol_id=None,
+        content="const version = 1;",
+        token_count=5,
+        start_line=1,
+        end_line=1,
+        content_hash="h1",
+        score=0.9,
+        file_path="src/ver.js",
+    )
+    v2_chunk = RetrievedCodeChunk(
+        id=uuid4(),
+        repository_id=repo_id,
+        file_id=file_id,
+        symbol_id=None,
+        content="const version = 2;",
+        token_count=5,
+        start_line=1,
+        end_line=1,
+        content_hash="h2",
+        score=0.9,
+        file_path="src/ver.js",
+    )
+
+    vec_ret = AsyncMock()
+    vec_ret.retrieve.side_effect = [[v1_chunk], [v2_chunk]]
+    lex_ret = AsyncMock()
+    lex_ret.retrieve.side_effect = [[v1_chunk], [v2_chunk]]
+
+    hybrid = HybridRetriever(vector_retriever=vec_ret, lexical_retriever=lex_ret, cache=cache)
+
+    r1 = await hybrid.retrieve("version check", repo_id, top_k=5)
+    assert r1[0].content == "const version = 1;"
+    # Warm hit: retriever not called a second time
+    r1_cached = await hybrid.retrieve("version check", repo_id, top_k=5)
+    assert r1_cached[0].content == "const version = 1;"
+    assert vec_ret.retrieve.await_count == 1
+
+    # Sync invalidation bumps index version and clears L1 entries -> must fetch v2_chunk
+    deleted = await cache.invalidate_repository(repo_id, new_index_version="gen_v2_new")
+    assert deleted >= 1
+    r2 = await hybrid.retrieve("version check", repo_id, top_k=5)
+    assert r2[0].content == "const version = 2;"
+    assert vec_ret.retrieve.await_count == 2
+    assert await cache.invalidate_repository(repo_id, new_index_version="gen_v3_clean") >= 1
+
+    # Degraded fallback (vector raises) must NOT populate cache
+    vec_fail = AsyncMock()
+    vec_fail.retrieve.side_effect = RuntimeError("vector db down")
+    lex_ok = AsyncMock()
+    lex_ok.retrieve.return_value = [v2_chunk]
+    degraded_hybrid = HybridRetriever(vector_retriever=vec_fail, lexical_retriever=lex_ok, cache=cache)
+    r_deg = await degraded_hybrid.retrieve("degraded query", repo_id, top_k=5)
+    assert len(r_deg) == 1
+    assert await cache.invalidate_repository(repo_id) == 0
+
+
+def test_commit3_lexical_and_vector_sql_avoid_correlated_symbol_subqueries() -> None:
+    from ai.retrieval.lexical import _LEXICAL_SEARCH_SQL
+    from ai.retrieval.vector import _VECTOR_SEARCH_SQL
+
+    lex_sql = _LEXICAL_SEARCH_SQL.text
+    vec_sql = _VECTOR_SEARCH_SQL.text
+
+    assert "LEFT JOIN code_symbols cs ON cs.id = r.symbol_id" in lex_sql
+    assert "(SELECT cs.importance_score FROM code_symbols cs" not in lex_sql
+    assert "WITH q AS" in lex_sql
+    assert "LEFT JOIN code_symbols cs ON cs.id = th.symbol_id" in vec_sql
+    assert "(SELECT cs.importance_score FROM code_symbols cs" not in vec_sql

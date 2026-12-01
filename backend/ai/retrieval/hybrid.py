@@ -126,7 +126,8 @@ class HybridRetriever(Retriever):
         effective_index_gen = index_generation
         if (effective_index_gen == 0 or effective_index_gen == "0") and self._cache is not None:
             from .cache_keys import get_repository_index_version_async
-            client = getattr(self._cache, "_get_client", lambda: None)() if hasattr(self._cache, "_get_client") else None
+            get_client_fn = getattr(self._cache, "_get_client", None)
+            client = get_client_fn() if callable(get_client_fn) else None
             effective_index_gen = await get_repository_index_version_async(repo_uuid, client)
 
         cache_key = build_retrieval_cache_key(
@@ -325,7 +326,12 @@ class HybridRetriever(Retriever):
 
         perf.increment("fused_count", len(fused))
 
-        # Step 6: Optional Cross-Encoder Reranking
+        # Step 6: Deduplicate overlapping/identical chunks and optionally rerank
+        pre_dedup_count = len(fused)
+        deduped_fused = self._fusion.deduplicate_chunks(fused)
+        dedup_removed = max(0, pre_dedup_count - len(deduped_fused))
+        perf.increment("dedup_removed", dedup_removed)
+
         final_results: list[CodeChunk]
         rerank_failed = False
         if self._reranker is not None:
@@ -334,7 +340,7 @@ class HybridRetriever(Retriever):
                     final_results = await asyncio.to_thread(
                         self._reranker.rerank,
                         query=query,
-                        candidates=fused,
+                        candidates=deduped_fused,
                         top_n=top_k,
                     )
                 except Exception as rerank_exc:  # noqa: BLE001
@@ -345,12 +351,16 @@ class HybridRetriever(Retriever):
                         "hybrid_retrieval_rerank_failed_using_fused_order",
                         extra={"repo_id": str(repo_uuid), "error": str(rerank_exc)},
                     )
-                    final_results = fused[:top_k]
+                    final_results = deduped_fused[:top_k]
         else:
-            final_results = fused[:top_k]
+            final_results = deduped_fused[:top_k]
 
-        # Step 7: Store Final Results in Redis Cache (skip caching degraded fallback results)
-        if self._cache is not None and final_results and not fallback_used and not rerank_failed:
+        # Step 7: Store Final Results in Cache (never cache empty, degraded fallback, or failed rerank results)
+        has_incomplete = any(
+            isinstance(getattr(c, "metadata", None), dict) and c.metadata.get("incomplete")
+            for c in final_results
+        )
+        if self._cache is not None and final_results and not fallback_used and not rerank_failed and not has_incomplete:
             with perf.measure("cache_write_ms"):
                 await self._cache.set(cache_key, final_results)
 
