@@ -17,7 +17,7 @@ import json
 import re
 import uuid
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from fastapi.testclient import TestClient
@@ -29,6 +29,7 @@ from ai.context.token_budget import count_tokens, fit_items
 from ai.llm.schemas import LLMResponse, LLMResponseChunk, LLMUnavailableError
 from ai.pipeline import RAGPipeline
 from ai.retrieval.base import CodeChunk
+from ai.schemas.grounding import GroundingValidator
 from ai.schemas.output import RepositoryAnswer
 from ai.schemas.prompt_builder import PromptBuilder
 from app.core.security import create_access_token
@@ -65,7 +66,10 @@ def _chunk(content: str = "def authenticate(user, pw):\n    return True", start:
 def _pipeline(retriever=None, llm=None) -> RAGPipeline:
     retriever = retriever or SimpleNamespace(retrieve=AsyncMock(return_value=[_chunk()]))
     llm = llm or SimpleNamespace(generate=AsyncMock(return_value=LLMResponse(content=ANSWER_JSON, model="m")))
-    return RAGPipeline(retriever=retriever, llm_gateway=llm, model="test-model")
+    mock_db = MagicMock()
+    mock_db.execute.return_value.scalar_one_or_none.return_value = SimpleNamespace(line_count=100)
+    validator = GroundingValidator(db_session=mock_db)
+    return RAGPipeline(retriever=retriever, llm_gateway=llm, grounding_validator=validator, model="test-model")
 
 
 # ---------------------------------------------------------------------------
