@@ -439,10 +439,15 @@ class ToolRouter:
         if handler is None and entry and entry.handler:
             handler = entry.handler
 
-        # 5. Policy & Command Validation (if not internally policy guarded)
+        # 5. Policy & Command Validation.
+        # Only skip internal authorization if the handler is self-guarded AND no policy engine is configured.
+        # Whenever a real policy_engine is attached, always enforce it here as well.
         is_policy_guarded = handler is not None and getattr(handler, "_is_policy_guarded", False) is True
 
-        if not is_policy_guarded:
+        if policy_engine is not None and self._policy_engine is None:
+            self._policy_engine = policy_engine
+
+        if not is_policy_guarded or self._policy_engine is not None:
             command_err = self._validate_command(request.tool_name, request.arguments)
             if command_err:
                 return ToolResult(
@@ -450,9 +455,6 @@ class ToolRouter:
                     error=command_err,
                     error_category="POLICY_ERROR",
                 )
-
-            if policy_engine is not None and self._policy_engine is None:
-                self._policy_engine = policy_engine
 
             auth_err = self._authorize(request, agent_state)
             if auth_err:

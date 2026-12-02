@@ -29,6 +29,7 @@ from uuid import UUID
 from sqlalchemy import select
 
 from agent.tools.router import ToolRequest, ToolResult, ToolRouter
+from ai.security.taint_policy import get_taint_policy_engine
 from ai.services.agent_execution_loop import (
     AgentExecutionLoop,
     AgentExecutionResult,
@@ -181,13 +182,21 @@ class TaskExecutionOrchestrator:
         tool_router: ToolRouter | None = None,
     ) -> None:
         self.workspace_manager = workspace_manager or WorkspaceManager()
-        self.tool_router = tool_router or ToolRouter(command_allowlist=DEFAULT_COMMAND_ALLOWLIST)
+        # Always wire a live TaintPolicyEngine into ToolRouter so policy checks are never skipped.
+        self.policy_engine = get_taint_policy_engine()
+        self.tool_router = tool_router or ToolRouter(
+            command_allowlist=DEFAULT_COMMAND_ALLOWLIST,
+            policy_engine=self.policy_engine,
+        )
+        if getattr(self.tool_router, "_policy_engine", None) is None:
+            self.tool_router._policy_engine = self.policy_engine
         self.policy_bridge = self._ensure_tools_registered(self.tool_router, self.workspace_manager)
         self.edit_synthesizer = EditSynthesizer()
         self.execution_loop = AgentExecutionLoop(
             workspace_manager=self.workspace_manager,
             tool_router=self.tool_router,
             edit_synthesizer=self.edit_synthesizer,
+            policy_engine=self.policy_engine,
         )
         self.repair_loop = BoundedRepairLoop(
             workspace_manager=self.workspace_manager,

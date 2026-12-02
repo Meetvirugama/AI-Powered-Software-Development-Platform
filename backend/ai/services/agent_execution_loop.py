@@ -199,6 +199,44 @@ class AgentExecutionLoop:
         self.edit_synthesizer = edit_synthesizer
         self.policy_engine = policy_engine or get_taint_policy_engine()
 
+    def _run_workspace_tool(
+        self,
+        *,
+        task_id: str,
+        tool_name: str,
+        arguments: dict[str, Any],
+        step: PlanStep,
+        fallback_fn: Any,
+    ) -> Any:
+        """Route workspace operations through ToolRouter when available so rate limits,
+        schemas, and TaintPolicyEngine approvals are always enforced.
+        """
+        if self.tool_router is not None and hasattr(self.tool_router, "route"):
+            registered_names = (
+                {t.name for t in self.tool_router.get_tools()}
+                if hasattr(self.tool_router, "get_tools")
+                else None
+            )
+            if registered_names is None or tool_name in registered_names:
+                from agent.tools.models import ToolRequest
+
+                req = ToolRequest(
+                    tool_name=tool_name,
+                    arguments={"task_id": task_id, **arguments},
+                )
+                # Forward step provenance so TaintPolicyEngine tracks untrusted inputs.
+                setattr(req, "provenance", getattr(step, "provenance", None))
+                setattr(req, "provenance_ids", list(getattr(step, "provenance_ids", []) or []))
+                res = self.tool_router.route(
+                    req,
+                    agent_state={"task_id": task_id},
+                    policy_engine=self.policy_engine,
+                )
+                if not getattr(res, "success", False):
+                    raise WorkspaceError(getattr(res, "error", None) or f"Tool '{tool_name}' failed.")
+                return getattr(res, "output", None)
+        return fallback_fn()
+
     def _resolve_step_dependencies(self, steps: Sequence[PlanStep]) -> list[PlanStep]:
         """Validate step dependency DAG strictly; rejects cycles, missing IDs, or self-dependencies."""
         step_list = list(steps)
@@ -484,15 +522,30 @@ class AgentExecutionLoop:
                     replacement_content = str(step_input.get("replacement_content", ""))
                     patched_files: dict[str, int] = {}
                     for target_file in expected_files:
-                        res = self.workspace_manager.patch_file(
+                        res = self._run_workspace_tool(
                             task_id=task_id,
-                            file_path=target_file,
-                            target_content=target_content,
-                            replacement_content=replacement_content,
+                            tool_name="patch_file",
+                            arguments={
+                                "file_path": target_file,
+                                "target_content": target_content,
+                                "replacement_content": replacement_content,
+                            },
+                            step=step,
+                            fallback_fn=lambda tf=target_file: self.workspace_manager.patch_file(
+                                task_id=task_id,
+                                file_path=tf,
+                                target_content=target_content,
+                                replacement_content=replacement_content,
+                            ),
                         )
                         if hasattr(res, "success") and not res.success:
                             raise WorkspaceError(f"Patch step '{step_id}' failed on '{target_file}': {res.error}")
-                        patched_files[target_file] = getattr(res, "occurrences_replaced", 1)
+                        replaced = (
+                            res.get("occurrences_replaced", 1)
+                            if isinstance(res, dict)
+                            else getattr(res, "occurrences_replaced", 1)
+                        )
+                        patched_files[target_file] = replaced
                     output = {"patched_files": patched_files}
                 elif self.edit_synthesizer is not None:
                     synth_res = self.edit_synthesizer.synthesize_sync(
@@ -548,13 +601,28 @@ class AgentExecutionLoop:
                 content = step_input.get("content")
                 if content is not None:
                     for target_file in expected_files:
-                        res = self.workspace_manager.write_file(
+                        res = self._run_workspace_tool(
                             task_id=task_id,
-                            file_path=target_file,
-                            content=content,
-                            create_parents=True,
+                            tool_name="write_file",
+                            arguments={
+                                "file_path": target_file,
+                                "content": content,
+                                "create_parents": True,
+                            },
+                            step=step,
+                            fallback_fn=lambda tf=target_file: self.workspace_manager.write_file(
+                                task_id=task_id,
+                                file_path=tf,
+                                content=content,
+                                create_parents=True,
+                            ),
                         )
-                        output = {"written_bytes": getattr(res, "bytes_written", len(content))}
+                        bytes_written = (
+                            res.get("bytes_written", len(content))
+                            if isinstance(res, dict)
+                            else getattr(res, "bytes_written", len(content))
+                        )
+                        output = {"written_bytes": bytes_written}
                 elif self.edit_synthesizer is not None:
                     synth_res = self.edit_synthesizer.synthesize_sync(
                         task_id=task_id,
@@ -583,7 +651,15 @@ class AgentExecutionLoop:
             elif action_type in ("delete", "remove", "rm", "unlink", "delete_file", "remove_file"):
                 deleted_files: list[str] = []
                 for target_file in expected_files:
-                    self.workspace_manager.delete_file(task_id=task_id, file_path=target_file, safe_check=True)
+                    self._run_workspace_tool(
+                        task_id=task_id,
+                        tool_name="delete_file",
+                        arguments={"file_path": target_file, "safe_check": True},
+                        step=step,
+                        fallback_fn=lambda tf=target_file: self.workspace_manager.delete_file(
+                            task_id=task_id, file_path=tf, safe_check=True
+                        ),
+                    )
                     deleted_files.append(target_file)
                 output = {"deleted_files": deleted_files}
 
@@ -591,7 +667,15 @@ class AgentExecutionLoop:
                 read_outputs: dict[str, str] = {}
                 for target_file in expected_files:
                     try:
-                        res = self.workspace_manager.read_file(task_id=task_id, file_path=target_file)
+                        res = self._run_workspace_tool(
+                            task_id=task_id,
+                            tool_name="read_file",
+                            arguments={"file_path": target_file},
+                            step=step,
+                            fallback_fn=lambda tf=target_file: self.workspace_manager.read_file(
+                                task_id=task_id, file_path=tf
+                            ),
+                        )
                         if hasattr(res, "success") and not res.success:
                             err = getattr(res, "error", None) or getattr(res, "error_message", None) or "read failed"
                             if "not found" in str(err).lower() or "does not exist" in str(err).lower():
@@ -599,9 +683,13 @@ class AgentExecutionLoop:
                             else:
                                 raise WorkspaceError(f"Inspection step '{step_id}' failed reading '{target_file}': {err}")
                         else:
-                            read_outputs[target_file] = getattr(res, "content", "") or ""
-                    except WorkspaceError:
-                        raise
+                            file_text = res.get("content", "") if isinstance(res, dict) else getattr(res, "content", "")
+                            read_outputs[target_file] = file_text or ""
+                    except WorkspaceError as exc:
+                        if "not found" in str(exc).lower() or "does not exist" in str(exc).lower():
+                            read_outputs[target_file] = f"[FILE_NOT_YET_CREATED: {target_file}]"
+                        else:
+                            raise
                     except Exception as exc:
                         raise WorkspaceError(
                             f"Inspection step '{step_id}' failed reading '{target_file}': {exc}"
@@ -614,11 +702,17 @@ class AgentExecutionLoop:
                     for target_file in expected_files:
                         content = step_input.get("content")
                         if content is not None:
-                            self.workspace_manager.write_file(
+                            self._run_workspace_tool(
                                 task_id=task_id,
-                                file_path=target_file,
-                                content=content,
-                                create_parents=True,
+                                tool_name="write_file",
+                                arguments={"file_path": target_file, "content": content, "create_parents": True},
+                                step=step,
+                                fallback_fn=lambda tf=target_file: self.workspace_manager.write_file(
+                                    task_id=task_id,
+                                    file_path=tf,
+                                    content=content,
+                                    create_parents=True,
+                                ),
                             )
                             written_tests.append(target_file)
                     output = {"status": "test_step_prepared", "files": expected_files, "written": written_tests, "exit_code": 0}
@@ -627,8 +721,16 @@ class AgentExecutionLoop:
                     # Validate that expected files exist and are readable in workspace
                     verified_files: list[str] = []
                     for target_file in expected_files:
-                        read_res = self.workspace_manager.read_file(task_id=task_id, file_path=target_file)
-                        if not getattr(read_res, "success", True):
+                        read_res = self._run_workspace_tool(
+                            task_id=task_id,
+                            tool_name="read_file",
+                            arguments={"file_path": target_file},
+                            step=step,
+                            fallback_fn=lambda tf=target_file: self.workspace_manager.read_file(
+                                task_id=task_id, file_path=tf
+                            ),
+                        )
+                        if hasattr(read_res, "success") and not read_res.success:
                             raise WorkspaceError(f"Verification step failed: could not read {target_file}")
                         verified_files.append(target_file)
                     output = {"status": "verification_passed", "verified_files": verified_files, "exit_code": 0}
@@ -637,48 +739,68 @@ class AgentExecutionLoop:
                     if explicit_cmd:
                         args = list(step_input.get("args") or [])
                         req = WorkspaceCommandRequest(task_id=task_id, command=explicit_cmd, arguments=args)
-                        res = self.workspace_manager.execute_command(req)
+                        res = self._run_workspace_tool(
+                            task_id=task_id,
+                            tool_name="execute_command",
+                            arguments={"command": explicit_cmd, "arguments": args},
+                            step=step,
+                            fallback_fn=lambda: self.workspace_manager.execute_command(req),
+                        )
+                        exit_code = res.get("exit_code", 0) if isinstance(res, dict) else getattr(res, "exit_code", 0)
+                        stdout = res.get("stdout", "") if isinstance(res, dict) else getattr(res, "stdout", "")
+                        stderr = res.get("stderr", "") if isinstance(res, dict) else getattr(res, "stderr", "")
                         output = {
-                            "exit_code": res.exit_code,
-                            "stdout": res.stdout,
-                            "stderr": res.stderr,
+                            "exit_code": exit_code,
+                            "stdout": stdout,
+                            "stderr": stderr,
                             "test_status": (
-                                "PASSED" if res.exit_code == 0
-                                else ("NO_TESTS_COLLECTED" if res.exit_code == 5 else "FAILED")
+                                "PASSED" if exit_code == 0
+                                else ("NO_TESTS_COLLECTED" if exit_code == 5 else "FAILED")
                             ),
                         }
-                        if res.exit_code == 5:
+                        if exit_code == 5:
                             raise WorkspaceError(
                                 f"Command '{explicit_cmd}' collected no tests (exit code 5). "
                                 "Empty test discovery (NO_TESTS_COLLECTED) does not constitute passing test validation."
                             )
-                        if res.exit_code != 0:
-                            raise WorkspaceError(f"Command '{explicit_cmd}' failed with exit code {res.exit_code}: {res.stderr}")
+                        if exit_code != 0:
+                            raise WorkspaceError(f"Command '{explicit_cmd}' failed with exit code {exit_code}: {stderr}")
                     else:
                         # Autonomous test execution step without explicit command payload:
-                        # Delegate to workspace test runner to detect and execute project framework safely
+                        # Delegate to workspace test runner via ToolRouter when available
                         test_req = WorkspaceTestExecutionRequest(
                             task_id=task_id,
                             timeout_seconds=60,
                         )
-                        test_res = self.workspace_manager.run_tests(test_req)
-                        if test_res.status in (TestOutcomeStatus.PASSED, TestOutcomeStatus.NO_TESTS_FOUND):
+                        test_res = self._run_workspace_tool(
+                            task_id=task_id,
+                            tool_name="run_tests",
+                            arguments={"timeout_seconds": 60},
+                            step=step,
+                            fallback_fn=lambda: self.workspace_manager.run_tests(test_req),
+                        )
+                        raw_status = test_res.get("status") if isinstance(test_res, dict) else test_res.status
+                        status_val = raw_status.value if hasattr(raw_status, "value") else str(raw_status)
+                        passed_count = test_res.get("passed_count", 0) if isinstance(test_res, dict) else test_res.passed_count
+                        total_count = test_res.get("total_count", 0) if isinstance(test_res, dict) else test_res.total_count
+                        err_msg = test_res.get("error") if isinstance(test_res, dict) else test_res.error
+                        if status_val in (TestOutcomeStatus.PASSED.value, TestOutcomeStatus.NO_TESTS_FOUND.value):
                             output = {
                                 "status": "tests_completed",
-                                "test_outcome": test_res.status.value,
-                                "passed": test_res.passed_count,
-                                "total": test_res.total_count,
+                                "test_outcome": status_val,
+                                "passed": passed_count,
+                                "total": total_count,
                                 "exit_code": 0,
                             }
-                        elif test_res.status in (TestOutcomeStatus.UNSUPPORTED_FRAMEWORK, TestOutcomeStatus.AMBIGUOUS) or (test_res.error and "NO_CONFIG_FOUND" in str(test_res.error)):
+                        elif status_val in (TestOutcomeStatus.UNSUPPORTED_FRAMEWORK.value, TestOutcomeStatus.AMBIGUOUS.value) or (err_msg and "NO_CONFIG_FOUND" in str(err_msg)):
                             output = {
                                 "status": "tests_skipped",
-                                "reason": test_res.error or f"Test configuration status: {test_res.status.value}",
+                                "reason": err_msg or f"Test configuration status: {status_val}",
                                 "exit_code": 0,
                             }
                         else:
                             raise WorkspaceError(
-                                f"Autonomous test execution failed: {test_res.error or test_res.status.value}"
+                                f"Autonomous test execution failed: {err_msg or status_val}"
                             )
 
             else:
