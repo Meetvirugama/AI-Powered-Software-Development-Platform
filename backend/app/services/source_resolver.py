@@ -107,17 +107,22 @@ def _get_session_local() -> Any:
     return _DefaultSessionLocal
 
 
+def _should_use_caller_session(db: Any) -> bool:
+    from ai.agent.db import should_use_inline_session
+
+    return should_use_inline_session(db)
+
+
+def _session_factory_for_db(db: Any) -> Any:
+    from ai.agent.db import resolve_sync_session_factory
+
+    return resolve_sync_session_factory(db, override_factory=SessionLocal)
+
+
 def _is_mock_or_sqlite_session(db: Any) -> bool:
-    if db is None or getattr(db, "_is_mock_db", False) is True:
-        return True
-    if type(db).__module__.startswith("unittest.mock"):
-        return True
-    bind = getattr(db, "bind", None)
-    if bind is None:
-        return True
-    dialect = getattr(bind, "dialect", None)
-    dialect_name = getattr(dialect, "name", None)
-    return bool(not isinstance(dialect_name, str) or dialect_name == "sqlite")
+    from ai.agent.db import _is_mock_or_sqlite_session as _shared_is_mock_or_sqlite
+
+    return _shared_is_mock_or_sqlite(db)
 
 
 def _extract_query_results(res: Any, *, scalar_one: bool) -> Any:
@@ -154,7 +159,7 @@ async def _run_isolated_db_query(db: Any, stmt: Any, *, scalar_one: bool = False
             async with candidate as s:
                 res = await s.execute(stmt)
                 return _extract_query_results(res, scalar_one=scalar_one)
-        is_local = _is_mock_or_sqlite_session(candidate)
+        is_local = _should_use_caller_session(candidate)
         if hasattr(candidate, "__exit__"):
             candidate.__exit__(None, None, None)
         elif hasattr(candidate, "close"):
@@ -176,13 +181,13 @@ async def _run_isolated_db_query(db: Any, stmt: Any, *, scalar_one: bool = False
             res = await db.execute(stmt)
             return _extract_query_results(res, scalar_one=scalar_one)
 
-        if _is_mock_or_sqlite_session(db):
+        if _should_use_caller_session(db):
             res = db.execute(stmt)
             return _extract_query_results(res, scalar_one=scalar_one)
 
         # SYNC-018: Use an isolated short-lived SessionLocal() inside to_thread for Postgres
         # so asyncio.wait_for cancellations never leave a thread mutating the request Session.
-        session_factory = _get_session_local()
+        session_factory = _session_factory_for_db(db)
         return await asyncio.to_thread(
             _execute_in_isolated_sync_session,
             session_factory,
@@ -326,11 +331,11 @@ class SourceResolver:
             self._db is not None
             and hasattr(self._db, "execute")
             and not inspect.iscoroutinefunction(self._db.execute)
-            and not _is_mock_or_sqlite_session(self._db)
+            and not _should_use_caller_session(self._db)
         ):
-            # Pass SessionLocal factory so GitHubSourceService runs DB queries off-thread
+            # Pass a matching session factory so GitHubSourceService runs DB queries off-thread
             # in isolated short-lived sessions rather than sharing the request Session.
-            gh_db = _get_session_local()
+            gh_db = _session_factory_for_db(self._db)
         return GitHubSourceService(gh_db, cache=self._cache)
 
     async def _load_authorized_repository(

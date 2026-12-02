@@ -24,17 +24,66 @@ def _get_session_local() -> Any:
     return _DefaultSessionLocal
 
 
+def _resolve_bind(db: Any) -> Any:
+    bind = getattr(db, "bind", None)
+    if bind is not None:
+        return bind
+    get_bind = getattr(db, "get_bind", None)
+    if callable(get_bind):
+        try:
+            return get_bind()
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("resolve_bind_fallback_skipped", extra={"error": str(exc)})
+            return None
+    return None
+
+
 def _is_mock_or_sqlite_session(db: Any) -> bool:
     if db is None or getattr(db, "_is_mock_db", False) is True:
         return True
     if type(db).__module__.startswith("unittest.mock"):
         return True
-    bind = getattr(db, "bind", None)
+    bind = _resolve_bind(db)
     if bind is None:
         return True
     dialect = getattr(bind, "dialect", None)
     dialect_name = getattr(dialect, "name", None)
     return bool(not isinstance(dialect_name, str) or dialect_name == "sqlite")
+
+
+def should_use_inline_session(db: Any) -> bool:
+    """Return True when queries must execute inline on ``db`` rather than a pooled session.
+
+    Uses the caller's session directly for mock/SQLite sessions and for Sessions pinned
+    to a single ``sqlalchemy.engine.Connection`` (such as transactional test fixtures on
+    PostgreSQL where a separate connection cannot see uncommitted rows).
+    """
+    if _is_mock_or_sqlite_session(db):
+        return True
+    try:
+        from sqlalchemy.engine import Connection
+
+        if isinstance(_resolve_bind(db), Connection):
+            return True
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("inline_session_connection_check_skipped", extra={"error": str(exc)})
+    return False
+
+
+def resolve_sync_session_factory(db: Any, *, override_factory: Any = None) -> Any:
+    """Resolve the sync session factory matching ``db``'s engine, respecting test hooks."""
+    if override_factory is not None:
+        return override_factory
+    if SessionLocal is not None:
+        return SessionLocal
+    from sqlalchemy.engine import Engine
+    from sqlalchemy.orm import sessionmaker
+    from app.core.database import SessionLocal as _DefaultSessionLocal, engine as _default_engine
+
+    bind = _resolve_bind(db)
+    if isinstance(bind, Engine) and bind is not _default_engine:
+        return sessionmaker(autocommit=False, autoflush=False, bind=bind)
+    return _DefaultSessionLocal
 
 
 def _extract_results(res: Any, *, scalar_one: bool) -> Any:
@@ -84,7 +133,7 @@ async def run_db_query(db: Any, stmt: Any, scalar_one: bool = False) -> Any:
                     res = await s.execute(stmt)
                     return _extract_results(res, scalar_one=scalar_one)
             elif hasattr(candidate, "__enter__"):
-                is_local = _is_mock_or_sqlite_session(candidate)
+                is_local = should_use_inline_session(candidate)
                 candidate.__exit__(None, None, None)
                 if is_local:
                     with session_factory() as s:
@@ -106,13 +155,13 @@ async def run_db_query(db: Any, stmt: Any, scalar_one: bool = False) -> Any:
             res = await db.execute(stmt)
             return _extract_results(res, scalar_one=scalar_one)
 
-        if _is_mock_or_sqlite_session(db):
+        if should_use_inline_session(db):
             res = db.execute(stmt)
             return _extract_results(res, scalar_one=scalar_one)
 
         # SYNC-018: Use an isolated short-lived SessionLocal() inside to_thread for Postgres
         # so asyncio.wait_for timeouts never leave a worker thread mutating the request Session.
-        session_factory = _get_session_local()
+        session_factory = resolve_sync_session_factory(db)
         return await asyncio.to_thread(
             _execute_in_isolated_sync_session,
             session_factory,

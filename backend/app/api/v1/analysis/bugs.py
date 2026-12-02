@@ -146,16 +146,23 @@ async def _execute_detect_bugs_pipeline(
             )
         return insufficient_response
 
-    resolved_service = service if service is not None else _get_service(request, "bug_detection_service", "Bug detection")
-    method = resolved_service.detect_bugs if hasattr(resolved_service, "detect_bugs") else resolved_service
-
     analyzers_run: list[str] = []
     try:
         if not payload.include_ai:
             # Static-only scan: don't spend LLM tokens (or fail on a provider
-            # outage) for findings that filter_and_rank_findings drops anyway.
+            # outage / unconfigured AI service) when AI analysis is disabled.
             raw_result: Any = []
         else:
+            resolved_service = (
+                service
+                if service is not None
+                else _get_service(request, "bug_detection_service", "Bug detection")
+            )
+            method = (
+                resolved_service.detect_bugs
+                if hasattr(resolved_service, "detect_bugs")
+                else resolved_service
+            )
             analyzers_run.append("AIReasoning")
             await _stage("generating_output", "Analyzing code with AI defect reasoning...")
             with timer.measure("llm_inference"):
@@ -558,7 +565,11 @@ async def detect_bugs_stream(
     """Stream real-time stage progress events followed by the final BugDetectionResponse."""
     ensure_min_role(request, UserRole.DEVELOPER)
     await _owned_repository_async(repository_id, request, db)
-    service = _get_service(request, "bug_detection_service", "Bug detection")
+    service = (
+        _get_service(request, "bug_detection_service", "Bug detection")
+        if payload.include_ai
+        else None
+    )
 
     async def _run(emit_stage: Callable[[str, str], Awaitable[None]]) -> BugDetectionResponse:
         with fresh_analysis_session(request) as stream_db:

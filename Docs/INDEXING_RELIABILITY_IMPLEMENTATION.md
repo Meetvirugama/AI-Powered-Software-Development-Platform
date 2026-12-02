@@ -566,10 +566,15 @@ Independent skeptical review of branch `fix/indexing-sync-reliability` (starting
    - Passed `language`, `scan_mode`, and `changed_files` to `BugCandidateDiscoveryService.analyzers_run(...)` in `bugs.py` (`ChangeRiskAnalyzer` in `change`/`deep` modes).
    - Added missing `import asyncio` and sync `sessionmaker` (`SessionLocal`) support via `asyncio.to_thread` in `RAGPipeline._get_repository_files` and `_inspect_repository_indexing_state`.
    - Guarded `scan_iter` and `keys` calls in `health._collect_worker_heartbeat_keys` so Redis scan errors gracefully fall back without breaking health queue depth reporting.
+7. **Static-only Bug Hunter gating without LLM service (`backend/app/api/v1/analysis/bugs.py`)**:
+   - Deferred `_get_service(request, "bug_detection_service", ...)` until `payload.include_ai` is `True` (across both `POST /detect-bugs` and `POST /detect-bugs/stream`), so static-only scans (`include_ai=False`) succeed even when AI keys / LLM services are not configured.
+8. **PostgreSQL single-connection & custom-engine session isolation (`backend/ai/agent/db.py`, `backend/app/services/source_resolver.py`)**:
+   - Added `should_use_inline_session` and `resolve_sync_session_factory` in `ai/agent/db.py` (reused by `SourceResolver`): PostgreSQL `Session`s bound to a single `sqlalchemy.engine.Connection` (such as pytest rollback-isolated `db_session` fixtures) execute inline on the caller session so uncommitted rows remain visible, while pooled `Engine` sessions continue executing inside `asyncio.to_thread` using a short-lived session bound to the matching `Engine` (preserving `SessionLocal` test hooks and production cancellation safety).
 
 ### Verified Check Matrix (Post-Fix)
 
-- **Backend test suite** (`.venv/bin/python -m pytest backend/tests -q --tb=short`): **3500 passed, 35 skipped**, `82.85%` coverage (`10` new regression tests in `test_sync_review_regressions.py`, `test_zero_chunk_recovery.py`, `test_source_resolver.py`, `test_ai_consumers_source_resolver.py`).
-- **E2E test suite** (`.venv/bin/python -m pytest tests/e2e -o addopts= -q --tb=short`): **103 passed**.
+- **PostgreSQL 18 + pgvector CI persistence selectors** (`pytest -v --no-cov @backend/tests/postgres-persistence-selectors.txt` after `alembic upgrade head`): **287 passed, 0 failed**.
+- **Backend test suite (key-less CI env)** (`pytest backend/tests/ --ignore=backend/tests/fixtures --ignore=backend/tests/test_migration_smoke.py -o addopts= --cov=app --cov=ai`): **3,501 passed, 33 skipped**, **83.79%** coverage (`2` new regression tests in `backend/tests/test_sync_review_regressions.py`).
+- **E2E test suite** (`pytest tests/e2e -o addopts=`): **103 passed, 0 failed**.
 - **Frontend suite** (`cd frontend && npm run lint && npx tsc -b && npm test -- --run && npm run build`): **43/43 test files / 588/588 tests passed**, lint, TypeScript build, and Vite production build succeeded.
-- **Static & migration checks**: `compileall`, Ruff (`E9,F63,F7,F82`), Bandit (`--severity-level high`), `alembic heads` (`p4d5e6f7a8b9`), and `backend/scripts/security_gate.py --skip-db --skip-tests` passed.
+- **Static & migration checks**: `compileall`, Ruff (`E9,F63,F7,F82` + `F401,F841`), Bandit (`--severity-level high`), `alembic heads` (`p4d5e6f7a8b9`), and `backend/scripts/security_gate.py --skip-db --skip-tests` passed.

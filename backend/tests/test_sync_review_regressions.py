@@ -552,3 +552,123 @@ def test_health_collect_worker_heartbeat_keys_falls_back_on_scan_iter_error() ->
             return ["worker:heartbeat:w1"]
 
     assert _collect_worker_heartbeat_keys(_BrokenScanRedis()) == ["worker:heartbeat:w1"]
+
+
+def test_detect_bugs_static_only_succeeds_without_bug_detection_service(
+    client,
+    db_session,
+    test_user: User,
+    auth_headers: dict[str, str],
+) -> None:
+    """Static-only bug scans (include_ai=False) must work even when bug_detection_service is unconfigured."""
+    from app.main import app
+
+    inst = GitHubInstallation(
+        id=uuid.uuid4(),
+        user_id=test_user.id,
+        installation_id=str(uuid.uuid4().int % 10_000_000),
+        account_login=test_user.login,
+    )
+    repo = Repository(
+        id=uuid.uuid4(),
+        user_id=test_user.id,
+        installation_id=inst.id,
+        github_repo_id=f"repo_{uuid.uuid4().hex[:8]}",
+        owner=test_user.login,
+        name=f"repo-static-{uuid.uuid4().hex[:6]}",
+        default_branch="main",
+        sync_status=SyncStatus.SYNCED,
+    )
+    db_session.add_all([inst, repo])
+    db_session.flush()
+
+    repo_file = RepositoryFile(
+        id=uuid.uuid4(),
+        repository_id=repo.id,
+        path="src/static_only.py",
+        language="Python",
+        size_bytes=40,
+        line_count=2,
+        content_hash="static-only-h",
+    )
+    db_session.add(repo_file)
+    db_session.flush()
+    vec = [1.0 / (768 ** 0.5)] * 768
+    db_session.add(
+        CodeChunk(
+            id=uuid.uuid4(),
+            repository_id=repo.id,
+            file_id=repo_file.id,
+            content="def compute(x):\n    return x + 1",
+            token_count=8,
+            embedding=vec,
+            start_line=1,
+            end_line=2,
+            content_hash="static-only-chunk",
+        )
+    )
+    db_session.commit()
+
+    prev_svc = getattr(app.state, "bug_detection_service", None)
+    app.state.bug_detection_service = None
+    try:
+        resp = client.post(
+            f"/api/v1/repositories/{repo.id}/detect-bugs",
+            json={
+                "target": {"type": "file", "path": "src/static_only.py"},
+                "include_ai": False,
+                "include_static": True,
+                "scan_mode": "change",
+                "changed_files": ["src/static_only.py"],
+            },
+            headers=auth_headers,
+        )
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        assert body["status"] in ("COMPLETED", "INSUFFICIENT_CONTEXT")
+        assert "BuiltinStaticBugScanner" in (body.get("analyzers_run") or [])
+        assert "ChangeRiskAnalyzer" in (body.get("analyzers_run") or [])
+
+        stream_resp = client.post(
+            f"/api/v1/repositories/{repo.id}/detect-bugs/stream",
+            json={
+                "target": {"type": "file", "path": "src/static_only.py"},
+                "include_ai": False,
+                "include_static": True,
+            },
+            headers=auth_headers,
+        )
+        assert stream_resp.status_code == 200, stream_resp.text
+        assert "event: done" in stream_resp.text
+    finally:
+        app.state.bug_detection_service = prev_svc
+
+
+def test_pg_single_connection_vs_custom_engine_session_resolution(monkeypatch) -> None:
+    """Single-connection PG Sessions stay inline; custom PG Engines get matching sessionmaker."""
+    from sqlalchemy.engine import Connection, Engine
+
+    from ai.agent import db as agent_db
+    from app.services import source_resolver
+
+    pg_dialect = SimpleNamespace(name="postgresql")
+    mock_conn = MagicMock(spec=Connection)
+    mock_conn.dialect = pg_dialect
+    single_conn_session = SimpleNamespace(bind=mock_conn, execute=MagicMock())
+
+    assert agent_db.should_use_inline_session(single_conn_session) is True
+    assert source_resolver._should_use_caller_session(single_conn_session) is True
+
+    fake_pg_engine = MagicMock(spec=Engine)
+    fake_pg_engine.dialect = pg_dialect
+    custom_engine_session = SimpleNamespace(bind=fake_pg_engine, execute=MagicMock())
+
+    assert agent_db.should_use_inline_session(custom_engine_session) is False
+    assert source_resolver._should_use_caller_session(custom_engine_session) is False
+
+    factory = source_resolver._session_factory_for_db(custom_engine_session)
+    assert getattr(factory, "kw", {}).get("bind") is fake_pg_engine
+
+    sentinel_factory = MagicMock(name="override_factory")
+    monkeypatch.setattr(source_resolver, "SessionLocal", sentinel_factory)
+    assert source_resolver._session_factory_for_db(custom_engine_session) is sentinel_factory
