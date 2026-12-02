@@ -4,7 +4,7 @@ Condensed record of decisions that shape the current system. Numbers follow the 
 
 | ADR | Decision | Current state |
 |---|---|---|
-| 001 | Single `LLMGateway` for all inference | In force (`ai/llm/client.py`) with concurrency semaphore, fallback, telemetry |
+| 001 | Single `LLMGateway` for all inference | In force (`ai/llm/client.py`) with concurrency semaphore and telemetry (Groq-only; fallback disabled) |
 | 002 | System/data prompt separation | In force (`PromptBuilder`, context renderers, delimited untrusted data) |
 | 003 | PostgreSQL + pgvector instead of a dedicated vector DB | In force; vectors are 768-d Jina AI embeddings (`jina-embeddings-v2-base-code`, `jina-code-v1`) with HNSW |
 | 004 | Hybrid retrieval: vector + lexical → RRF (k=60) → cross-encoder (top 8) | In force, extended by ADR-013 |

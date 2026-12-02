@@ -3,10 +3,9 @@ Tests for Normalized LLM Tool Calling Layer (Phase 1 / Issue #188).
 
 Validates:
 - Message primitives with system, user, assistant, and tool turns.
-- LLMToolDefinition wire conversion (Gemini and OpenAI/Groq).
-- GeminiProvider tool calling with mocked HTTP transport.
+- LLMToolDefinition wire conversion (OpenAI-compatible / Groq).
 - GroqProvider tool calling with mocked HTTP transport.
-- LLMGateway routing, telemetry, and fallback.
+- LLMGateway routing, telemetry, and generic fallback mechanics.
 """
 
 from __future__ import annotations
@@ -95,7 +94,7 @@ def test_tool_response_properties() -> None:
     resp_final = LLMToolResponse(
         content="Here is the explanation.",
         tool_calls=[],
-        model="gemini-flash-lite-latest",
+        model="openai/gpt-oss-120b",
         input_tokens=100,
         output_tokens=50,
     )
@@ -106,7 +105,7 @@ def test_tool_response_properties() -> None:
     resp_tool = LLMToolResponse(
         content="",
         tool_calls=[LLMToolCall(id="c1", name="search_code", arguments={"query": "test"})],
-        model="gemini-flash-lite-latest",
+        model="openai/gpt-oss-120b",
         input_tokens=120,
         output_tokens=30,
     )

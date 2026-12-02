@@ -2,10 +2,11 @@
 TDD Test Suite for Issue: "Improve code chunking, incremental indexing and embedding retrieval quality"
 
 Covers:
-- P1: Gemini task types (`RETRIEVAL_DOCUMENT` for indexing, `CODE_RETRIEVAL_QUERY` for queries)
-      and `EmbeddingProfile` v2 (`profile_version="v2"`), strict compatibility checks,
-      provider key rotation/retry/batch preservation, and staged v1 -> v2 re-embedding
-      migration with progress tracking, resume, validation, atomic activation, and rollback.
+- P1: Jina task types (`retrieval.passage` for indexing, `retrieval.query` for queries)
+      and `EmbeddingProfile` (`profile_version="jina-code-v1"`, 768 dimensions), strict
+      compatibility checks, provider key rotation/retry/batch preservation, and staged
+      re-embedding migration with progress tracking, resume, validation, atomic activation,
+      and rollback.
 - P2: cAST-style AST chunking (recursive splitting of >512-token AST/symbol nodes along
       syntax boundaries, greedy merging of adjacent small sibling nodes up to 512 tokens,
       dominant `symbol_id` + `metadata["symbol_ids"]`, obsolete chunk reconciliation,
@@ -15,9 +16,8 @@ Covers:
 - P2: Consistent L2 normalization on write (`l2_normalize_vector`), rejection of zero-norm,
       NaN/Inf, and wrong-dimension vectors without silent replacement, and separate evaluation
       helper for cosine (`<=>`) vs inner-product (`<#>`) and `halfvec` float16 precision.
-- P3: Optional `CodeRankEmbed` (`nomic-ai/CodeRankEmbed`) local embedding provider evaluation,
-      strict ADR-008 policy enforcement (`AIQualityEvaluator` / explicit opt-in guard),
-      and profile isolation (`provider="local_coderank"` never mixes with Gemini vectors).
+- P3: Centralized Jina embedding factory (`ai.embeddings.factory`), strict ADR-008 Groq-only
+      policy enforcement (`AIQualityEvaluator`), and unsupported provider rejection.
 """
 
 from __future__ import annotations
@@ -1016,12 +1016,12 @@ class TestAdversarialAuditInvariants:
         assert repo.id not in mgr._v1_backup_by_repo  # freed after rollback!
 
     @pytest.mark.asyncio
-    async def test_bug_emb_04_and_06_gemini_model_prefix_normalization_and_doc_cache_dedup(
+    async def test_bug_emb_04_and_06_jina_profile_compatibility_and_doc_cache_dedup(
         self,
     ) -> None:
         """
         BUG-EMB-04 & BUG-EMB-06:
-        1. EmbeddingProfile normalizes bare `gemini-embedding-001` to `models/gemini-embedding-001`.
+        1. EmbeddingProfile.jina_code_v1 preserves `jina-embeddings-v2-base-code` and checks compatibility.
         2. CachedEmbeddingService.embed_documents deduplicates identical inputs in a batch and
            reuses cached vectors across subsequent calls.
         """

@@ -25,9 +25,9 @@ Covers all 12 backend-wide mismatches & security vulnerabilities discovered and 
    - Normalizes `\\` and `/` in `FileTestMapper.get_source_from_name()` and `map_tests()`.
 7. [HIGH] `AnalysisFeatureType` Aliases (`bugs` -> `detect_bugs`, `tests` -> `generate_tests`)
    (`backend/app/schemas/analysis.py` & `backend/app/api/v1/analysis.py`).
-8. [HIGH] `GeminiProvider` API Key Redaction (`?key=[REDACTED]`) and `gpt-*` Model Normalization
-   (`backend/ai/llm/gemini_provider.py`, `backend/ai/embeddings/gemini_provider.py`, `backend/ai/schemas/validator.py`).
-9. [MEDIUM] `SymbolExtractor` JS/TS Class Method Extraction & Groq/Gemini Secret Redaction
+8. [HIGH] `GroqProvider` & `JinaEmbeddingProvider` Key Redaction and Prohibited Model Rejection
+   (`backend/ai/llm/groq_provider.py`, `backend/ai/embeddings/jina_provider.py`, `backend/ai/schemas/validator.py`).
+9. [MEDIUM] `SymbolExtractor` JS/TS Class Method Extraction & Groq/Legacy Key Secret Redaction
    (`backend/scanner/extractor.py` & `backend/app/services/bug_detection_orchestrator.py`).
 10. [HIGH] `GitBranchService._get_client_for_repo` UUID FK Lookup vs String `installation_id`
    (`backend/app/services/git_branch.py`).

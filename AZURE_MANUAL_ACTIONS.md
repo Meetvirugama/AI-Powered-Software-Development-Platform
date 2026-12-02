@@ -102,7 +102,7 @@ Run these steps manually in Azure Portal (**App Service → Settings → Environ
    ```
 9. **Check health endpoints** after startup completes:
    - `GET https://<api-host>/api/v1/health/live` -> HTTP `200`, `"status": "ok"`.
-   - `GET https://<api-host>/api/v1/health/ready` -> confirm `database.status == "healthy"`, `redis.status == "healthy"`, `services.llm_gateway == "healthy"`, `services.rag_pipeline == "healthy"`, `worker_liveness_ok == true`.
+   - `GET https://<api-host>/api/v1/health/ready` -> confirm `database.status == "healthy"`, `redis.status == "healthy"`, `llm_gateway.status == "healthy"` (`services.llm_gateway == "healthy"`), `rag_pipeline.status == "healthy"` (`services.rag_pipeline == "healthy"`), and `operations.worker_liveness_ok == true`.
 10. **Run safe vector reset and repository reindexing**:
     - Temporarily set `DISABLE_EMBEDDED_SYNC_WORKER=true` while resetting old vectors (verify 0 `QUEUED`/`RUNNING` `sync_jobs`).
     - Inspect pre-reset counts with `--dry-run`, review & apply `backend/scripts/reset_gemini_embeddings.sql` (or `--reset-db --clear-redis --confirm-destructive`), then re-enable `DISABLE_EMBEDDED_SYNC_WORKER=false` and restart the API.

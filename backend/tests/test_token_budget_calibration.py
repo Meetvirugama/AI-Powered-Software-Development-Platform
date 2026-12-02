@@ -3,7 +3,7 @@ Comprehensive Unit and Integration Test Suite for Issue #189:
 Provider-Aware Token Budget Calibration and Safety Factors.
 
 Tests:
-1. Token estimation across providers and models (OpenAI, Gemini, Groq, fallbacks, multilingual).
+1. Token estimation across providers and models (OpenAI, Groq, fallbacks, multilingual).
 2. Provider-aware safety factor application and effective budget calculations.
 3. Observational calibration telemetry (ratio calculation, zero/missing handling, LLMGateway recording).
 4. Feature context builders regression (Chat, Explain, Bug, Test, Review, Task).

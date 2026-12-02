@@ -213,6 +213,85 @@ class TestJinaVectorAndErrorValidation:
             await provider.embed_documents(["bad vector"])
 
     @pytest.mark.asyncio
+    async def test_malformed_200_json_payloads_rejected(self) -> None:
+        provider = JinaEmbeddingProvider(api_keys=["jina_key_json_val"])
+
+        # 1. Invalid JSON decoding error on HTTP 200
+        bad_json_resp = MagicMock(spec=httpx.Response)
+        bad_json_resp.status_code = 200
+        bad_json_resp.headers = {}
+        bad_json_resp.text = "<html>not json</html>"
+        bad_json_resp.json.side_effect = ValueError("Expecting value: line 1 column 1")
+
+        client_bad_json = AsyncMock()
+        client_bad_json.post.return_value = bad_json_resp
+        provider._external_client = client_bad_json
+        with pytest.raises(InvalidVectorError, match="invalid JSON response"):
+            await provider.embed_documents(["a"])
+
+        # 2. Structural payload violations (non-dict, missing/non-list data, length mismatch,
+        #    invalid/duplicate/out-of-range/bool indices, bool vector elements)
+        bad_bodies: list[tuple[list[str], object, type[Exception]]] = [
+            (["a"], ["not", "a", "dict"], InvalidVectorError),
+            (["a"], {"object": "list"}, EmbeddingError),
+            (["a"], {"data": "not-a-list"}, EmbeddingError),
+            (["a", "b"], {"data": [{"index": 0, "embedding": _unit_vec(1.0)}]}, EmbeddingError),
+            (["a"], {"data": ["not-an-object"]}, InvalidVectorError),
+            (
+                ["a", "b"],
+                {
+                    "data": [
+                        {"index": 0, "embedding": _unit_vec(1.0)},
+                        {"index": 0, "embedding": _unit_vec(2.0)},
+                    ]
+                },
+                InvalidVectorError,
+            ),
+            (
+                ["a", "b"],
+                {
+                    "data": [
+                        {"index": -1, "embedding": _unit_vec(1.0)},
+                        {"index": 1, "embedding": _unit_vec(2.0)},
+                    ]
+                },
+                InvalidVectorError,
+            ),
+            (
+                ["a", "b"],
+                {
+                    "data": [
+                        {"index": 0, "embedding": _unit_vec(1.0)},
+                        {"index": 2, "embedding": _unit_vec(2.0)},
+                    ]
+                },
+                InvalidVectorError,
+            ),
+            (
+                ["a"],
+                {"data": [{"index": True, "embedding": _unit_vec(1.0)}]},
+                InvalidVectorError,
+            ),
+            (
+                ["a"],
+                {"data": [{"index": 0, "embedding": "not-a-vector"}]},
+                InvalidVectorError,
+            ),
+            (
+                ["a"],
+                {"data": [{"index": 0, "embedding": [True] + [0.1] * 767}]},
+                InvalidVectorError,
+            ),
+        ]
+
+        for inputs, body, expected_exc in bad_bodies:
+            client = AsyncMock()
+            client.post.return_value = _mock_resp(200, json_body=body)  # type: ignore[arg-type]
+            provider._external_client = client
+            with pytest.raises(expected_exc):
+                await provider.embed_documents(inputs)
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("status_code", [401, 403])
     async def test_401_and_403_raise_authentication_error(self, status_code: int) -> None:
         mock_client = AsyncMock()

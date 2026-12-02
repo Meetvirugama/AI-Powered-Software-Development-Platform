@@ -53,7 +53,7 @@ make migrate                  # alembic upgrade head
 make run                      # backend :8000 + frontend :5173
 ```
 
-See [Development setup](documentation/06-development/DEVELOPMENT_SETUP.md) for local configuration, troubleshooting, and Jina index reset/reindexing instructions (`backend/scripts/reset_and_reindex_jina.py`, `backend/scripts/reset_gemini_embeddings.sql`), and [AZURE_MANUAL_ACTIONS.md](AZURE_MANUAL_ACTIONS.md) for Azure production rollout steps.
+See [Development setup](documentation/06-development/DEVELOPMENT_SETUP.md) for local configuration and troubleshooting, [Operational runbooks](documentation/07-deployment/RUNBOOKS.md) for Jina index reset/reindexing procedures (`backend/scripts/reset_and_reindex_jina.py`, `backend/scripts/reset_gemini_embeddings.sql`), and [AZURE_MANUAL_ACTIONS.md](AZURE_MANUAL_ACTIONS.md) for Azure production rollout steps.
 
 - API docs: `http://localhost:8000/docs`
 - Readiness: `http://localhost:8000/api/v1/health/ready`
