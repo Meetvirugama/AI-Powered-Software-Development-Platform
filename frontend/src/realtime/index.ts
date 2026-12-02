@@ -25,6 +25,8 @@ export class RealtimeClient {
   private readonly baseDelayMs = 1000;
   private readonly maxDelayMs = 20000;
   private handlers: SseHandlers = {};
+  private subscribers = new Set<SseHandlers>();
+  private hasConnectOwner = false;
   private onErrorCallback?: (event: Event) => void;
   private status: SseConnectionStatus = "DISCONNECTED";
   private statusListeners = new Set<(status: SseConnectionStatus) => void>();
@@ -44,6 +46,7 @@ export class RealtimeClient {
     options?: { lastEventId?: string | null; channel?: string | null }
   ) {
     this.handlers = handlers;
+    this.hasConnectOwner = true;
     this.onErrorCallback = onError;
     if (options?.lastEventId !== undefined) {
       this.lastEventId = options.lastEventId;
@@ -56,6 +59,24 @@ export class RealtimeClient {
 
     this.setStatus("CONNECTING");
     this.initEventSource();
+  }
+
+  /**
+   * Multiplexed subscriber registration: multiple independent hooks/components
+   * can subscribe to SSE event types without clobbering each other's handlers.
+   */
+  subscribe(handlers: SseHandlers): () => void {
+    this.subscribers.add(handlers);
+    if (!this.eventSource && this.status !== "CONNECTING" && this.status !== "CONNECTED") {
+      this.setStatus("CONNECTING");
+      this.initEventSource();
+    }
+    return () => {
+      this.subscribers.delete(handlers);
+      if (this.subscribers.size === 0 && !this.hasConnectOwner) {
+        this.disconnect();
+      }
+    };
   }
 
   private buildEndpointUrl(): string {
@@ -92,7 +113,21 @@ export class RealtimeClient {
     const eventType = (envelope.type || fallbackEventType || "") as keyof SseHandlers;
     const handler = this.handlers[eventType];
     if (handler) {
-      (handler as (payload: unknown) => void)(envelope.data);
+      try {
+        (handler as (payload: unknown) => void)(envelope.data);
+      } catch {
+        // Safe handler execution
+      }
+    }
+    for (const sub of Array.from(this.subscribers)) {
+      const subHandler = sub[eventType];
+      if (subHandler) {
+        try {
+          (subHandler as (payload: unknown) => void)(envelope.data);
+        } catch {
+          // Safe multiplexed listener execution
+        }
+      }
     }
   }
 
@@ -161,6 +196,8 @@ export class RealtimeClient {
   }
 
   disconnect() {
+    this.hasConnectOwner = false;
+    this.handlers = {};
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;

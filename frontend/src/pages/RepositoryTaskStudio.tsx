@@ -52,8 +52,11 @@ import {
   useTaskRepairBudget,
   useTaskVerification,
   useTaskPullRequest,
+  useTaskApprovals,
   taskKeys,
 } from '../hooks/useTasks';
+import { useRealtimeTasks, type LiveToolApprovalItem } from '../hooks/useRealtimeTasks';
+import { ToolApprovalModal } from '../components/tasks/ToolApprovalModal';
 import {
   approveTaskPlan,
   authorizeTaskPublication,
@@ -347,18 +350,65 @@ export function RepositoryTaskStudio() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [showNewTaskModal, showImportIssueModal, mobileTaskListOpen, showActivityFeed]);
 
+  const { isRealtimeConnected, pendingApprovals, dismissApproval } = useRealtimeTasks(
+    activeTaskId ?? undefined
+  );
+  const { data: persistedToolApprovals = [] } = useTaskApprovals(
+    activeTaskId ?? '',
+    undefined,
+    'pending'
+  );
+  const [dismissedApprovalIds, setDismissedApprovalIds] = useState<string[]>([]);
+
+  const activeToolApprovals: LiveToolApprovalItem[] = [
+    ...pendingApprovals,
+    ...persistedToolApprovals
+      .filter(
+        (a) =>
+          (a.approval_type === 'tool' || Boolean(a.tool_name)) &&
+          (a.status === 'pending' || a.decision === 'PENDING')
+      )
+      .map((a) => ({
+        approval_id: a.approval_id || a.id || '',
+        task_id: a.task_id,
+        tool_name: a.tool_name || 'tool',
+        risk_tier: a.risk_level,
+        arguments_preview: a.sanitized_arguments,
+        reason: a.reason,
+        timestamp: a.created_at,
+      })),
+  ].filter(
+    (item, idx, arr) =>
+      Boolean(item.approval_id) &&
+      !dismissedApprovalIds.includes(item.approval_id) &&
+      arr.findIndex((x) => x.approval_id === item.approval_id) === idx
+  );
+
   // Query: Active Task Detail
   const {
     data: taskDetailData,
     isLoading: loadingDetail,
     error: taskDetailError,
-  } = useTask(activeTaskId ?? undefined, { enabled: isTaskActive });
+  } = useTask(activeTaskId ?? undefined, {
+    enabled: isTaskActive,
+    refetchInterval: (query) =>
+      isExecutionActive(query.state.data?.status ?? 'CREATED')
+        ? isRealtimeConnected
+          ? 15000
+          : 3000
+        : false,
+  });
   const taskDetail = (isTaskActive ? taskDetailData : null) as TaskDetail | null;
   const { data: workflow } = useQuery({
     queryKey: [...taskKeys.detail(activeTaskId ?? ''), 'workflow'],
     queryFn: () => getWorkflowStatus(activeTaskId!),
     enabled: isTaskActive && (startedWorkflowTask === activeTaskId || isExecutionActive(taskDetail?.status ?? 'CREATED')),
-    refetchInterval: (query) => ['COMPLETED', 'FAILED', 'CANCELLED'].includes(query.state.data?.status ?? '') ? false : 2000,
+    refetchInterval: (query) =>
+      ['COMPLETED', 'FAILED', 'CANCELLED'].includes(query.state.data?.status ?? '')
+        ? false
+        : isRealtimeConnected
+        ? 15000
+        : 2000,
   });
 
   // Query: Events, Workspace, Tests, Repair, Verification, Draft PR
@@ -601,6 +651,7 @@ export function RepositoryTaskStudio() {
     try {
       await rejectTaskPlan(taskDetail.task_id, {
         reason: rejectionReason.trim() || 'Plan rejected by user.',
+        plan_version: latestPlan?.plan_version ?? taskDetail.plan_version,
       });
       setRejectionReason('');
       setShowRejectionInput(false);
@@ -1468,6 +1519,7 @@ export function RepositoryTaskStudio() {
                     handleCommitChanges={handleCommitChanges}
                     handleExecuteTask={handleExecuteTask}
                     taskStatus={taskDetail.status}
+                    workflowStatus={workflow}
                     handleRecoverTask={handleRecoverTask}
                   />
                 )}
@@ -1739,6 +1791,21 @@ export function RepositoryTaskStudio() {
             </form>
           </div>
         </div>
+      )}
+
+      {taskDetail && (
+        <ToolApprovalModal
+          taskId={taskDetail.task_id}
+          approvals={activeToolApprovals}
+          onResolved={(id) => {
+            dismissApproval(id);
+            setDismissedApprovalIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
+          }}
+          onDismiss={(id) => {
+            dismissApproval(id);
+            setDismissedApprovalIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
+          }}
+        />
       )}
     </div>
   );

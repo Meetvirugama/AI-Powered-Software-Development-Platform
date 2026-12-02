@@ -611,6 +611,49 @@ export const RepositoryTaskPlanTab: React.FC<RepositoryTaskPlanTabProps> = memo(
 );
 RepositoryTaskPlanTab.displayName = 'RepositoryTaskPlanTab';
 
+export interface WorkflowStepStatusSnapshot {
+  status?: string;
+  current_step?: string | null;
+  completed_steps?: string[];
+  step_records?: Record<string, { status?: string }>;
+}
+
+function resolvePlanStepStatus(
+  step: PlanStep,
+  index: number,
+  taskStatus?: string,
+  workflowStatus?: WorkflowStepStatusSnapshot | null
+): 'COMPLETED' | 'IN_PROGRESS' | 'FAILED' | 'PENDING' {
+  const stepKey = step.step_id || `step-${index + 1}`;
+  const normalizedKeys = new Set([stepKey, `step_${index + 1}`, `step-${index + 1}`]);
+
+  const directRecord = workflowStatus?.step_records?.[stepKey]?.status;
+  if (directRecord) {
+    const upper = directRecord.toUpperCase();
+    if (upper === 'COMPLETED') return 'COMPLETED';
+    if (upper === 'FAILED') return 'FAILED';
+    if (upper === 'RUNNING' || upper === 'IN_PROGRESS') return 'IN_PROGRESS';
+  }
+
+  if (workflowStatus?.completed_steps?.some((k) => normalizedKeys.has(k))) {
+    return 'COMPLETED';
+  }
+  if (workflowStatus?.current_step && normalizedKeys.has(workflowStatus.current_step)) {
+    return workflowStatus.status === 'FAILED' ? 'FAILED' : 'IN_PROGRESS';
+  }
+
+  if (['READY_FOR_PUBLICATION', 'DRAFT_PR_CREATED', 'COMPLETED', 'VERIFYING', 'TESTING'].includes(taskStatus || '')) {
+    return 'COMPLETED';
+  }
+  if (taskStatus === 'EXECUTING' && index === 0 && !workflowStatus?.completed_steps?.length && !workflowStatus?.current_step) {
+    return 'IN_PROGRESS';
+  }
+  if ((taskStatus === 'FAILED' || taskStatus === 'RECOVERY_REQUIRED') && index === 0 && !workflowStatus?.current_step) {
+    return 'FAILED';
+  }
+  return 'PENDING';
+}
+
 export interface RepositoryTaskWorkspaceTabProps {
   hasWorkspace: boolean;
   workspaceMeta: any;
@@ -621,6 +664,7 @@ export interface RepositoryTaskWorkspaceTabProps {
   handleCommitChanges: () => void;
   handleExecuteTask: (runSteps?: boolean) => void;
   taskStatus?: string;
+  workflowStatus?: WorkflowStepStatusSnapshot | null;
   handleRecoverTask?: () => void;
 }
 
@@ -635,6 +679,7 @@ export const RepositoryTaskWorkspaceTab: React.FC<RepositoryTaskWorkspaceTabProp
     handleCommitChanges,
     handleExecuteTask,
     taskStatus,
+    workflowStatus,
     handleRecoverTask,
   }) => {
     const isFailedOrRecover = taskStatus === 'FAILED' || taskStatus === 'RECOVERY_REQUIRED';
@@ -753,18 +798,7 @@ export const RepositoryTaskWorkspaceTab: React.FC<RepositoryTaskWorkspaceTabProp
               </div>
               <div className="space-y-1.5">
                 {latestPlan?.steps?.map((s: PlanStep, i: number) => {
-                  let stepStatus: 'COMPLETED' | 'IN_PROGRESS' | 'FAILED' | 'PENDING' = 'PENDING';
-                  if (
-                    ['READY_FOR_PUBLICATION', 'DRAFT_PR_CREATED', 'COMPLETED', 'VERIFYING', 'TESTING'].includes(
-                      taskStatus || ''
-                    )
-                  ) {
-                    stepStatus = 'COMPLETED';
-                  } else if (taskStatus === 'EXECUTING') {
-                    stepStatus = i === 0 ? 'IN_PROGRESS' : 'PENDING';
-                  } else if (isFailedOrRecover) {
-                    stepStatus = i === 0 ? 'FAILED' : 'PENDING';
-                  }
+                  const stepStatus = resolvePlanStepStatus(s, i, taskStatus, workflowStatus);
 
                   return (
                     <div

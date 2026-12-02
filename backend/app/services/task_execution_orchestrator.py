@@ -35,7 +35,7 @@ from ai.services.agent_execution_loop import (
 )
 from ai.services.edit_synthesizer import EditSynthesizer
 from ai.services.bounded_repair_loop import BoundedRepairLoop, BoundedRepairOutcome
-from ai.services.execution_budget_manager import ExecutionBudgetManager
+from ai.services.execution_budget_manager import BudgetExceededError, ExecutionBudgetManager
 from ai.services.execution_checkpoint_manager import ExecutionCheckpointManager
 from ai.services.execution_recovery import ExecutionRecoveryService
 from ai.services.requirement_verifier import RequirementToCodeVerifier
@@ -195,8 +195,14 @@ class TaskExecutionOrchestrator:
         tool_router: ToolRouter | None = None,
         llm_gateway: Any = None,
     ) -> None:
+        from ai.security.taint_policy import get_taint_policy_engine
+
         self.workspace_manager = workspace_manager or WorkspaceManager()
-        self.tool_router = tool_router or ToolRouter(command_allowlist=DEFAULT_COMMAND_ALLOWLIST)
+        self.policy_engine = get_taint_policy_engine()
+        self.tool_router = tool_router or ToolRouter(
+            command_allowlist=DEFAULT_COMMAND_ALLOWLIST,
+            policy_engine=self.policy_engine,
+        )
         self.policy_bridge = self._ensure_tools_registered(self.tool_router, self.workspace_manager)
         self.edit_synthesizer = EditSynthesizer(llm_gateway=llm_gateway, model=get_settings().active_chat_model)
         self.execution_loop = AgentExecutionLoop(
@@ -313,6 +319,18 @@ class TaskExecutionOrchestrator:
     ) -> tuple[AgentTask, WorkspaceMetadata, AgentExecutionResult | None]:
         """Validate approval gate, provision isolated workspace, and optionally execute plan steps."""
         verified_plan = task_repo.verify_execution_approval_gate(task)
+        if run_steps:
+            is_exhausted, budget_reason = self.budget_manager.is_budget_exhausted()
+            if is_exhausted:
+                task.error_message = redact(budget_reason)
+                task_repo.transition_status(
+                    task,
+                    TaskStatus.FAILED,
+                    actor_id=actor_id,
+                    event_type="EXECUTION_FAILED",
+                    summary=f"Execution budget exceeded: {budget_reason}",
+                )
+                raise BudgetExceededError(budget_reason)
         task_id_str = str(task.id)
         branch_name = format_agent_branch_name(task.id)
         base_rev = verified_plan.base_revision or task.base_revision or "main"
@@ -442,12 +460,23 @@ class TaskExecutionOrchestrator:
                             completed_step_ids=completed_step_ids,
                             completed_requirement_ids=[step_rec.step_id],
                             verified_files=step_rec.target_files,
+                            remaining_budget=self.budget_manager.get_remaining_budget(),
                         )
-                        self.budget_manager.record_step_attempt(step_rec.step_id)
-                        for f in step_rec.target_files:
-                            self.budget_manager.record_file_modification(f)
                     except Exception as err:
-                        logger.debug("Non-fatal checkpoint/budget recording: %s", err)
+                        logger.debug("Non-fatal in-memory checkpoint recording: %s", err)
+                    try:
+                        self.save_task_checkpoint(
+                            task,
+                            task_repo,
+                            step_name=step_rec.step_id,
+                            state_data={"completed_step_ids": list(completed_step_ids)},
+                        )
+                    except Exception as err:
+                        logger.debug("Non-fatal DB checkpoint recording: %s", err)
+                    self.budget_manager.record_step_attempt(step_rec.step_id)
+                    for f in step_rec.target_files:
+                        self.budget_manager.record_file_modification(f)
+                    self.budget_manager.record_elapsed_time((step_rec.duration_ms or 0.0) / 1000.0)
 
             if exec_result.status in (StepExecutionStatus.FAILED, StepExecutionStatus.LOOP_DETECTED):
                 exec_attempt.status = ExecutionStatus.FAILED.value
@@ -2052,6 +2081,12 @@ class TaskExecutionOrchestrator:
             ws_recovery = None
 
         latest_cp = task_repo.get_latest_checkpoint(task.id, task.repository_id)
+        in_mem_cp = self.checkpoint_manager.get_latest_checkpoint(str(task.id))
+        preserved_completed_steps: list[str] = []
+        if latest_cp and isinstance(getattr(latest_cp, "state_data", None), dict):
+            preserved_completed_steps = list(latest_cp.state_data.get("completed_step_ids") or [])
+        elif in_mem_cp is not None:
+            preserved_completed_steps = list(in_mem_cp.completed_step_ids or [])
 
         # Determine safe target status while strictly preserving repair_attempts_used
         if target_status is not None:
@@ -2095,6 +2130,7 @@ class TaskExecutionOrchestrator:
             "recovered_at": datetime.now(timezone.utc).isoformat(),
             "repair_attempts_used": task.repair_attempts_used,
             "repair_attempts_max": task.repair_attempts_max,
+            "preserved_completed_steps": preserved_completed_steps,
             "restored_checkpoint": (
                 {
                     "checkpoint_id": str(latest_cp.id),
