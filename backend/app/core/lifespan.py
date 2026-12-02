@@ -73,6 +73,7 @@ def init_llm_gateway(app: FastAPI) -> bool:
             app.state.llm_gateway = LLMGateway(
                 provider=primary_provider,
                 fallback_provider=fallback_provider,
+                model_context_limits=dict(getattr(settings, "ai_model_context_limits", {}) or {}) or None,
             )
             app.state.service_readiness["llm_gateway"] = True
             logger.info(
@@ -211,19 +212,35 @@ def init_rag_pipeline(app: FastAPI) -> bool:
         grounding_validator = GroundingValidator(db_session=AsyncSessionLocal)
 
         llm_gateway = getattr(app.state, "llm_gateway", None)
+        primary_provider_name = getattr(settings, "ai_primary_provider", "gemini")
+        model_limits = dict(getattr(settings, "ai_model_context_limits", {}) or {})
+        active_model_limit = settings.get_model_context_limit(
+            primary_provider_name, settings.active_chat_model
+        )
+        if active_model_limit is None:
+            logger.error(
+                "rag_pipeline_model_context_limit_missing",
+                extra={
+                    "provider": primary_provider_name,
+                    "model": settings.active_chat_model,
+                },
+            )
+
         app.state.rag_pipeline = RAGPipeline(
             retriever=retriever,
             llm_gateway=llm_gateway,
             grounding_validator=grounding_validator,
             max_context_tokens=getattr(settings, "ai_max_context_tokens", 100_000),
             max_output_tokens=getattr(settings, "ai_max_output_tokens", 2048),
-            provider=getattr(settings, "ai_primary_provider", "gemini"),
+            provider=primary_provider_name,
             model=settings.active_chat_model,
             db_session=AsyncSessionLocal,
+            model_context_limits=model_limits,
+            require_model_context_limit=True,
         )
         has_retriever = retriever is not None
         has_llm = llm_gateway is not None
-        is_ready = has_retriever and has_llm
+        is_ready = has_retriever and has_llm and active_model_limit is not None
         app.state.service_readiness["rag_pipeline"] = is_ready
 
         if settings.agentic_chat_enabled and llm_gateway is not None:
@@ -235,6 +252,7 @@ def init_rag_pipeline(app: FastAPI) -> bool:
                     model=settings.agent_model,
                     primary_provider=settings.agent_primary_provider,
                     fallback_provider=settings.agent_fallback_provider,
+                    model_context_limits=model_limits,
                 )
             except Exception as a_exc:  # noqa: BLE001
                 logger.warning("agent_orchestrator_init_failed", extra={"error": str(a_exc)})

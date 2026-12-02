@@ -26,8 +26,9 @@ from ai.agent.schemas import AgentEvidenceItem, AgentToolContext
 from ai.agent.state import AgentState
 from ai.agent.tool_executor import ToolExecutor
 from ai.agent.tool_registry import ToolRegistry, create_default_registry
-from ai.context.token_budget import estimate_messages_tokens
+from ai.context.token_budget import compute_input_token_cap, estimate_request_tokens
 from ai.llm.client import LLMGateway
+from ai.llm.provider import LLMProvider
 from ai.llm.schemas import (
     LLMRateLimitError,
     LLMTimeoutError,
@@ -35,6 +36,7 @@ from ai.llm.schemas import (
     LLMToolResponse,
     LLMUnavailableError,
     Message,
+    PromptBudgetExceededError,
 )
 from ai.pipeline import RAGPipeline
 from ai.retrieval.base import CodeChunk
@@ -80,6 +82,7 @@ class AgentOrchestrator:
         primary_provider: str | None = None,
         fallback_provider: str | None = None,
         fallback_enabled: bool | None = None,
+        model_context_limits: dict[str, int] | None = None,
     ) -> None:
         settings = get_settings()
         self._llm_gateway = llm_gateway
@@ -98,6 +101,7 @@ class AgentOrchestrator:
         self._fallback_enabled = (
             fallback_enabled if fallback_enabled is not None else getattr(settings, "agent_fallback_enabled", True)
         )
+        self._model_context_limits = dict(model_context_limits) if model_context_limits is not None else None
 
     async def run(
         self,
@@ -207,6 +211,7 @@ class AgentOrchestrator:
                 "lines before making claims about imports, routes, middleware, models, or database calls."
             )
         state.messages.append(Message.user(user_turn_content))
+        question_msg_idx = len(state.messages) - 1
 
         # Tool execution context
         tool_context = AgentToolContext(
@@ -218,6 +223,8 @@ class AgentOrchestrator:
         )
 
         # Step 3: Multi-turn investigation loop
+        tool_defs = self._tool_registry.get_definitions()
+        w_app = int(getattr(settings, "ai_max_context_tokens", 100_000) or 100_000)
         while state.budget.can_continue():
             state.budget.start_round()
             state.record_event(
@@ -231,21 +238,55 @@ class AgentOrchestrator:
                 state.stop_reason = "timeout"
                 break
 
-            self._compact_tool_history_if_needed(
-                state,
-                provider=state.provider_used or self._primary_provider,
-                model=self._model,
-            )
+            active_provider = state.provider_used or self._primary_provider
+            remaining_in = state.budget.remaining_input_tokens()
+            remaining_out = state.budget.remaining_output_tokens()
+            if remaining_in <= 0 or remaining_out <= 0:
+                state.stop_reason = "budget_exhausted"
+                break
 
-            tool_req = LLMToolRequest.create(
+            round_out = min(512, remaining_out)
+            w_model, require_limit = self._resolve_round_model_limit(
+                provider=active_provider, model=self._model, settings=settings
+            )
+            if require_limit and w_model is None:
+                logger.error(
+                    "agent_model_context_limit_missing",
+                    extra={"provider": active_provider, "model": self._model},
+                )
+                state.stop_reason = "budget_exhausted"
+                break
+
+            effective_window = min(w_app, w_model) if w_model is not None else w_app
+            round_cap = compute_input_token_cap(
+                app_window=w_app,
+                model_window=w_model,
+                output_reserve=round_out,
+                agent_input_allowance=remaining_in,
+            )
+            if round_cap <= 0:
+                state.stop_reason = "budget_exhausted"
+                break
+
+            tool_req, question_msg_idx = self._fit_tool_round_request(
+                state,
+                tools=tool_defs,
+                provider=active_provider,
                 model=self._model,
-                messages=state.messages,
-                tools=self._tool_registry.get_definitions(),
-                temperature=0.0,
-                max_tokens=min(512, max(128, state.budget.max_output_tokens)),
+                input_cap=round_cap,
+                max_tokens=round_out,
+                window_limit=effective_window,
                 request_id=request_id,
                 allow_fallback=self._fallback_enabled,
+                question_msg_idx=question_msg_idx,
             )
+            if tool_req is None:
+                logger.warning(
+                    "agent_round_mandatory_budget_exceeded",
+                    extra={"round": state.budget.current_round, "input_cap": round_cap},
+                )
+                state.stop_reason = "budget_exhausted"
+                break
 
             t_model0 = time.perf_counter()
             try:
@@ -256,6 +297,10 @@ class AgentOrchestrator:
             except asyncio.TimeoutError:
                 logger.error("agent_llm_call_timeout", extra={"elapsed": state.budget.elapsed_seconds()})
                 state.stop_reason = "timeout"
+                break
+            except PromptBudgetExceededError as exc:
+                logger.warning("agent_llm_budget_exceeded", extra={"error": str(exc), "reason": exc.reason})
+                state.stop_reason = "budget_exhausted"
                 break
             except (LLMUnavailableError, LLMTimeoutError, LLMRateLimitError) as exc:
                 logger.error("agent_llm_gateway_outage", extra={"error": str(exc)})
@@ -454,9 +499,10 @@ class AgentOrchestrator:
                 sig_params = inspect.signature(self._rag_pipeline.finalize_agent_chat).parameters
                 optional_ctx_kwargs = {
                     "model": state.model_used or self._model,
-                    "max_input_tokens": state.budget.max_input_tokens,
-                    "max_output_tokens": state.budget.max_output_tokens,
+                    "max_input_tokens": state.budget.remaining_input_tokens(),
+                    "max_output_tokens": state.budget.remaining_output_tokens(),
                     "provider": state.provider_used or self._primary_provider,
+                    "agent_budget": state.budget,
                 }
                 for opt_k, opt_v in optional_ctx_kwargs.items():
                     if opt_k in sig_params:
@@ -500,13 +546,116 @@ class AgentOrchestrator:
             agent_metadata=agent_metadata,
         )
 
+    def _resolve_round_model_limit(
+        self, *, provider: str | None, model: str | None, settings: Any
+    ) -> tuple[int | None, bool]:
+        limits_map = (
+            self._model_context_limits
+            if self._model_context_limits is not None
+            else (getattr(settings, "ai_model_context_limits", None) or {})
+        )
+        require_limit = bool(limits_map) or bool(getattr(settings, "is_production", False))
+        if not provider or not model or not limits_map:
+            return None, require_limit
+        prov = str(provider).strip().lower()
+        mod = str(model).strip().removeprefix("models/")
+        canonical = f"{prov}:{mod}"
+        if canonical in limits_map:
+            return int(limits_map[canonical]), require_limit
+        lower = canonical.lower()
+        for k, v in limits_map.items():
+            if str(k).strip().lower() == lower:
+                return int(v), require_limit
+        return None, require_limit
+
+    def _estimate_tool_request(
+        self, req: LLMToolRequest, *, provider: str | None, model: str | None
+    ) -> int:
+        adapter = getattr(self._llm_gateway, "provider", None)
+        if isinstance(adapter, LLMProvider):
+            payload, eff_model = adapter.build_token_accounting_payload(req)
+            return estimate_request_tokens(
+                payload, provider=adapter.provider_name, model=eff_model
+            ).estimated_tokens
+        return estimate_request_tokens(req, provider=provider, model=model).estimated_tokens
+
+    def _fit_tool_round_request(
+        self,
+        state: AgentState,
+        *,
+        tools: list[Any],
+        provider: str | None,
+        model: str,
+        input_cap: int,
+        max_tokens: int,
+        window_limit: int,
+        request_id: str,
+        allow_fallback: bool,
+        question_msg_idx: int,
+    ) -> tuple[LLMToolRequest | None, int]:
+        """Fit full tool-calling request (messages + tool definitions) into input_cap deterministically."""
+        def _build_req() -> LLMToolRequest:
+            return LLMToolRequest.create(
+                model=model,
+                messages=state.messages,
+                tools=tools,
+                temperature=0.0,
+                max_tokens=max_tokens,
+                request_id=request_id,
+                allow_fallback=allow_fallback,
+                input_token_cap=input_cap,
+                context_window_tokens=window_limit,
+                feature="agentic_round",
+            )
+
+        max_iters = max(16, len(state.messages) * 2)
+        for _ in range(max_iters):
+            req = _build_req()
+            est = self._estimate_tool_request(req, provider=provider, model=model)
+            if est <= input_cap:
+                return req.model_copy(update={"estimated_tokens": est}), question_msg_idx
+
+            # Step 1: Compact stale earlier tool outputs before the latest assistant turn
+            if self._compact_tool_history_if_needed(
+                state, provider=provider, model=model, force=True
+            ):
+                continue
+
+            # Step 2: Drop oldest history turn (between index 0 system and question_msg_idx)
+            if question_msg_idx > 1:
+                state.messages.pop(1)
+                question_msg_idx -= 1
+                continue
+
+            # Step 3: Drop oldest complete [assistant(tool_calls), tool_result...] group after question_msg_idx
+            group_start: int | None = None
+            for idx in range(question_msg_idx + 1, len(state.messages)):
+                if getattr(state.messages[idx], "role", "") == "assistant":
+                    group_start = idx
+                    break
+            if group_start is not None:
+                group_end = group_start + 1
+                while (
+                    group_end < len(state.messages)
+                    and getattr(state.messages[group_end], "role", "") == "tool"
+                ):
+                    group_end += 1
+                del state.messages[group_start:group_end]
+                continue
+
+            # Mandatory system + current question + tool definitions alone exceed input_cap
+            return None, question_msg_idx
+
+        return None, question_msg_idx
+
     @staticmethod
     def _compact_tool_history_if_needed(
         state: AgentState,
         *,
         provider: str | None = None,
         model: str | None = None,
-    ) -> None:
+        force: bool = False,
+    ) -> bool:
         """Compact stale tool-output messages from earlier rounds when nearing max_input_tokens.
 
         Full evidence remains preserved in ``state.evidence`` for ``finalize_agent_chat``;
@@ -514,11 +663,12 @@ class AgentOrchestrator:
         """
         max_in = int(getattr(state.budget, "max_input_tokens", 12_000) or 12_000)
         soft_limit = int(max_in * 0.80)
-        if len(state.messages) <= 4 or soft_limit <= 0:
-            return
-        est = estimate_messages_tokens(state.messages, provider=provider, model=model)
-        if est <= soft_limit:
-            return
+        if len(state.messages) <= 4 or (not force and soft_limit <= 0):
+            return False
+        if not force:
+            est = estimate_request_tokens(state.messages, provider=provider, model=model).estimated_tokens
+            if est <= soft_limit:
+                return False
 
         # Find the start of the most recent assistant turn so we keep the latest round verbatim
         last_assistant_idx = max(
@@ -531,7 +681,8 @@ class AgentOrchestrator:
             if getattr(msg, "role", "") != "tool":
                 continue
             raw_content = getattr(msg, "content", "") or ""
-            if len(raw_content) <= 250:
+            marker_prefix = f"[Earlier {getattr(msg, 'name', 'tool') or 'tool'} output compacted"
+            if len(raw_content) <= 250 or raw_content.startswith(marker_prefix):
                 continue
             tool_label = getattr(msg, "name", "tool") or "tool"
             state.messages[idx] = Message.tool_result(
@@ -543,5 +694,6 @@ class AgentOrchestrator:
         if compacted_count:
             logger.debug(
                 "agent_tool_history_compacted",
-                extra={"compacted_messages": compacted_count, "before_tokens": est, "soft_limit": soft_limit},
+                extra={"compacted_messages": compacted_count, "soft_limit": soft_limit},
             )
+        return compacted_count > 0

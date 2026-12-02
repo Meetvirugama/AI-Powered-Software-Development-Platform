@@ -51,6 +51,11 @@ class AgentBudget:
         self.model_call_count: int = 0
         self.accumulated_input_tokens: int = 0
         self.accumulated_output_tokens: int = 0
+        self.finalization_model_calls: int = 0
+        self.finalization_repair_attempts: int = 0
+        self.finalization_input_tokens: int = 0
+        self.finalization_output_tokens: int = 0
+        self.transport_retry_attempts: int = 0
         self.started_at: float = time.monotonic()
 
         # Tool signature tracking: signature -> count
@@ -94,6 +99,46 @@ class AgentBudget:
         self.accumulated_input_tokens += max(0, input_tokens)
         self.accumulated_output_tokens += max(0, output_tokens)
 
+    def record_finalization_call(
+        self,
+        input_tokens: int,
+        output_tokens: int,
+        *,
+        is_repair: bool = False,
+    ) -> None:
+        """Record finalization or JSON-repair logical model call and observed usage."""
+        self.finalization_model_calls += 1
+        if is_repair:
+            self.finalization_repair_attempts += 1
+        self.finalization_input_tokens += max(0, int(input_tokens))
+        self.finalization_output_tokens += max(0, int(output_tokens))
+
+    def record_transport_retry(self, count: int = 1) -> None:
+        """Record transport-level retry attempts separately from logical model calls."""
+        self.transport_retry_attempts += max(0, int(count))
+
+    def remaining_input_tokens(self) -> int:
+        """Remaining estimated/observed input-token allowance before hitting max_input_tokens."""
+        used = self.accumulated_input_tokens + self.finalization_input_tokens
+        return max(0, int(self.max_input_tokens) - used)
+
+    def remaining_output_tokens(self) -> int:
+        """Remaining output-token allowance before hitting max_output_tokens."""
+        used = self.accumulated_output_tokens + self.finalization_output_tokens
+        return max(0, int(self.max_output_tokens) - used)
+
+    @property
+    def total_logical_model_calls(self) -> int:
+        return self.model_call_count + self.finalization_model_calls
+
+    @property
+    def total_input_tokens(self) -> int:
+        return self.accumulated_input_tokens + self.finalization_input_tokens
+
+    @property
+    def total_output_tokens(self) -> int:
+        return self.accumulated_output_tokens + self.finalization_output_tokens
+
     def record_tool_call(self, tool_name: str, arguments: dict[str, Any]) -> bool:
         """
         Record tool invocation and check for duplicate execution.
@@ -132,8 +177,16 @@ class AgentBudget:
             "rounds": self.current_round,
             "tool_calls": self.tool_call_count,
             "model_calls": self.model_call_count,
+            "finalization_model_calls": self.finalization_model_calls,
+            "finalization_repair_attempts": self.finalization_repair_attempts,
+            "total_logical_model_calls": self.total_logical_model_calls,
+            "transport_retry_attempts": self.transport_retry_attempts,
             "input_tokens": self.accumulated_input_tokens,
             "output_tokens": self.accumulated_output_tokens,
+            "finalization_input_tokens": self.finalization_input_tokens,
+            "finalization_output_tokens": self.finalization_output_tokens,
+            "remaining_input_tokens": self.remaining_input_tokens(),
+            "remaining_output_tokens": self.remaining_output_tokens(),
             "elapsed_seconds": round(self.elapsed_seconds(), 2),
         }
 
