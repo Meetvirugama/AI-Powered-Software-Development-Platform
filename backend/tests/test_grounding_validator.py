@@ -9,8 +9,16 @@ from uuid import uuid4
 import pytest
 from ai.schemas.output import RepositoryAnswer
 from ai.schemas.output import SourceReference
-from ai.schemas.grounding import GroundingResult
-from ai.schemas.grounding import GroundingValidator
+from ai.schemas.grounding import (
+    GroundingResult,
+    GroundingValidator,
+    _EvidenceIndex,
+    citation_paths_match,
+    is_unsafe_citation_path,
+    normalize_citation_path,
+    spans_overlap,
+)
+
 from types import SimpleNamespace
 
 
@@ -56,6 +64,54 @@ def _make_validator_with_mock_check(grounding_results: list[GroundingResult]) ->
 # ---------------------------------------------------------------------------
 # Tests
 # ---------------------------------------------------------------------------
+
+class TestCitationPathAndSpanPrimitives:
+    def test_normalize_citation_path_handles_separators_and_redundant_segments(self):
+        assert normalize_citation_path("./src//auth/./service.py") == "src/auth/service.py"
+        assert normalize_citation_path("src\\auth\\service.py") == "src/auth/service.py"
+        assert normalize_citation_path("  src/auth/service.py  ") == "src/auth/service.py"
+        assert normalize_citation_path("./") == ""
+        assert normalize_citation_path(None) == ""
+
+    def test_is_unsafe_citation_path_detects_traversal_and_absolute_paths(self):
+        assert is_unsafe_citation_path("../secret.py") is True
+        assert is_unsafe_citation_path("src/../../etc/passwd") is True
+        assert is_unsafe_citation_path("/etc/passwd") is True
+        assert is_unsafe_citation_path("\\Windows\\System32\\cmd.exe") is True
+        assert is_unsafe_citation_path("C:\\secret\\file.py") is True
+        assert is_unsafe_citation_path("./src/auth.py") is False
+        assert is_unsafe_citation_path("src/auth..py") is False
+
+    def test_citation_paths_match_respects_segment_boundaries(self):
+        assert citation_paths_match("src/auth.py", "src/auth.py") is True
+        assert citation_paths_match("my-repo/src/auth.py", "src/auth.py") is True
+        assert citation_paths_match("__init__.py", "src/__init__.py") is True
+        assert citation_paths_match("init.py", "src/__init__.py") is False
+        assert citation_paths_match("", "src/auth.py") is False
+
+    def test_spans_overlap_inclusive_interval_semantics(self):
+        assert spans_overlap(5, 10, 1, 15) is True
+        assert spans_overlap(1, 15, 1, 15) is True
+        assert spans_overlap(10, 20, 1, 15) is True
+        assert spans_overlap(15, 25, 1, 15) is True
+        assert spans_overlap(16, 25, 1, 15) is False
+        assert spans_overlap(1, 5, 6, 15) is False
+        assert spans_overlap(0, 5, 1, 15) is False
+        assert spans_overlap(10, 5, 1, 15) is False
+
+    def test_evidence_index_handles_multiple_chunks_and_equivalent_paths(self):
+        chunks = [
+            SimpleNamespace(file_path=".\\src\\auth.py", start_line=1, end_line=15),
+            SimpleNamespace(file_path="src//auth.py", start_line=40, end_line=60),
+            SimpleNamespace(file_path="src/models.py", start_line=10, end_line=20),
+        ]
+        index = _EvidenceIndex.from_chunks(chunks)
+
+        assert index.match("src/auth.py", 5, 10)[:2] == (True, True)
+        assert index.match("src/auth.py", 45, 55)[:2] == (True, True)
+        assert index.match("src/auth.py", 20, 35)[:2] == (True, False)
+        assert index.match("src/other.py", 1, 10)[:2] == (False, False)
+
 
 class TestGroundingValidator:
 

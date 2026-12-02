@@ -32,7 +32,7 @@ Checks performed on every RepositoryAnswer before it reaches the user:
 from __future__ import annotations
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
@@ -44,7 +44,117 @@ logger = logging.getLogger(__name__)
 __all__ = [
     "GroundingResult",
     "GroundingValidator",
+    "citation_paths_match",
+    "is_unsafe_citation_path",
+    "normalize_citation_path",
+    "spans_overlap",
 ]
+
+
+def is_unsafe_citation_path(path: str | None) -> bool:
+    """Return True if *path* contains path traversal ('..') or absolute/rooted prefixes."""
+    raw = (path or "").strip()
+    if not raw:
+        return False
+    if raw.startswith("/") or raw.startswith("\\"):
+        return True
+    if len(raw) >= 2 and raw[1] == ":" and raw[0].isalpha():
+        return True
+    parts = raw.replace("\\", "/").split("/")
+    return ".." in parts
+
+
+def normalize_citation_path(path: str | None) -> str:
+    """Normalize separators and collapse empty/'.' path segments consistently."""
+    raw = (path or "").strip().replace("\\", "/")
+    if not raw:
+        return ""
+    segments = [seg for seg in raw.split("/") if seg and seg != "."]
+    return "/".join(segments)
+
+
+def citation_paths_match(cited_norm: str, chunk_norm: str) -> bool:
+    """Return True when two normalized relative paths match exactly or at a segment boundary."""
+    if not cited_norm or not chunk_norm:
+        return False
+    return (
+        chunk_norm == cited_norm
+        or chunk_norm.endswith("/" + cited_norm)
+        or cited_norm.endswith("/" + chunk_norm)
+    )
+
+
+def spans_overlap(cite_start: int, cite_end: int, chunk_start: int, chunk_end: int) -> bool:
+    """Return True when inclusive 1-based line intervals overlap."""
+    if cite_start < 1 or cite_end < cite_start or chunk_start < 1 or chunk_end < chunk_start:
+        return False
+    return cite_start <= chunk_end and cite_end >= chunk_start
+
+
+def _is_valid_line_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 1
+
+
+class _EvidenceIndex:
+    """Indexed lookup of retrieved/tool-read evidence spans grouped by normalized path."""
+
+    __slots__ = ("by_path",)
+
+    def __init__(self, by_path: dict[str, list[tuple[int, int, Any]]]) -> None:
+        self.by_path = by_path
+
+    @classmethod
+    def from_chunks(cls, chunks: Sequence[Any]) -> _EvidenceIndex:
+        by_path: dict[str, list[tuple[int, int, Any]]] = {}
+        for chunk in chunks:
+            if isinstance(chunk, Mapping):
+                raw_path = chunk.get("file_path")
+                start_line = chunk.get("start_line")
+                end_line = chunk.get("end_line")
+            else:
+                raw_path = getattr(chunk, "file_path", None)
+                start_line = getattr(chunk, "start_line", None)
+                end_line = getattr(chunk, "end_line", None)
+
+            if is_unsafe_citation_path(raw_path):
+                continue
+            norm_path = normalize_citation_path(raw_path)
+            if not norm_path:
+                continue
+            if not (_is_valid_line_int(start_line) and _is_valid_line_int(end_line)) or end_line < start_line:
+                continue
+            by_path.setdefault(norm_path, []).append((start_line, end_line, chunk))
+        return cls(by_path=by_path)
+
+    def match(self, norm_cited: str, start_line: int, end_line: int) -> tuple[bool, bool, list[Any]]:
+        """Check path and inclusive span overlap against indexed evidence chunks.
+
+        Returns ``(path_matched, span_overlapped, overlapping_chunks)``.
+        """
+        if not norm_cited:
+            return False, False, []
+
+        exact_entries = self.by_path.get(norm_cited)
+        if exact_entries is not None:
+            overlapping = [
+                ch for c_start, c_end, ch in exact_entries if spans_overlap(start_line, end_line, c_start, c_end)
+            ]
+            if overlapping:
+                return True, True, overlapping
+
+        path_matched = exact_entries is not None
+        overlapping_all: list[Any] = []
+        for chunk_path, entries in self.by_path.items():
+            if chunk_path == norm_cited:
+                continue
+            if not citation_paths_match(norm_cited, chunk_path):
+                continue
+            path_matched = True
+            for c_start, c_end, ch in entries:
+                if spans_overlap(start_line, end_line, c_start, c_end):
+                    overlapping_all.append(ch)
+
+        return path_matched, bool(overlapping_all), overlapping_all
 
 
 @dataclass
