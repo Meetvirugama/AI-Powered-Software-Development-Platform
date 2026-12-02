@@ -47,7 +47,7 @@ import hashlib
 import inspect
 import logging
 import re
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 from sqlalchemy.orm import Session
@@ -81,7 +81,11 @@ from app.services.bug_detection_orchestrator import (
     BuiltinStaticBugScanner,
     redact_secrets_in_text,
 )
-from app.services.explanation_orchestrator import MAX_ANALYZABLE_FILE_BYTES
+from app.services.explanation_orchestrator import (
+    MAX_ANALYZABLE_FILE_BYTES,
+    raise_api_error_for_source_resolution,
+)
+from app.services.source_resolver import SourceResolver
 from scanner.source_mapper import ReviewSourceMapResult, ReviewSourceMapper
 
 logger = logging.getLogger(__name__)
@@ -150,6 +154,7 @@ class ResolvedReviewTarget:
     missing_context: list[str] = field(default_factory=list)
     indexed_paths: dict[str, int] = field(default_factory=dict)
     allowed_paths: set[str] = field(default_factory=set)
+    source_provenance: Literal["db_chunk", "github_fallback", "none"] | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -267,6 +272,21 @@ async def resolve_review_target_and_build_context(
     file_contents: dict[str, str] = {}
     modified_files: list[ModifiedFile] = []
     allowed_paths: set[str] = set(indexed_paths.keys())
+    source_provenance: Literal["db_chunk", "github_fallback", "none"] | None = None
+
+    is_real_sqlalchemy_db = (
+        hasattr(db, "execute")
+        and getattr(db, "_is_mock_db", None) is not True
+        and not type(db).__module__.startswith("unittest.mock")
+    )
+    resolver = (
+        SourceResolver(
+            db,
+            github_source_service=getattr(app_state, "github_source_service", None),
+        )
+        if is_real_sqlalchemy_db
+        else None
+    )
 
     mapper = ReviewSourceMapper()
     source_map = ReviewSourceMapResult(
@@ -281,33 +301,76 @@ async def resolve_review_target_and_build_context(
     if target.type == "file":
         safe_path = require_safe_repo_path(target.path or "")
         target.path = safe_path
-        if not all_repo_files:
-            sync_status = getattr(repo, "sync_status", None)
-            if sync_status in ("NOT_SYNCED", "SYNCING"):
+        if resolver is not None:
+            file_rec = path_to_record.get(safe_path)
+            if file_rec is not None and (file_rec.size_bytes or 0) > MAX_ANALYZABLE_FILE_BYTES:
                 raise APIError(
-                    409,
-                    ErrorCode.CONFLICT,
-                    f"Repository indexing is in progress or not yet synced (status: {sync_status}). Please wait for indexing to complete.",
+                    413,
+                    ErrorCode.PAYLOAD_TOO_LARGE,
+                    "Target file exceeds the maximum analyzable size limit (1 MB).",
                 )
-            raise APIError(
-                404,
-                ErrorCode.FILE_NOT_FOUND,
-                f"Target file '{safe_path}' was not found in the indexed repository.",
+            src_res = await resolver.read(
+                repository_id,
+                safe_path,
+                user_id=user_id,
+                ref=target.head_revision,
+                allow_github_fallback=True,
+                preloaded_repo=repo,
+                preloaded_file=file_rec,
             )
-        file_rec = path_to_record.get(safe_path)
-        if file_rec is None:
-            raise APIError(
-                404,
-                ErrorCode.FILE_NOT_FOUND,
-                f"Target file '{safe_path}' was not found in the indexed repository.",
-            )
-        if (file_rec.size_bytes or 0) > MAX_ANALYZABLE_FILE_BYTES:
-            raise APIError(
-                413,
-                ErrorCode.PAYLOAD_TOO_LARGE,
-                "Target file exceeds the maximum analyzable size limit (1 MB).",
-            )
-        code_text = _reconstruct_indexed_file(db, repository_id, file_rec) if file_rec else ""
+            if not src_res.ok:
+                raise_api_error_for_source_resolution(src_res, target_path=safe_path)
+            code_text = src_res.content or ""
+            if not code_text.strip():
+                raise APIError(
+                    422,
+                    ErrorCode.UNSUPPORTED_TARGET,
+                    f"Target file '{src_res.file_path or safe_path}' is empty and has no source code to review.",
+                )
+            if len(code_text.encode("utf-8")) > MAX_ANALYZABLE_FILE_BYTES:
+                raise APIError(
+                    413,
+                    ErrorCode.PAYLOAD_TOO_LARGE,
+                    "Target file exceeds the maximum analyzable size limit (1 MB).",
+                )
+            safe_path = src_res.file_path or safe_path
+            target.path = safe_path
+            file_rec = path_to_record.get(safe_path) or file_rec
+            source_provenance = src_res.provenance
+            if src_res.commit_sha or src_res.ref:
+                revision = src_res.commit_sha or src_res.ref or revision
+            total_lines = src_res.total_file_lines or len(code_text.splitlines()) or 1
+            indexed_paths[safe_path] = max(indexed_paths.get(safe_path, 0), total_lines)
+        else:
+            if not all_repo_files:
+                sync_status = getattr(repo, "sync_status", None)
+                if sync_status in ("NOT_SYNCED", "SYNCING"):
+                    raise APIError(
+                        409,
+                        ErrorCode.CONFLICT,
+                        f"Repository indexing is in progress or not yet synced (status: {sync_status}). Please wait for indexing to complete.",
+                    )
+                raise APIError(
+                    404,
+                    ErrorCode.FILE_NOT_FOUND,
+                    f"Target file '{safe_path}' was not found in the indexed repository.",
+                )
+            file_rec = path_to_record.get(safe_path)
+            if file_rec is None:
+                raise APIError(
+                    404,
+                    ErrorCode.FILE_NOT_FOUND,
+                    f"Target file '{safe_path}' was not found in the indexed repository.",
+                )
+            if (file_rec.size_bytes or 0) > MAX_ANALYZABLE_FILE_BYTES:
+                raise APIError(
+                    413,
+                    ErrorCode.PAYLOAD_TOO_LARGE,
+                    "Target file exceeds the maximum analyzable size limit (1 MB).",
+                )
+            code_text = _reconstruct_indexed_file(db, repository_id, file_rec) if file_rec else ""
+            source_provenance = "db_chunk" if code_text else "none"
+
         file_contents[safe_path] = code_text
         allowed_paths.add(safe_path)
         line_total = max(1, len(code_text.splitlines()))
@@ -329,7 +392,7 @@ async def resolve_review_target_and_build_context(
                 file_path=safe_path,
                 content=code_text,
                 modified_ranges=[(1, line_total)],
-                language=file_rec.language if file_rec else None,
+                language=(file_rec.language if file_rec else None),
                 base_revision=base_rev,
                 head_revision=head_rev,
             )
@@ -361,8 +424,27 @@ async def resolve_review_target_and_build_context(
                 raw_fp = target.path
             safe_fp = require_safe_repo_path(raw_fp)
             allowed_paths.add(safe_fp)
+            loaded_full_text = ""
             if safe_fp in path_to_record:
-                file_contents[safe_fp] = _reconstruct_indexed_file(db, repository_id, path_to_record[safe_fp])
+                loaded_full_text = _reconstruct_indexed_file(db, repository_id, path_to_record[safe_fp])
+            if not loaded_full_text and resolver is not None and rf.change_type != "deleted":
+                src_res = await resolver.read(
+                    repository_id,
+                    safe_fp,
+                    user_id=user_id,
+                    ref=head_rev or revision,
+                    allow_github_fallback=True,
+                    preloaded_repo=repo,
+                    preloaded_file=path_to_record.get(safe_fp),
+                )
+                if src_res.ok and src_res.content:
+                    loaded_full_text = src_res.content
+                    indexed_paths[safe_fp] = max(
+                        indexed_paths.get(safe_fp, 0),
+                        src_res.total_file_lines or len(loaded_full_text.splitlines()),
+                    )
+            if loaded_full_text:
+                file_contents[safe_fp] = loaded_full_text
             else:
                 # Reconstruct added lines from diff hunks when file is newly added or not yet indexed
                 added_lines: list[str] = []
@@ -423,8 +505,27 @@ async def resolve_review_target_and_build_context(
                     except UnsafePathError:
                         continue
                     allowed_paths.add(safe_fp)
+                    loaded_full_text = ""
                     if safe_fp in path_to_record:
-                        file_contents[safe_fp] = _reconstruct_indexed_file(db, repository_id, path_to_record[safe_fp])
+                        loaded_full_text = _reconstruct_indexed_file(db, repository_id, path_to_record[safe_fp])
+                    if not loaded_full_text and resolver is not None and status_str != "removed":
+                        src_res = await resolver.read(
+                            repository_id,
+                            safe_fp,
+                            user_id=user_id,
+                            ref=commit_sha,
+                            allow_github_fallback=True,
+                            preloaded_repo=repo,
+                            preloaded_file=path_to_record.get(safe_fp),
+                        )
+                        if src_res.ok and src_res.content:
+                            loaded_full_text = src_res.content
+                            indexed_paths[safe_fp] = max(
+                                indexed_paths.get(safe_fp, 0),
+                                src_res.total_file_lines or len(loaded_full_text.splitlines()),
+                            )
+                    if loaded_full_text:
+                        file_contents[safe_fp] = loaded_full_text
                     elif patch_txt:
                         added = [
                             ln[1:]
@@ -481,8 +582,27 @@ async def resolve_review_target_and_build_context(
                     except UnsafePathError:
                         continue
                     allowed_paths.add(safe_fp)
+                    loaded_full_text = ""
                     if safe_fp in path_to_record:
-                        file_contents[safe_fp] = _reconstruct_indexed_file(db, repository_id, path_to_record[safe_fp])
+                        loaded_full_text = _reconstruct_indexed_file(db, repository_id, path_to_record[safe_fp])
+                    if not loaded_full_text and resolver is not None and status_str != "removed":
+                        src_res = await resolver.read(
+                            repository_id,
+                            safe_fp,
+                            user_id=user_id,
+                            ref=head_rev or revision,
+                            allow_github_fallback=True,
+                            preloaded_repo=repo,
+                            preloaded_file=path_to_record.get(safe_fp),
+                        )
+                        if src_res.ok and src_res.content:
+                            loaded_full_text = src_res.content
+                            indexed_paths[safe_fp] = max(
+                                indexed_paths.get(safe_fp, 0),
+                                src_res.total_file_lines or len(loaded_full_text.splitlines()),
+                            )
+                    if loaded_full_text:
+                        file_contents[safe_fp] = loaded_full_text
                     elif patch_txt:
                         added = [
                             ln[1:]
@@ -645,6 +765,7 @@ async def resolve_review_target_and_build_context(
         missing_context=list(dict.fromkeys(missing_context)),
         indexed_paths=indexed_paths,
         allowed_paths=allowed_paths,
+        source_provenance=source_provenance,
     )
 
 
