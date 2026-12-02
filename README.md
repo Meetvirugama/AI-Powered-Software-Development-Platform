@@ -25,10 +25,11 @@ flowchart LR
   UI["React 19 SPA<br/>(Vite, TanStack Query, Zustand)"] -->|REST + SSE, httpOnly cookie| API["FastAPI /api/v1"]
   API --> PG[("PostgreSQL + pgvector")]
   API --> RD[("Redis")]
-  API --> LLM["LLM Gateway<br/>Gemini primary, Groq fallback"]
+  API --> LLM["LLM Gateway<br/>Groq (openai/gpt-oss-120b)"]
+  API --> EMB["Embeddings<br/>Jina AI (jina-embeddings-v2-base-code)"]
   API --> GH["GitHub App / OAuth"]
   API --> SBX["Sandbox backend<br/>local (dev) | container | runner service"]
-  SW["sync_worker"] --> PG & RD & GH
+  SW["sync_worker"] --> PG & RD & GH & EMB
   WW["webhook_worker"] --> PG
   GH -->|webhooks| API
 ```
@@ -38,7 +39,7 @@ Full details: [System architecture](documentation/02-architecture/SYSTEM_ARCHITE
 ## Technology stack
 
 - **Backend:** Python 3.11, FastAPI, Pydantic v2, SQLAlchemy 2, Alembic, Redis, tree-sitter (`tree-sitter-language-pack`), PyJWT, OpenTelemetry.
-- **AI:** Google Gemini (`gemini-flash-lite-latest` chat, `gemini-embedding-001` 768-d embeddings) with Groq (`openai/gpt-oss-120b`) as fallback, cross-encoder reranker (PyTorch or ONNX).
+- **AI:** Groq (`openai/gpt-oss-120b`) for all LLM inference, tool calling, structured outputs, and streaming; Jina AI (`jina-embeddings-v2-base-code`, 768-dim, profile `jina-code-v1`) for code and query embeddings; cross-encoder reranker (PyTorch or ONNX).
 - **Frontend:** React 19, TypeScript, Vite, Tailwind CSS 4, TanStack Query 5, Zustand 5, Axios.
 - **Data:** PostgreSQL with `pgvector` (local compose uses `pgvector/pgvector:pg15`; CI uses `pg16`), Redis 7.
 - **Deployment:** Azure Web App (CI zip-deploy of the API), Vercel for the SPA, multi-stage Docker image and role-based worker processes (`SERVICE_ROLE`).
@@ -46,11 +47,13 @@ Full details: [System architecture](documentation/02-architecture/SYSTEM_ARCHITE
 ## Quick start (local)
 
 ```bash
-cp .env.example .env          # fill in GitHub App, JWT_SECRET, Gemini/Groq keys, DB/Redis URLs
+cp .env.example .env          # fill in GitHub App, JWT_SECRET, GROQ_API_KEY, JINA_API_KEY, DB/Redis URLs
 docker compose up -d postgres redis   # optional: local Postgres (host port 5433) + Redis
 make migrate                  # alembic upgrade head
 make run                      # backend :8000 + frontend :5173
 ```
+
+See [Development setup](documentation/06-development/DEVELOPMENT_SETUP.md) for local configuration, troubleshooting, and Jina index reset/reindexing instructions (`backend/scripts/reset_and_reindex_jina.py`, `backend/scripts/reset_gemini_embeddings.sql`), and [AZURE_MANUAL_ACTIONS.md](AZURE_MANUAL_ACTIONS.md) for Azure production rollout steps.
 
 - API docs: `http://localhost:8000/docs`
 - Readiness: `http://localhost:8000/api/v1/health/ready`

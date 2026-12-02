@@ -13,7 +13,7 @@ flowchart LR
   API -->|HTTPS + bearer secret| RUN["Runner host<br/>Docker + gVisor"]
   GH["GitHub"] -->|webhooks| API
   API --> GH
-  API --> AI["Gemini / Groq"]
+  API --> AI["Groq LLM + Jina AI Embeddings"]
   SW --> AI
 ```
 

@@ -114,21 +114,20 @@ All backend settings are read by `backend/app/core/config.py` (`pydantic-setting
 
 | Variable | Type | Default | Secret |
 |---|---|---|---|
-| `AI_PRIMARY_PROVIDER` | `str` | `'gemini'` |  |
-| `AI_FALLBACK_PROVIDER` | `str \| None` | `'groq'` |  |
-| `GEMINI_API_KEY` | `str \| None` | `None` | yes |
-| `GEMINI_API_KEYS` | `str \| None` | `None` | yes |
-| `GEMINI_CHAT_MODEL` | `str` | `'gemini-flash-lite-latest'` |  |
+| `AI_PRIMARY_PROVIDER` | `str` | `'groq'` |  |
+| `AI_FALLBACK_PROVIDER` | `str \| None` | `None` |  |
 | `GROQ_API_KEY` | `str \| None` | `None` | yes |
 | `GROQ_API_KEYS` | `str \| None` | `None` | yes |
 | `GROQ_CHAT_MODEL` | `str` | `'openai/gpt-oss-120b'` |  |
-| `AI_EMBEDDING_PROVIDER` | `str` | `'gemini'` |  |
-| `GEMINI_EMBEDDING_MODEL` | `str` | `'gemini-embedding-001'` |  |
+| `GROQ_TPM_BUDGET` | `int \| None` | `None` |  |
+| `AI_EMBEDDING_PROVIDER` | `str` | `'jina'` |  |
+| `JINA_API_KEY` | `str \| None` | `None` | yes |
+| `JINA_API_KEYS` | `str \| None` | `None` | yes |
+| `JINA_EMBEDDING_MODEL` | `str` | `'jina-embeddings-v2-base-code'` |  |
 | `EMBEDDING_DIMENSIONS` | `int` | `768` |  |
-| `EMBEDDING_PROFILE_VERSION` | `str` | `'v2'` |  |
-| `EMBEDDING_DOCUMENT_TASK_TYPE` | `str` | `'RETRIEVAL_DOCUMENT'` |  |
-| `EMBEDDING_QUERY_TASK_TYPE` | `str` | `'CODE_RETRIEVAL_QUERY'` |  |
-| `ALLOW_LOCAL_EMBEDDINGS` | `bool` | `False` |  |
+| `EMBEDDING_PROFILE_VERSION` | `str` | `'jina-code-v1'` |  |
+| `EMBEDDING_DOCUMENT_TASK_TYPE` | `str` | `'retrieval.passage'` |  |
+| `EMBEDDING_QUERY_TASK_TYPE` | `str` | `'retrieval.query'` |  |
 | `AI_REQUEST_TIMEOUT_SECONDS` | `float` | `30.0` |  |
 | `AI_MAX_RETRIES` | `int` | `3` |  |
 | `AI_MAX_OUTPUT_TOKENS` | `int` | `2048` |  |
@@ -144,10 +143,10 @@ All backend settings are read by `backend/app/core/config.py` (`pydantic-setting
 | Variable | Type | Default | Secret |
 |---|---|---|---|
 | `AGENTIC_CHAT_ENABLED` | `bool` | `True` |  |
-| `AGENT_PRIMARY_PROVIDER` | `str` | `'gemini'` |  |
-| `AGENT_MODEL` | `str` | `'gemini-flash-lite-latest'` |  |
-| `AGENT_FALLBACK_ENABLED` | `bool` | `True` |  |
-| `AGENT_FALLBACK_PROVIDER` | `str \| None` | `'groq'` |  |
+| `AGENT_PRIMARY_PROVIDER` | `str` | `'groq'` |  |
+| `AGENT_MODEL` | `str` | `'openai/gpt-oss-120b'` |  |
+| `AGENT_FALLBACK_ENABLED` | `bool` | `False` |  |
+| `AGENT_FALLBACK_PROVIDER` | `str \| None` | `None` |  |
 | `AGENT_MAX_ROUNDS` | `int` | `3` |  |
 | `AGENT_MAX_TOOL_CALLS` | `int` | `6` |  |
 | `AGENT_MAX_MODEL_CALLS` | `int` | `4` |  |

@@ -69,7 +69,7 @@ flowchart LR
   GR --> RK["symbol_ranker: PageRank importance"]
   PR --> CH["indexer.chunker: symbol-aware chunks<br/>split &gt;512 tokens, merge small siblings"]
   CH --> INC["indexer.incremental: content-hash skip,<br/>batched inserts, index generation"]
-  INC --> EMB["embedding service (Gemini, 768-d)"] --> DB[("code_chunks: embedding,<br/>code_search_text")]
+  INC --> EMB["embedding service (Jina AI, 768-d)"] --> DB[("code_chunks: embedding,<br/>code_search_text")]
 ```
 
 ## Static analysis integrations
