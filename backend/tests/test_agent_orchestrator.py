@@ -268,3 +268,167 @@ async def test_orchestrator_stops_at_max_rounds() -> None:
     meta = mock_rag.finalize_agent_chat.call_args[1]["agent_metadata"]
     assert meta["model_calls"] == 2
     assert meta["stop_reason"] in ("budget_exhausted", "max_rounds_reached")
+
+
+
+@pytest.mark.asyncio
+async def test_orchestrator_ignores_evidence_from_failed_tool_calls() -> None:
+    repo_id = uuid4()
+
+    resp_round1 = LLMToolResponse(
+        content="",
+        tool_calls=[
+            LLMToolCall(
+                id="call_fail",
+                name="read_file_range",
+                arguments={"file_path": "src/missing.py", "start_line": 1, "end_line": 20},
+            )
+        ],
+        model="gemini-3.8-flash",
+        input_tokens=100,
+        output_tokens=20,
+        provider="gemini",
+    )
+    resp_round2 = LLMToolResponse(
+        content="Could not read file.",
+        tool_calls=[],
+        model="gemini-3.8-flash",
+        input_tokens=120,
+        output_tokens=20,
+        provider="gemini",
+    )
+
+    mock_gateway = AsyncMock(spec=LLMGateway)
+    mock_gateway.generate_with_tools.side_effect = [resp_round1, resp_round2]
+
+    # Defensive check: even if an error tool result carries evidence items, orchestrator must ignore them
+    mock_executor = AsyncMock(spec=ToolExecutor)
+    mock_executor.execute.return_value = AgentToolResult(
+        call_id="call_fail",
+        tool_name="read_file_range",
+        is_error=True,
+        error_message="File not found",
+        evidence=[
+            AgentEvidenceItem(
+                repository_id=str(repo_id),
+                source_type="file_read",
+                file_path="src/missing.py",
+                start_line=1,
+                end_line=20,
+                content="should not be trusted",
+                tool_name="read_file_range",
+            )
+        ],
+    )
+
+    mock_rag = AsyncMock(spec=RAGPipeline)
+    mock_rag._retrieve.return_value = []
+    mock_rag.finalize_agent_chat.return_value = RepositoryAnswer(
+        answer="No relevant code found in this repository for your question.",
+        sources=[],
+        confidence="low",
+        status="no_match",
+    )
+
+    registry = ToolRegistry()
+    registry.register("read_file_range", "Read", {}, AsyncMock())
+    orchestrator = AgentOrchestrator(
+        llm_gateway=mock_gateway,
+        tool_registry=registry,
+        tool_executor=mock_executor,
+        rag_pipeline=mock_rag,
+    )
+
+    await orchestrator.run(question="Inspect missing.py", repository_id=repo_id)
+
+    mock_rag.finalize_agent_chat.assert_awaited_once()
+    passed_chunks = mock_rag.finalize_agent_chat.call_args.kwargs["evidence_chunks"]
+    assert passed_chunks == []
+
+
+@pytest.mark.asyncio
+async def test_orchestrator_preserves_multiple_tool_reads_from_same_file_and_evicts_lower_priority_retrieval() -> None:
+    from ai.agent.state import AgentState
+
+    repo_id = uuid4()
+    state = AgentState(
+        request_id="req_evict",
+        repository_id=repo_id,
+        question="Inspect auth",
+        max_evidence_bytes=120,
+    )
+    added_ret = state.add_evidence([
+        AgentEvidenceItem(
+            repository_id=str(repo_id),
+            source_type="retrieval",
+            file_path="src/noise.py",
+            start_line=1,
+            end_line=10,
+            content="x" * 90,
+            tool_name="initial_retrieval",
+        )
+    ])
+    assert added_ret == 1
+
+    added_reads = state.add_evidence([
+        AgentEvidenceItem(
+            repository_id=str(repo_id),
+            source_type="file_read",
+            file_path="./src/auth.py",
+            start_line=1,
+            end_line=10,
+            content="def a(): return 1\n",
+            tool_name="read_file_range",
+        ),
+        AgentEvidenceItem(
+            repository_id=str(repo_id),
+            source_type="file_read",
+            file_path="src\\auth.py",
+            start_line=40,
+            end_line=55,
+            content="def b(): return 2\n",
+            tool_name="read_file_range",
+        ),
+    ])
+    assert added_reads == 2
+    assert [(ev.file_path, ev.start_line, ev.end_line) for ev in state.evidence] == [
+        ("./src/auth.py", 1, 10),
+        ("src\\auth.py", 40, 55),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_get_symbol_caps_evidence_end_line_to_read_window() -> None:
+    from unittest.mock import MagicMock
+    from ai.agent.schemas import AgentToolContext
+    from ai.agent.tools.get_symbol import run_get_symbol
+
+    repo_id = uuid4()
+    file_id = uuid4()
+    mock_sym = MagicMock()
+    mock_sym.id = uuid4()
+    mock_sym.name = "huge_func"
+    mock_sym.kind = "function"
+    mock_sym.signature = "def huge_func()"
+    mock_sym.file_id = file_id
+    mock_sym.start_line = 10
+    mock_sym.end_line = 300  # larger than 150-line read cap
+
+    chunk = MagicMock()
+    chunk.content = "\n".join(f"line_{i} = {i}" for i in range(10, 160))
+    chunk.start_line = 10
+    chunk.end_line = 159
+    chunk.metadata = {"chunk_type": "function"}
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(
+            "ai.agent.tools.get_symbol.run_db_query",
+            AsyncMock(side_effect=[[(mock_sym, "src/big.py")], [chunk]]),
+        )
+        ctx = AgentToolContext(repository_id=repo_id, db_session=AsyncMock())
+        res = await run_get_symbol("c_sym", {"symbol_name": "huge_func"}, ctx)
+
+    assert res.is_error is False
+    assert len(res.evidence) == 1
+    assert res.evidence[0].start_line == 10
+    assert res.evidence[0].end_line == 159

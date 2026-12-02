@@ -38,6 +38,7 @@ from ai.llm.schemas import (
 )
 from ai.pipeline import RAGPipeline
 from ai.retrieval.base import CodeChunk
+from ai.schemas.grounding import normalize_citation_path
 from ai.schemas.output import RepositoryAnswer
 from app.core.config import get_settings
 
@@ -155,6 +156,7 @@ class AgentOrchestrator:
                 for c in raw_initial:
                     if isinstance(c, CodeChunk):
                         initial_chunks.append(c)
+                        c_meta = c.metadata if isinstance(c.metadata, dict) else {}
                         state.add_evidence([
                             AgentEvidenceItem(
                                 repository_id=str(repo_uuid),
@@ -166,6 +168,8 @@ class AgentOrchestrator:
                                 chunk_id=str(c.id),
                                 score=c.score,
                                 tool_name="initial_retrieval",
+                                retrieval_source=c_meta.get("retrieval_source"),
+                                total_file_lines=c_meta.get("total_file_lines"),
                             )
                         ])
             except Exception as exc:  # noqa: BLE001
@@ -305,7 +309,7 @@ class AgentOrchestrator:
                 tool_res = await self._tool_executor.execute(tc, tool_context)
                 tool_execution_ms += (time.perf_counter() - t_tool0) * 1000.0
 
-                if tool_res.evidence:
+                if not tool_res.is_error and tool_res.evidence:
                     state.add_evidence(tool_res.evidence)
 
                 if tool_res.is_error:
@@ -364,7 +368,8 @@ class AgentOrchestrator:
         for ch in combined_chunks:
             if not (getattr(ch, "content", "") or "").strip():
                 continue
-            span_key = (ch.file_path, ch.start_line, ch.end_line)
+            norm_path = normalize_citation_path(ch.file_path) or (ch.file_path or "").strip()
+            span_key = (norm_path, ch.start_line, ch.end_line)
             if span_key not in seen_spans:
                 seen_spans.add(span_key)
                 unique_chunks.append(ch)

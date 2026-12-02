@@ -19,6 +19,7 @@ from ai.agent.budget import AgentBudget
 from ai.agent.policy import MAX_TOTAL_EVIDENCE_BYTES
 from ai.agent.schemas import AgentActivityEvent, AgentEvidenceItem
 from ai.llm.schemas import Message
+from ai.schemas.grounding import normalize_citation_path
 
 
 class AgentState:
@@ -62,9 +63,20 @@ class AgentState:
         src_rank = 2 if item.source_type in ("file_read", "symbol") else (1 if item.source_type == "caller" else 0)
         return (src_rank, len(item.content or ""))
 
+    @staticmethod
+    def _evidence_key(item: AgentEvidenceItem) -> tuple[str, int, int]:
+        norm_path = normalize_citation_path(item.file_path) or (item.file_path or "").strip()
+        return (norm_path, item.start_line, item.end_line)
+
+    def _rebuild_evidence_keys(self) -> None:
+        self._evidence_keys = {self._evidence_key(ev): idx for idx, ev in enumerate(self.evidence)}
+
     def add_evidence(self, items: list[AgentEvidenceItem]) -> int:
         """
         Add new evidence items, upgrading identical spans when fuller source reads arrive.
+
+        Explicit tool-read evidence (``file_read`` / ``symbol``) can evict lower-priority
+        ``retrieval`` items if ``max_evidence_bytes`` has been filled by initial search snippets.
 
         Returns:
             Count of newly accepted or upgraded evidence items.
@@ -73,7 +85,7 @@ class AgentState:
         current_bytes = sum(len(e.content.encode("utf-8")) for e in self.evidence)
 
         for item in items:
-            key = (item.file_path, item.start_line, item.end_line)
+            key = self._evidence_key(item)
             if key in self._evidence_keys:
                 existing_idx = self._evidence_keys[key]
                 existing_item = self.evidence[existing_idx]
@@ -87,16 +99,46 @@ class AgentState:
                 continue
 
             item_bytes = len(item.content.encode("utf-8"))
+            if current_bytes + item_bytes > self.max_evidence_bytes and item.source_type in ("file_read", "symbol"):
+                evicted = False
+                for idx in range(len(self.evidence) - 1, -1, -1):
+                    if current_bytes + item_bytes <= self.max_evidence_bytes:
+                        break
+                    if self.evidence[idx].source_type == "retrieval":
+                        removed = self.evidence.pop(idx)
+                        current_bytes -= len(removed.content.encode("utf-8"))
+                        evicted = True
+                if evicted:
+                    self._rebuild_evidence_keys()
+
             if current_bytes + item_bytes > self.max_evidence_bytes:
-                # Truncate content or skip if budget full
+                # Truncate content along whole lines where possible, or skip if budget full
                 remaining_bytes = max(0, self.max_evidence_bytes - current_bytes)
                 if remaining_bytes > 256:
-                    item.content = item.content[:remaining_bytes] + "\n[... Evidence capacity reached ...]"
+                    marker = "\n[... Evidence capacity reached ...]"
+                    body_budget = max(1, remaining_bytes - len(marker.encode("utf-8")))
+                    lines = item.content.splitlines()
+                    kept_lines: list[str] = []
+                    used = 0
+                    for line in lines:
+                        line_cost = len((line + "\n").encode("utf-8"))
+                        if used + line_cost > body_budget:
+                            break
+                        kept_lines.append(line)
+                        used += line_cost
+                    if kept_lines:
+                        item.content = "\n".join(kept_lines) + marker
+                        item.end_line = max(item.start_line, item.start_line + len(kept_lines) - 1)
+                    else:
+                        item.content = item.content[:body_budget] + marker
+                        item.end_line = item.start_line
                     item.is_truncated = True
+                    key = self._evidence_key(item)
                     self._evidence_keys[key] = len(self.evidence)
                     self.evidence.append(item)
+                    current_bytes += len(item.content.encode("utf-8"))
                     added += 1
-                break
+                continue
 
             self._evidence_keys[key] = len(self.evidence)
             self.evidence.append(item)
