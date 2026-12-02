@@ -220,24 +220,26 @@ class GitleaksDiffScanner:
                 current_line_no += 1
                 content = line[1:].strip()
 
-                # Skip comment lines that contain placeholder keywords
+                # Skip pure comment lines that explicitly describe placeholder examples.
                 if content.startswith(("#", "//", "/*", "*")) and any(
                     w in content.lower() for w in ("dummy", "example", "placeholder", "[redacted]")
                 ):
                     continue
 
-                # Skip obvious placeholder comments or redacted content
-                if PLACEHOLDER_REGEX.search(content):
-                    continue
-
                 for rule_id, pattern in self.rules.items():
-                    if pattern.search(content):
-                        yield SecretScanFinding(
-                            file_path=current_file,
-                            line_number=current_line_no,
-                            secret_type=rule_id,
-                            redacted_preview=redact(content[:80]),
-                        )
+                    match = pattern.search(content)
+                    if not match:
+                        continue
+                    # Only skip when the matched secret value itself is a placeholder
+                    # (so trailing `# example` comments cannot hide a real API key on the same line).
+                    if PLACEHOLDER_REGEX.search(match.group(0)):
+                        continue
+                    yield SecretScanFinding(
+                        file_path=current_file,
+                        line_number=current_line_no,
+                        secret_type=rule_id,
+                        redacted_preview=redact(content[:80]),
+                    )
             elif not line.startswith("-"):
                 current_line_no += 1
 

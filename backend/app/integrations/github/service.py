@@ -1166,26 +1166,57 @@ class GitHubService(GitHubIntegrationBase, GitHubSourceService):
             is_pull_request="pull_request" in data,
         )
 
-    async def _resolve_token(self, installation_id: UUID | str | None) -> str:
-        """Resolve installation token from DB installation_id or config."""
-        if installation_id is not None:
-            if self._token_manager is not None and isinstance(installation_id, int):
-                try:
-                    return await self._token_manager.get_token(installation_id)
-                except Exception as exc:
-                    logger.debug("Failed getting token from token_manager for installation %s: %s", installation_id, exc)
-            inst = (
-                self._db.get(DBGitHubInstallation, installation_id)
-                if (isinstance(installation_id, UUID) and self._db)
-                else None
-            )
-            if inst and getattr(inst, "access_token", None):
-                return inst.access_token
+    async def _resolve_token(self, installation_id: UUID | str | int | None) -> str:
+        """Resolve a real GitHub installation token; fail closed instead of returning mock credentials."""
+        if installation_id is None:
+            raise GitHubAuthError("GitHub installation_id is required to resolve an installation token.")
+
+        # 1. Try numeric installation ID directly with the GitHub App token manager.
+        numeric_id: int | None = None
+        if isinstance(installation_id, int):
+            numeric_id = installation_id
+        elif isinstance(installation_id, str) and installation_id.strip().isdigit():
+            numeric_id = int(installation_id.strip())
+
+        if self._token_manager is not None and numeric_id is not None:
             try:
-                return await GitHubClient.get_installation_token(str(installation_id))
-            except Exception:
-                return "mock-token"
-        return "mock-token"
+                return await self._token_manager.get_token(numeric_id)
+            except Exception as exc:
+                logger.debug("Failed getting token from token_manager for installation %s: %s", installation_id, exc)
+
+        # 2. If given a DB UUID (or UUID string), look up the installation record in DB.
+        db_uuid: UUID | None = None
+        if isinstance(installation_id, UUID):
+            db_uuid = installation_id
+        elif isinstance(installation_id, str):
+            try:
+                db_uuid = UUID(installation_id.strip())
+            except ValueError:
+                db_uuid = None
+
+        inst = self._db.get(DBGitHubInstallation, db_uuid) if (db_uuid is not None and self._db) else None
+        if inst is not None:
+            # Prefer live App token manager if the DB row stores a GitHub numeric installation_id.
+            inst_gh_id = getattr(inst, "installation_id", None)
+            if self._token_manager is not None and inst_gh_id is not None and str(inst_gh_id).isdigit():
+                try:
+                    return await self._token_manager.get_token(int(inst_gh_id))
+                except Exception as exc:
+                    logger.debug("Failed getting App token for DB installation %s: %s", inst_gh_id, exc)
+            if getattr(inst, "access_token", None):
+                return inst.access_token
+
+        # 3. Last attempt via GitHubClient; never fall back to a dummy "mock-token".
+        try:
+            token = await GitHubClient.get_installation_token(str(installation_id))
+            if token:
+                return token
+        except Exception as exc:
+            raise GitHubAuthError(
+                f"Failed to resolve GitHub installation token for '{installation_id}': {redact(str(exc))}"
+            ) from exc
+
+        raise GitHubAuthError(f"No valid GitHub installation token available for '{installation_id}'.")
 
     @staticmethod
     def _parse_pull_request(data: dict) -> PullRequestInfo:
