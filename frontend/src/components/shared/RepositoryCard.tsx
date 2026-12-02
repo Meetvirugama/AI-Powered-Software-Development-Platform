@@ -7,49 +7,87 @@ import {
   RefreshCw,
   XCircle,
   Clock,
+  AlertTriangle,
   MessageSquare,
   FolderOpen,
   Trash2,
 } from 'lucide-react';
-import type { Repository, SyncStatus } from '../../types/api';
+import type { IndexStatus, Repository } from '../../types/api';
 import { getRepository } from '../../services/repositories';
 import { repositoryKeys, useSyncRepository, useDeleteRepository } from '../../hooks/useRepositories';
 
 // ---------------------------------------------------------------------------
-// Sync status presentation
+// Index readiness & sync status presentation
 // ---------------------------------------------------------------------------
 
 interface StatusConfig {
   label: string;
   icon: React.ReactNode;
   className: string;
+  defaultReason: string;
 }
 
-function syncStatusConfig(status: SyncStatus): StatusConfig {
-  switch (status) {
+function resolveEffectiveIndexStatus(repo: Repository): IndexStatus {
+  if (repo.index_status) return repo.index_status;
+  const chunkCount = typeof repo.chunk_count === 'number' ? repo.chunk_count : undefined;
+  const fileCount = typeof repo.file_count === 'number' ? repo.file_count : undefined;
+  switch (repo.sync_status) {
     case 'SYNCED':
-      return {
-        label: 'Synced',
-        icon: <CheckCircle2 className="h-3 w-3" />,
-        className: 'text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 border-emerald-500/25',
-      };
+      if (chunkCount === 0 || fileCount === 0) return 'EMPTY';
+      return 'READY';
+    case 'FAILED':
+      return (chunkCount ?? 0) > 0 ? 'PARTIAL' : 'FAILED';
+    case 'SYNCING':
+    case 'NOT_SYNCED':
+    default:
+      return (chunkCount ?? 0) > 0 ? 'PARTIAL' : 'NOT_INDEXED';
+  }
+}
+
+function indexStatusConfig(status: IndexStatus | 'SYNCING'): StatusConfig {
+  switch (status) {
     case 'SYNCING':
       return {
         label: 'Syncing…',
         icon: <RefreshCw className="h-3 w-3 animate-spin" />,
         className: 'text-amber-700 dark:text-amber-400 bg-amber-500/10 border-amber-500/25',
+        defaultReason: 'Repository synchronization in progress.',
+      };
+    case 'READY':
+      return {
+        label: 'Ready',
+        icon: <CheckCircle2 className="h-3 w-3" />,
+        className: 'text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 border-emerald-500/25',
+        defaultReason: 'Repository index is ready for AI retrieval.',
+      };
+    case 'EMPTY':
+      return {
+        label: 'Empty Index',
+        icon: <AlertTriangle className="h-3 w-3" />,
+        className: 'text-amber-700 dark:text-amber-400 bg-amber-500/10 border-amber-500/25',
+        defaultReason: 'Repository has 0 persisted code chunks and requires re-indexing.',
+      };
+    case 'PARTIAL':
+      return {
+        label: 'Partial Index',
+        icon: <AlertTriangle className="h-3 w-3" />,
+        className: 'text-amber-700 dark:text-amber-400 bg-amber-500/10 border-amber-500/25',
+        defaultReason: 'Repository is partially indexed; some files lack chunks.',
       };
     case 'FAILED':
       return {
         label: 'Failed',
         icon: <XCircle className="h-3 w-3" />,
         className: 'text-destructive bg-destructive/10 border-destructive/25',
+        defaultReason: 'Repository synchronization failed.',
       };
-    case 'NOT_SYNCED':
+    case 'NOT_INDEXED':
+    default:
       return {
-        label: 'Not synced',
+        label: 'Not Indexed',
         icon: <Clock className="h-3 w-3" />,
         className: 'text-muted-foreground bg-muted border-border',
+        defaultReason: 'Repository has not been indexed yet.',
       };
   }
 }
@@ -98,14 +136,18 @@ export function RepositoryCard({ repo }: RepositoryCardProps) {
   const { mutate: deleteRepo, isPending: isDeletePending, error: deleteError } = useDeleteRepository();
 
   const isSyncing = repo.sync_status === 'SYNCING' || isSyncPending;
-  const isFailed = repo.sync_status === 'FAILED';
-  const isNotSynced = repo.sync_status === 'NOT_SYNCED';
+  const effectiveIndexStatus = resolveEffectiveIndexStatus(repo);
+  const isFailed = effectiveIndexStatus === 'FAILED' || repo.sync_status === 'FAILED';
+  const needsForceResync =
+    isFailed || effectiveIndexStatus === 'EMPTY' || effectiveIndexStatus === 'PARTIAL';
+  const isNotIndexed = effectiveIndexStatus === 'NOT_INDEXED';
 
-  const status = syncStatusConfig(isSyncing ? 'SYNCING' : repo.sync_status);
+  const status = indexStatusConfig(isSyncing ? 'SYNCING' : effectiveIndexStatus);
+  const statusTooltip = repo.index_readiness_reason || status.defaultReason;
 
   function handleSync(e: React.MouseEvent) {
     e.stopPropagation();
-    triggerSync({ id: repo.id, force: isFailed });
+    triggerSync({ id: repo.id, force: needsForceResync });
   }
 
   function handleDelete(e: React.MouseEvent) {
@@ -161,7 +203,7 @@ export function RepositoryCard({ repo }: RepositoryCardProps) {
         </div>
       </div>
 
-      {/* Sync status badge + timestamp */}
+      {/* Sync / index readiness badge + timestamp */}
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <span
@@ -169,7 +211,8 @@ export function RepositoryCard({ repo }: RepositoryCardProps) {
               'inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-medium',
               status.className,
             )}
-            aria-label={`Sync status: ${status.label}`}
+            title={statusTooltip}
+            aria-label={`Index status: ${status.label}`}
           >
             {status.icon}
             {status.label}
@@ -183,15 +226,24 @@ export function RepositoryCard({ repo }: RepositoryCardProps) {
         </div>
       </div>
 
-      {/* Why the last sync failed (recorded by the sync worker) */}
-      {isFailed && repo.last_sync_error && (
+      {/* Why the last sync failed or index is incomplete */}
+      {isFailed && (repo.last_sync_error || repo.index_readiness_reason) ? (
         <p
           className="rounded-md border border-destructive/20 bg-destructive/5 px-2.5 py-1.5 text-[11px] text-destructive line-clamp-2"
-          title={repo.last_sync_error}
+          title={repo.last_sync_error || repo.index_readiness_reason || undefined}
         >
-          {repo.last_sync_error}
+          {repo.last_sync_error || repo.index_readiness_reason}
         </p>
-      )}
+      ) : !isSyncing &&
+        (effectiveIndexStatus === 'EMPTY' || effectiveIndexStatus === 'PARTIAL') &&
+        repo.index_readiness_reason ? (
+        <p
+          className="rounded-md border border-amber-500/20 bg-amber-500/5 px-2.5 py-1.5 text-[11px] text-amber-700 dark:text-amber-400 line-clamp-2"
+          title={repo.index_readiness_reason}
+        >
+          {repo.index_readiness_reason}
+        </p>
+      ) : null}
 
       {/* Confirmation banner for deletion */}
       {showConfirmDelete && (
@@ -256,7 +308,18 @@ export function RepositoryCard({ repo }: RepositoryCardProps) {
             <RefreshCw className="h-3.5 w-3.5" />
             <span>Retry Sync</span>
           </button>
-        ) : isNotSynced ? (
+        ) : effectiveIndexStatus === 'EMPTY' || effectiveIndexStatus === 'PARTIAL' ? (
+          <button
+            type="button"
+            onClick={handleSync}
+            className="flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-amber-500/15 border border-amber-500/30 px-3 py-2 text-xs font-medium text-amber-700 dark:text-amber-300 transition-colors hover:bg-amber-500/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer"
+            title={statusTooltip}
+            aria-label={`Re-sync ${repo.name}`}
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+            <span>Re-sync</span>
+          </button>
+        ) : isNotIndexed ? (
           <button
             type="button"
             onClick={handleSync}

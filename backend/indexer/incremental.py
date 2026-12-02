@@ -605,6 +605,7 @@ class IncrementalIndexer:
         existing_chunk_counts: dict[UUID, int] = {}
         existing_profile_by_file_id: dict[UUID, str] = {}
         chunk_inspection_succeeded = False
+        chunk_inspection_error: str | None = None
         if existing_files:
             try:
                 chunk_meta_res = await self._execute(
@@ -625,13 +626,68 @@ class IncrementalIndexer:
                     existing_chunk_counts[fid_uuid] = existing_chunk_counts.get(fid_uuid, 0) + 1
                     if not raw_meta or fid_uuid in existing_profile_by_file_id:
                         continue
-                    meta_obj = json.loads(raw_meta) if isinstance(raw_meta, str) else dict(raw_meta)
-                    if isinstance(meta_obj, dict):
-                        existing_profile_by_file_id[fid_uuid] = str(
-                            meta_obj.get("embedding_profile_version", "v1")
+                    try:
+                        meta_obj = json.loads(raw_meta) if isinstance(raw_meta, str) else dict(raw_meta)
+                        if isinstance(meta_obj, dict):
+                            existing_profile_by_file_id[fid_uuid] = str(
+                                meta_obj.get("embedding_profile_version", "v1")
+                            )
+                    except Exception as meta_parse_exc:
+                        logger.warning(
+                            "Invalid chunk metadata for repo %s file %s: %s",
+                            repository_id,
+                            fid_uuid,
+                            meta_parse_exc,
+                            extra={"repo_id": str(repository_id), "file_id": str(fid_uuid)},
                         )
             except Exception as meta_exc:
-                logger.debug("Could not inspect existing chunk records: %s", meta_exc)
+                chunk_inspection_error = redact(str(meta_exc)) or type(meta_exc).__name__
+                logger.warning(
+                    "Could not inspect existing chunk records for repo %s: %s",
+                    repository_id,
+                    chunk_inspection_error,
+                    extra={"repo_id": str(repository_id)},
+                )
+
+            if not chunk_inspection_succeeded:
+                failure_msg = (
+                    f"Chunk inspection failed for repository {repository_id}: "
+                    f"{chunk_inspection_error or 'unable to verify persisted chunks'}"
+                )
+                try:
+                    await self._rollback(sess=session)
+                except Exception as rb_exc:
+                    logger.debug(
+                        "incremental_chunk_inspection_rollback_failed",
+                        extra={"repo_id": str(repository_id), "error": str(rb_exc)},
+                    )
+                await self._update_repository_sync_status(
+                    session=session,
+                    repository_id=repository_id,
+                    sync_status="FAILED",
+                    last_sync_error=failure_msg,
+                )
+                try:
+                    await self._commit(sess=session)
+                except Exception as commit_exc:
+                    logger.debug(
+                        "incremental_chunk_inspection_commit_failed",
+                        extra={"repo_id": str(repository_id), "error": str(commit_exc)},
+                    )
+                raise IndexingError(
+                    failure_msg,
+                    stats={
+                        "indexed": 0,
+                        "skipped": 0,
+                        "reconciled_removed": 0,
+                        "graph_edges": 0,
+                        "files_scanned": len(scanned_files),
+                        "files_indexable": 0,
+                        "files_failed": len(existing_files),
+                        "chunks_persisted": 0,
+                    },
+                    errors=[failure_msg],
+                )
 
         perf.record_stage("db_load_state_ms", (time.perf_counter() - t_load_state0) * 1000.0)
         indexed_count = 0
@@ -926,7 +982,34 @@ class IncrementalIndexer:
                                     )
 
                 # Step C: Persist repository_files, code_symbols, and code_chunks only for valid files
-                ready_files = [pf for pf in prepared_files if pf["embed_ok"] and pf["chunks"]]
+                validated_ready_files: list[dict[str, Any]] = []
+                for pf in prepared_files:
+                    if not (pf["embed_ok"] and pf["chunks"]):
+                        continue
+                    if self.embedding_service is not None:
+                        vecs = pf.get("vectors") or []
+                        if len(vecs) != len(pf["chunks"]) or any(
+                            v is None or len(v) == 0 for v in vecs
+                        ):
+                            pf["embed_ok"] = False
+                            pf["vectors"] = []
+                            embedding_failed_count += 1
+                            files_failed_count += 1
+                            chunks_failed_count += len(pf["chunks"])
+                            _record_indexing_failure(
+                                failure_reasons,
+                                f"{pf['rel_path']}: Missing or empty embedding vector(s)",
+                            )
+                            logger.warning(
+                                "Missing or empty embedding vector(s) for %s in repo %s",
+                                pf["rel_path"],
+                                repository_id,
+                                extra={"repo_id": str(repository_id), "file_path": pf["rel_path"]},
+                            )
+                            continue
+                    validated_ready_files.append(pf)
+
+                ready_files = validated_ready_files
                 if ready_files:
                     delete_target_ids: list[UUID] = []
                     update_file_rows: list[dict[str, Any]] = []
@@ -1012,6 +1095,11 @@ class IncrementalIndexer:
                             seen_chunk_ids.add(chunk_id)
                             vec = vectors[i] if (vectors and i < len(vectors)) else None
                             if vec is None or len(vec) == 0:
+                                if self.embedding_service is not None:
+                                    raise IndexingError(
+                                        f"Missing or empty embedding vector for {file_rel_path} chunk {i}",
+                                        stats={"embedding_failed": 1, "files_failed": 1},
+                                    )
                                 dim = getattr(self.embedding_service, "dimensions", 768)
                                 if not isinstance(dim, int):
                                     dim = 768
@@ -1370,6 +1458,50 @@ class IncrementalIndexer:
             or (files_chunked_count > 0 and chunks_persisted_count == 0)
             or (chunks_generated_count > 0 and chunks_persisted_count < chunks_generated_count)
         )
+
+        # Fail-closed verification (SYNC-004): before marking SYNCED on a non-empty repository,
+        # confirm persisted code_chunks actually exist in DB.
+        if not indexing_failed and (
+            indexable_files_count > 0 or len(existing_files) > reconciled_removed_count
+        ):
+            try:
+                chunk_count_res = await self._execute(
+                    text("SELECT COUNT(*) FROM code_chunks WHERE repository_id = :repo_id"),
+                    {"repo_id": repository_id},
+                    sess=session,
+                )
+                raw_chunk_count = (
+                    chunk_count_res.scalar() if hasattr(chunk_count_res, "scalar") else None
+                )
+                if raw_chunk_count is None and hasattr(chunk_count_res, "first"):
+                    row = chunk_count_res.first()
+                    raw_chunk_count = row[0] if row else None
+                if isinstance(raw_chunk_count, int) and not isinstance(raw_chunk_count, bool):
+                    if raw_chunk_count <= 0:
+                        _record_indexing_failure(
+                            failure_reasons,
+                            "Persisted chunk verification failed: 0 code chunks exist in database",
+                        )
+                        logger.error(
+                            "persisted_chunk_verification_zero_chunks",
+                            extra={
+                                "repo_id": str(repository_id),
+                                "indexable_files": indexable_files_count,
+                                "existing_files": len(existing_files),
+                            },
+                        )
+                        indexing_failed = True
+            except Exception as verify_exc:
+                reason = redact(str(verify_exc)) or type(verify_exc).__name__
+                _record_indexing_failure(
+                    failure_reasons,
+                    f"Persisted chunk verification failed: {type(verify_exc).__name__}: {reason}",
+                )
+                logger.error(
+                    "persisted_chunk_verification_failed",
+                    extra={"repo_id": str(repository_id), "error": reason},
+                )
+                indexing_failed = True
 
         # Build and persist the Repository Intelligence Snapshot (task.md §3, §4, §10).
         # Skip when nothing changed or when indexing had failures so incomplete data is not published.

@@ -29,12 +29,10 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ai.agent.orchestrator import AgentOrchestrator
-from ai.agent.tool_executor import ToolExecutor
-from ai.agent.tool_registry import create_default_registry
-from ai.embeddings.client import EmbeddingError, EmbeddingProfile, EmbeddingProvider, RateLimitError, l2_normalize_vector
+from ai.embeddings.client import EmbeddingProfile, EmbeddingProvider, l2_normalize_vector
 from ai.embeddings.gemini_provider import GeminiEmbeddingProvider
 from ai.embeddings.service import CachedEmbeddingService, EmbeddingService
-from ai.llm.schemas import LLMResponse, LLMToolCall, LLMToolRequest, LLMToolResponse
+from ai.llm.schemas import LLMResponse, LLMToolCall, LLMToolResponse
 from ai.pipeline import RAGPipeline
 from ai.retrieval.base import CodeChunk as RetrievedCodeChunk, Retriever
 from ai.retrieval.cache import InMemoryRetrievalCache
@@ -520,7 +518,7 @@ async def test_phase3_benchmark_suite_small_medium_large(
     assert not isinstance(prepared_cold, dict)
     cold_metrics = dict(rag.last_metrics)
 
-    prepared_warm = await rag._prepare_chat(question, repo.id, [], None, None, None)
+    await rag._prepare_chat(question, repo.id, [], None, None, None)
     warm_metrics = dict(rag.last_metrics)
     assert warm_metrics["retrieval_metrics"]["metadata"]["cache_hit"] is True
 
@@ -639,13 +637,23 @@ async def test_commit2_cached_embedding_service_uses_bulk_mget_and_pipeline() ->
 
 
 @pytest.mark.asyncio
-async def test_commit2_gemini_provider_key_rotation_on_429_is_fast_and_jittered() -> None:
+async def test_commit2_gemini_provider_key_rotation_on_429_is_fast_and_jittered(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     import httpx
 
     attempts = {"count": 0}
+    used_keys: list[str] = []
+    sleep_delays: list[float] = []
+
+    async def _fake_sleep(seconds: float) -> None:
+        sleep_delays.append(seconds)
+
+    monkeypatch.setattr(asyncio, "sleep", _fake_sleep)
 
     def _handler(request: httpx.Request) -> httpx.Response:
         attempts["count"] += 1
+        used_keys.append(request.headers.get("x-goog-api-key", ""))
         if attempts["count"] == 1:
             return httpx.Response(429, text="rate limited")
         return httpx.Response(200, json={"embeddings": [{"values": [0.1] * 768}]})
@@ -664,9 +672,14 @@ async def test_commit2_gemini_provider_key_rotation_on_429_is_fast_and_jittered(
         elapsed = time.perf_counter() - t0
 
     assert len(vecs) == 1
+    assert used_keys == ["key-one-fake", "key-two-fake"]
     assert provider.metrics["requests"] == 2
     assert provider.metrics["retries"] == 1
     assert provider.metrics["rate_limit_hits"] == 1
+    # Bounded anti-retry-storm jittered backoff on shared project quota (>= 0.5s, <= 1.0s)
+    assert len(sleep_delays) == 1
+    assert 0.5 <= sleep_delays[0] <= 1.0
+    # Provider overhead (excluding backoff sleep) remains fast
     assert elapsed < 0.25
 
 

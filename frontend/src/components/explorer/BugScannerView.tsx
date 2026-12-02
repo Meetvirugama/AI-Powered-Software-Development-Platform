@@ -192,6 +192,39 @@ function formatCategory(category: string): string {
   return map[category] || category.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
 }
 
+const ANALYZER_LABELS: Record<string, string> = {
+  static_ast: 'AST Rules',
+  ast: 'AST Rules',
+  taint: 'Taint Analysis',
+  config: 'Config Rules',
+  security: 'Security Scanner',
+  multi_lang_security: 'Security Scanner',
+  change_risk: 'Change Risk',
+  ruff: 'Ruff',
+  bandit: 'Bandit',
+  semgrep: 'Semgrep',
+  gitleaks: 'Gitleaks',
+  osv: 'OSV',
+  ai: 'AI Reasoning',
+  ai_reasoning: 'AI Reasoning',
+  llm: 'AI Reasoning',
+};
+
+function formatAnalyzerLabel(analyzer: string): string {
+  const key = analyzer.trim().toLowerCase();
+  return ANALYZER_LABELS[key] || analyzer;
+}
+
+function formatVerificationText(analyzersRun?: string[]): string {
+  if (Array.isArray(analyzersRun) && analyzersRun.length > 0) {
+    return `Verified with: ${analyzersRun.map(formatAnalyzerLabel).join(', ')}`;
+  }
+  if (Array.isArray(analyzersRun)) {
+    return 'Scan completed (no analyzers reported)';
+  }
+  return 'Scan completed';
+}
+
 export function BugScannerView({
   result,
   onSelectSourceReference,
@@ -323,6 +356,37 @@ export function BugScannerView({
     selectedFile !== 'ALL' ||
     searchQuery.trim() !== '';
 
+  const hasMissingSourceMarker = (result.missing_context || []).some((m) =>
+    /no indexed code chunks|source code unavailable|insufficient context/i.test(m),
+  );
+  const isInsufficientContext =
+    result.status === 'INSUFFICIENT_CONTEXT' ||
+    (result.status === 'COMPLETED' &&
+      (result.source_analyzed === false ||
+        result.source_provenance === 'none' ||
+        hasMissingSourceMarker) &&
+      findings.length === 0 &&
+      (result.total_findings ?? 0) === 0);
+  const isFailedScan = result.status === 'FAILED' || result.status === 'CANCELLED';
+  const isCleanScan =
+    result.status === 'COMPLETED' &&
+    result.source_analyzed !== false &&
+    result.source_provenance !== 'none' &&
+    !hasMissingSourceMarker &&
+    findings.length === 0 &&
+    (result.total_findings ?? 0) === 0;
+
+  const statusTextClass = isFailedScan
+    ? 'text-rose-400 font-medium'
+    : isInsufficientContext ||
+      result.status === 'PENDING' ||
+      result.status === 'RUNNING' ||
+      result.status === 'IDLE' ||
+      result.source_analyzed === false ||
+      hasMissingSourceMarker
+    ? 'text-amber-400 font-medium'
+    : 'text-emerald-400 font-medium';
+
   return (
     <div className={cn('space-y-4 animate-in fade-in duration-200', className)}>
       {/* -------------------------------------------------------------- */}
@@ -338,7 +402,20 @@ export function BugScannerView({
               <h3 className="text-xs font-semibold text-foreground">Defect Scanner Report</h3>
               <p className="text-[10px] text-muted-foreground font-mono">
                 Run ID: {result.run_id.slice(0, 8)} · Status:{' '}
-                <span className="text-emerald-400 font-medium">{result.status}</span>
+                <span className={statusTextClass}>{result.status}</span>
+                {result.source_provenance ? (
+                  <>
+                    {' '}
+                    · Source:{' '}
+                    <span className="text-foreground/80">
+                      {result.source_provenance === 'db_chunk'
+                        ? 'Indexed DB'
+                        : result.source_provenance === 'github_fallback'
+                        ? 'GitHub Fallback'
+                        : 'Unavailable'}
+                    </span>
+                  </>
+                ) : null}
               </p>
             </div>
           </div>
@@ -398,9 +475,9 @@ export function BugScannerView({
       </div>
 
       {/* -------------------------------------------------------------- */}
-      {/* Missing Context Warnings (if any)                              */}
+      {/* Missing Context Warnings (if any on non-incomplete scans)      */}
       {/* -------------------------------------------------------------- */}
-      {result.missing_context && result.missing_context.length > 0 && (
+      {!isInsufficientContext && result.missing_context && result.missing_context.length > 0 && (
         <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 space-y-1.5 text-xs text-amber-300">
           <div className="flex items-center gap-1.5 font-semibold text-[11px] uppercase tracking-wider">
             <Info className="h-3.5 w-3.5 text-amber-400 shrink-0" />
@@ -415,9 +492,91 @@ export function BugScannerView({
       )}
 
       {/* -------------------------------------------------------------- */}
-      {/* Zero Findings Success State                                    */}
+      {/* Advisory Scanner Notes (optional tools unavailable, etc.)      */}
       {/* -------------------------------------------------------------- */}
-      {findings.length === 0 && (
+      {result.scanner_notes && result.scanner_notes.length > 0 && (
+        <div className="rounded-xl border border-border/70 bg-muted/20 p-3 space-y-1 text-xs">
+          <div className="flex items-center gap-1.5 font-semibold text-[11px] uppercase tracking-wider text-muted-foreground">
+            <Info className="h-3.5 w-3.5 shrink-0" />
+            <span>Scanner Notes ({result.scanner_notes.length}):</span>
+          </div>
+          <ul className="list-disc list-inside space-y-0.5 text-[11px] text-muted-foreground font-mono pl-1">
+            {result.scanner_notes.map((note, i) => (
+              <li key={i}>{note}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {/* -------------------------------------------------------------- */}
+      {/* Insufficient Context / Source Unavailable State                */}
+      {/* -------------------------------------------------------------- */}
+      {isInsufficientContext && (
+        <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 p-6 text-center space-y-3">
+          <div className="h-12 w-12 rounded-full bg-amber-500/20 border border-amber-500/40 text-amber-400 flex items-center justify-center mx-auto shadow-xs">
+            <AlertTriangle className="h-6 w-6" />
+          </div>
+          <div className="space-y-1.5 max-w-md mx-auto">
+            <h4 className="text-sm font-semibold text-amber-300">
+              Analysis Incomplete — Source Unavailable
+            </h4>
+            <p className="text-xs text-muted-foreground leading-relaxed">
+              Source code for{' '}
+              <span className="font-mono text-foreground font-medium">
+                {result.target.path || 'the selected target'}
+              </span>{' '}
+              could not be retrieved or analyzed, so no defect verification was performed.
+            </p>
+            {result.error_message && (
+              <p className="text-[11px] font-mono text-amber-200/90 bg-amber-950/30 border border-amber-500/25 rounded-md px-2.5 py-1.5">
+                {result.error_message}
+              </p>
+            )}
+          </div>
+          {result.missing_context && result.missing_context.length > 0 && (
+            <ul className="text-left max-w-md mx-auto list-disc list-inside space-y-1 rounded-lg border border-amber-500/25 bg-background/40 p-3 text-[11px] text-muted-foreground font-mono">
+              {result.missing_context.map((reason, idx) => (
+                <li key={idx}>{reason}</li>
+              ))}
+            </ul>
+          )}
+          <p className="text-[11px] text-muted-foreground max-w-md mx-auto">
+            Re-sync the repository or verify that the target file exists on the tracked branch, then retry the scan.
+          </p>
+        </div>
+      )}
+
+      {/* -------------------------------------------------------------- */}
+      {/* Failed / Cancelled Scan State                                  */}
+      {/* -------------------------------------------------------------- */}
+      {isFailedScan && (
+        <div className="rounded-xl border border-rose-500/35 bg-rose-500/10 p-6 text-center space-y-3">
+          <div className="h-12 w-12 rounded-full bg-rose-500/20 border border-rose-500/40 text-rose-400 flex items-center justify-center mx-auto shadow-xs">
+            <AlertOctagon className="h-6 w-6" />
+          </div>
+          <div className="space-y-1.5 max-w-md mx-auto">
+            <h4 className="text-sm font-semibold text-rose-300">Analysis Failed</h4>
+            <p className="text-xs text-muted-foreground leading-relaxed">
+              {result.status === 'CANCELLED'
+                ? 'The defect scan was cancelled before completion.'
+                : 'The defect scan encountered an error before completing analysis.'}
+            </p>
+            {result.error_message && (
+              <p className="text-[11px] font-mono text-rose-200/90 bg-rose-950/30 border border-rose-500/25 rounded-md px-2.5 py-1.5">
+                {result.error_message}
+              </p>
+            )}
+          </div>
+          <p className="text-[11px] text-muted-foreground max-w-md mx-auto">
+            Retry the scan or re-sync the repository if the problem persists.
+          </p>
+        </div>
+      )}
+
+      {/* -------------------------------------------------------------- */}
+      {/* Zero Findings Success State (Strictly Gated Clean Scan)        */}
+      {/* -------------------------------------------------------------- */}
+      {isCleanScan && (
         <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-6 text-center space-y-3">
           <div className="h-12 w-12 rounded-full bg-emerald-500/20 border border-emerald-500/40 text-emerald-400 flex items-center justify-center mx-auto shadow-xs">
             <ShieldCheck className="h-6 w-6" />
@@ -431,7 +590,7 @@ export function BugScannerView({
           </div>
           <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-emerald-500/15 border border-emerald-500/30 text-[10px] font-mono text-emerald-300">
             <Check className="h-3 w-3" />
-            <span>Verified with static analyzers and AI reasoning</span>
+            <span>{formatVerificationText(result.analyzers_run)}</span>
           </div>
         </div>
       )}

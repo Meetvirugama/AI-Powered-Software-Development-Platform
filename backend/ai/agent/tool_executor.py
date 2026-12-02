@@ -15,6 +15,8 @@ import json
 import logging
 import time
 
+from app.core.config import get_settings
+
 from ai.agent.errors import AgentToolValidationError
 from ai.agent.policy import MAX_TOOL_RESULT_BYTES, sanitize_and_redact, truncate_tool_output
 from ai.agent.schemas import AgentToolContext, AgentToolResult
@@ -22,6 +24,8 @@ from ai.agent.tool_registry import ToolRegistry
 from ai.llm.schemas import LLMToolCall
 
 logger = logging.getLogger(__name__)
+
+GITHUB_FALLBACK_TOOLS: frozenset[str] = frozenset({"read_file_range", "get_symbol"})
 
 
 class ToolExecutor:
@@ -34,10 +38,32 @@ class ToolExecutor:
         registry: ToolRegistry,
         default_timeout_seconds: float = 5.0,
         max_result_bytes: int = MAX_TOOL_RESULT_BYTES,
+        tool_timeouts: dict[str, float] | None = None,
     ) -> None:
         self._registry = registry
         self._default_timeout_seconds = default_timeout_seconds
         self._max_result_bytes = max_result_bytes
+        if tool_timeouts is not None:
+            self._tool_timeouts: dict[str, float] = dict(tool_timeouts)
+        elif default_timeout_seconds < 1.0:
+            self._tool_timeouts = {}
+        else:
+            github_timeout = float(
+                getattr(get_settings(), "agent_github_tool_timeout_seconds", 12.0) or 12.0
+            )
+            self._tool_timeouts = {
+                name: github_timeout for name in GITHUB_FALLBACK_TOOLS
+            }
+
+    def get_timeout_for_tool(
+        self,
+        tool_name: str,
+        override_seconds: float | None = None,
+    ) -> float:
+        """Resolve the effective execution deadline for ``tool_name``."""
+        if override_seconds is not None:
+            return override_seconds
+        return self._tool_timeouts.get(tool_name, self._default_timeout_seconds)
 
     async def execute(
         self,
@@ -46,44 +72,84 @@ class ToolExecutor:
         timeout_seconds: float | None = None,
     ) -> AgentToolResult:
         """Execute a tool call with safety bounds."""
-        effective_timeout = timeout_seconds or self._default_timeout_seconds
-        start_time = time.monotonic()
         tool_name = tool_call.name
         call_id = tool_call.id or "call_unknown"
+        effective_timeout = self.get_timeout_for_tool(tool_name, timeout_seconds)
+        start_time = time.monotonic()
 
         # Check tool availability
         if not self._registry.has_tool(tool_name):
+            latency_ms = round((time.monotonic() - start_time) * 1000.0, 2)
+            msg = f"Tool '{tool_name}' is not recognized or permitted."
             logger.warning("agent_tool_unknown", extra={"tool_name": tool_name, "call_id": call_id})
             return AgentToolResult(
                 call_id=call_id,
                 tool_name=tool_name,
+                result={
+                    "status": "unknown_tool",
+                    "tool_name": tool_name,
+                    "execution_time_ms": latency_ms,
+                    "message": msg,
+                },
                 is_error=True,
-                error_message=f"Tool '{tool_name}' is not recognized or permitted.",
-                execution_time_ms=(time.monotonic() - start_time) * 1000.0,
+                error_message=msg,
+                execution_time_ms=latency_ms,
             )
 
         handler = self._registry.get_handler(tool_name)
 
         try:
-            # Execute with strict timeout
+            # Execute with per-tool deadline
             result: AgentToolResult = await asyncio.wait_for(
                 handler(call_id, tool_call.arguments, context),
                 timeout=effective_timeout,
             )
             result.execution_time_ms = round((time.monotonic() - start_time) * 1000.0, 2)
+            logger.debug(
+                "agent_tool_executed",
+                extra={
+                    "tool_name": tool_name,
+                    "call_id": call_id,
+                    "timeout_seconds": effective_timeout,
+                    "execution_time_ms": result.execution_time_ms,
+                    "is_error": result.is_error,
+                    "status": (
+                        result.result.get("status")
+                        if isinstance(result.result, dict)
+                        else ("error" if result.is_error else "ok")
+                    ),
+                },
+            )
 
         except TimeoutError:
             latency_ms = round((time.monotonic() - start_time) * 1000.0, 2)
+            msg = f"Tool execution exceeded {effective_timeout}s deadline."
             logger.warning(
                 "agent_tool_timeout",
-                extra={"tool_name": tool_name, "call_id": call_id, "timeout": effective_timeout},
+                extra={
+                    "tool_name": tool_name,
+                    "call_id": call_id,
+                    "timeout": effective_timeout,
+                    "timeout_seconds": effective_timeout,
+                    "execution_time_ms": latency_ms,
+                    "status": "timeout",
+                },
             )
-            return AgentToolResult(
-                call_id=call_id,
-                tool_name=tool_name,
-                is_error=True,
-                error_message=f"Tool execution exceeded {effective_timeout}s deadline.",
-                execution_time_ms=latency_ms,
+            return self._sanitize_result(
+                AgentToolResult(
+                    call_id=call_id,
+                    tool_name=tool_name,
+                    result={
+                        "status": "timeout",
+                        "tool_name": tool_name,
+                        "timeout_seconds": effective_timeout,
+                        "execution_time_ms": latency_ms,
+                        "message": msg,
+                    },
+                    is_error=True,
+                    error_message=msg,
+                    execution_time_ms=latency_ms,
+                )
             )
 
         except AgentToolValidationError as exc:
@@ -91,14 +157,28 @@ class ToolExecutor:
             safe_err = sanitize_and_redact(str(exc))
             logger.info(
                 "agent_tool_validation_failed",
-                extra={"tool_name": tool_name, "call_id": call_id, "error": safe_err},
+                extra={
+                    "tool_name": tool_name,
+                    "call_id": call_id,
+                    "execution_time_ms": latency_ms,
+                    "status": "validation_error",
+                    "error": safe_err,
+                },
             )
-            return AgentToolResult(
-                call_id=call_id,
-                tool_name=tool_name,
-                is_error=True,
-                error_message=safe_err,
-                execution_time_ms=latency_ms,
+            return self._sanitize_result(
+                AgentToolResult(
+                    call_id=call_id,
+                    tool_name=tool_name,
+                    result={
+                        "status": "validation_error",
+                        "tool_name": tool_name,
+                        "execution_time_ms": latency_ms,
+                        "message": safe_err,
+                    },
+                    is_error=True,
+                    error_message=safe_err,
+                    execution_time_ms=latency_ms,
+                )
             )
 
         except Exception as exc:  # noqa: BLE001
@@ -106,14 +186,29 @@ class ToolExecutor:
             safe_err = sanitize_and_redact(f"Tool error: {exc}")
             logger.error(
                 "agent_tool_unexpected_failure",
-                extra={"tool_name": tool_name, "call_id": call_id, "error": safe_err},
+                extra={
+                    "tool_name": tool_name,
+                    "call_id": call_id,
+                    "timeout_seconds": effective_timeout,
+                    "execution_time_ms": latency_ms,
+                    "status": "retrieval_error",
+                    "error": safe_err,
+                },
             )
-            return AgentToolResult(
-                call_id=call_id,
-                tool_name=tool_name,
-                is_error=True,
-                error_message=safe_err,
-                execution_time_ms=latency_ms,
+            return self._sanitize_result(
+                AgentToolResult(
+                    call_id=call_id,
+                    tool_name=tool_name,
+                    result={
+                        "status": "retrieval_error",
+                        "tool_name": tool_name,
+                        "execution_time_ms": latency_ms,
+                        "message": safe_err,
+                    },
+                    is_error=True,
+                    error_message=safe_err,
+                    execution_time_ms=latency_ms,
+                )
             )
 
         # Sanitize result payload and evidence

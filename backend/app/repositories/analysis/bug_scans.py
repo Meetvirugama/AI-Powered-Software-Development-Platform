@@ -38,6 +38,10 @@ class BugScanRunMixin:
         target: Optional[Any] = None,
         result_payload: Optional[dict[str, Any]] = None,
         missing_context: Optional[Sequence[str]] = None,
+        source_analyzed: Optional[bool] = None,
+        source_provenance: Optional[str] = None,
+        analyzers_run: Optional[Sequence[str]] = None,
+        scanner_notes: Optional[Sequence[str]] = None,
         deduplicate_findings: bool = True,
         deduplicate_run: bool = False,
         created_at: Optional[datetime | str] = None,
@@ -110,10 +114,58 @@ class BugScanRunMixin:
             raw_findings = []
             findings_count = 0
             if result_payload is None:
-                result_payload = {"error": error_message, "status": "FAILED"}
+                result_payload = {
+                    "error": error_message,
+                    "status": "FAILED",
+                    "source_analyzed": False if source_analyzed is None else source_analyzed,
+                    "source_provenance": source_provenance or "none",
+                    "analyzers_run": list(analyzers_run or []),
+                    "scanner_notes": list(scanner_notes or []),
+                    "missing_context": list(missing_context or []),
+                }
+        elif status_val == AnalysisRunStatus.INSUFFICIENT_CONTEXT.value:
+            missing_list = list(missing_context or [])
+            if not error_message:
+                error_message = (
+                    "; ".join(missing_list)
+                    if missing_list
+                    else "Target source code unavailable for bug detection."
+                )
+            raw_findings = []
+            findings_count = 0
+            resolved_source_analyzed = False if source_analyzed is None else bool(source_analyzed)
+            resolved_provenance = source_provenance or "none"
+            resolved_analyzers = list(analyzers_run or [])
+            resolved_notes = list(scanner_notes or [])
+            if result_payload is None:
+                result_payload = {
+                    "total_findings": 0,
+                    "static_findings_count": 0,
+                    "ai_findings_count": 0,
+                    "missing_context": missing_list,
+                    "source_analyzed": resolved_source_analyzed,
+                    "source_provenance": resolved_provenance,
+                    "analyzers_run": resolved_analyzers,
+                    "scanner_notes": resolved_notes,
+                    "revision": s_rev,
+                    "status": status_val,
+                }
+            else:
+                result_payload = {
+                    **dict(result_payload),
+                    "status": status_val,
+                    "source_analyzed": result_payload.get("source_analyzed", resolved_source_analyzed),
+                    "source_provenance": result_payload.get("source_provenance", resolved_provenance),
+                    "analyzers_run": result_payload.get("analyzers_run", resolved_analyzers),
+                    "scanner_notes": result_payload.get("scanner_notes", resolved_notes),
+                    "missing_context": result_payload.get("missing_context", missing_list),
+                }
         else:
             error_message = None
             findings_count = len(raw_findings)
+            resolved_source_analyzed = True if source_analyzed is None else bool(source_analyzed)
+            resolved_analyzers = list(analyzers_run or [])
+            resolved_notes = list(scanner_notes or [])
             if result_payload is None:
                 static_count = sum(
                     1 for f in raw_findings
@@ -130,8 +182,21 @@ class BugScanRunMixin:
                     "static_findings_count": static_count,
                     "ai_findings_count": ai_count,
                     "missing_context": list(missing_context or []),
+                    "source_analyzed": resolved_source_analyzed,
+                    "source_provenance": source_provenance,
+                    "analyzers_run": resolved_analyzers,
+                    "scanner_notes": resolved_notes,
                     "revision": s_rev,
                     "status": status_val,
+                }
+            else:
+                result_payload = {
+                    **dict(result_payload),
+                    "source_analyzed": result_payload.get("source_analyzed", resolved_source_analyzed),
+                    "source_provenance": result_payload.get("source_provenance", source_provenance),
+                    "analyzers_run": result_payload.get("analyzers_run", resolved_analyzers),
+                    "scanner_notes": result_payload.get("scanner_notes", resolved_notes),
+                    "missing_context": result_payload.get("missing_context", list(missing_context or [])),
                 }
 
         return self.create_run(
@@ -347,8 +412,17 @@ class BugScanRunMixin:
         ai_count = sum(1 for f in run.findings if f.source_type in ("AI", "COMBINED"))
 
         missing_context: list[str] = []
+        source_analyzed: bool = run.status != AnalysisRunStatus.INSUFFICIENT_CONTEXT.value
+        source_provenance: str | None = None
+        analyzers_run: list[str] = []
+        scanner_notes: list[str] = []
         if run.result_payload and isinstance(run.result_payload, dict):
-            missing_context = run.result_payload.get("missing_context") or []
+            missing_context = list(run.result_payload.get("missing_context") or [])
+            if "source_analyzed" in run.result_payload:
+                source_analyzed = bool(run.result_payload.get("source_analyzed"))
+            source_provenance = run.result_payload.get("source_provenance")
+            analyzers_run = list(run.result_payload.get("analyzers_run") or [])
+            scanner_notes = list(run.result_payload.get("scanner_notes") or [])
 
         return {
             "run_id": str(run.id),
@@ -361,6 +435,10 @@ class BugScanRunMixin:
             "static_findings_count": static_count,
             "ai_findings_count": ai_count,
             "missing_context": missing_context,
+            "source_analyzed": source_analyzed,
+            "source_provenance": source_provenance,
+            "analyzers_run": analyzers_run,
+            "scanner_notes": scanner_notes,
             "error_message": run.error_message,
             "created_at": run.created_at.isoformat() if run.created_at else None,
             "completed_at": run.completed_at.isoformat() if run.completed_at else None,

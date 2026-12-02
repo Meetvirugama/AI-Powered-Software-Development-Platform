@@ -37,7 +37,9 @@ from app.models.sync_job import SyncJob
 from app.models.repository import Repository, SyncStatus
 from app.models.repository_file import RepositoryFile
 from app.repositories.repository_repository import RepositoryRepository
+from app.services.index_readiness import compute_index_readiness
 from app.services.repository_sync import RedisSyncJobQueue, RepositorySyncService
+from app.services.source_resolver import SourceResolver
 
 
 def _owned_repository(
@@ -380,6 +382,29 @@ def get_file_by_path(
     return _file_response(file_record)
 
 
+def _map_source_resolution_error(resolution: object) -> APIError:
+    status_val = str(getattr(resolution, "status", "retrieval_error") or "retrieval_error")
+    provenance_val = str(getattr(resolution, "provenance", "none") or "none")
+    detail = getattr(resolution, "error_message", None) or f"Unable to load file content ({status_val})."
+    msg = f"{detail} [status={status_val}, provenance={provenance_val}]"
+
+    if status_val == "unauthorized":
+        return APIError(404, ErrorCode.REPOSITORY_NOT_FOUND, msg)
+    if status_val == "file_not_found":
+        return APIError(404, ErrorCode.RESOURCE_NOT_FOUND, msg)
+    if status_val in ("invalid_path", "invalid_range", "line_range_out_of_bounds"):
+        return APIError(400, ErrorCode.INVALID_REQUEST, msg)
+    if status_val == "binary_file":
+        return APIError(422, ErrorCode.INVALID_REQUEST, msg)
+    if status_val == "ambiguous_path":
+        return APIError(409, ErrorCode.CONFLICT, msg)
+    if status_val in ("github_auth_failed", "github_retrieval_failed"):
+        return APIError(502, ErrorCode.GITHUB_API_ERROR, msg, retryable=(status_val == "github_retrieval_failed"))
+    if status_val == "timeout":
+        return APIError(504, ErrorCode.SERVICE_UNAVAILABLE, msg, retryable=True)
+    return APIError(503, ErrorCode.SERVICE_UNAVAILABLE, msg, retryable=True)
+
+
 @router.get(
     "/{repository_id}/files/{file_id}/content",
     response_model=RepositoryFileContentResponse,
@@ -392,10 +417,7 @@ async def get_file_content(
     response: Response,
     db: Session = Depends(get_db),
 ) -> RepositoryFileContentResponse | Response:
-    from app.core.secret_redaction import redact
-    from indexer.chunker import reconstruct_file_from_chunks
-
-    def _load_file_and_chunks():
+    def _load_file():
         owned_repo = _owned_repository(repository_id, request, db)
         f_rec = (
             db.query(RepositoryFile)
@@ -406,7 +428,7 @@ async def get_file_content(
             raise APIError(404, ErrorCode.RESOURCE_NOT_FOUND, "File not found.")
         return owned_repo, f_rec
 
-    repo, file_record = await run_db(db, _load_file_and_chunks)
+    repo, file_record = await run_db(db, _load_file)
 
     token = repository_index_token(repo)
     last_indexed = (
@@ -422,54 +444,46 @@ async def get_file_content(
     if etag is not None and etag_matches(request, etag):
         return not_modified(etag)
 
-    def _load_chunks_and_symbols():
-        loaded_chunks = (
-            db.query(CodeChunk)
-            .filter(CodeChunk.repository_id == repository_id, CodeChunk.file_id == file_id)
-            .order_by(CodeChunk.start_line)
-            .all()
-        )
-        loaded_symbols = (
+    def _load_symbols():
+        return (
             db.query(CodeSymbol)
             .filter(CodeSymbol.repository_id == repository_id, CodeSymbol.file_id == file_id)
             .order_by(CodeSymbol.start_line)
             .all()
         )
-        return loaded_chunks, loaded_symbols
 
-    chunks, symbols = await run_db(db, _load_chunks_and_symbols)
-    content = redact(reconstruct_file_from_chunks(chunks))
+    symbols = await run_db(db, _load_symbols)
+    user_id = _request_user_id(request)
+    ref = (
+        getattr(repo, "last_indexed_commit_sha", None)
+        or getattr(repo, "active_commit_sha", None)
+        or getattr(repo, "default_branch", None)
+    )
+    resolution = await SourceResolver(db).read(
+        repository_id,
+        file_record.path,
+        user_id=user_id,
+        ref=ref,
+        preloaded_repo=repo,
+        preloaded_file=file_record,
+    )
 
-    # Fallback to GitHub source content when a non-empty file has no indexed chunks
-    # (e.g., if embeddings failed during sync so repository_files was saved without code_chunks).
-    if not content and (file_record.size_bytes or 0) > 0:
-        try:
-            from app.integrations.github.schemas import FileContentRequest
-            from app.integrations.github.source_service import GitHubSourceService
+    response.headers["X-Source-Provenance"] = resolution.provenance
+    response.headers["X-Source-Status"] = resolution.status
 
-            ref = getattr(repo, "last_indexed_commit_sha", None) or getattr(repo, "default_branch", None)
-            fallback = await GitHubSourceService(db).get_file_content(
-                repository_id=repository_id,
-                user_id=_request_user_id(request),
-                request=FileContentRequest(path=file_record.path, ref=ref),
-            )
-            if not fallback.is_binary and fallback.content:
-                content = redact(fallback.content)
-        except Exception as exc:
-            logger.debug(
-                "file_content_github_fallback_unavailable",
-                extra={"repository_id": str(repository_id), "file_id": str(file_id), "error": str(exc)},
-            )
+    if not resolution.ok:
+        raise _map_source_resolution_error(resolution)
 
+    content = resolution.content or ""
     if etag is not None and (content or (file_record.size_bytes or 0) == 0):
         apply_cache_headers(response, etag)
 
     return RepositoryFileContentResponse(
         id=str(file_record.id),
         path=file_record.path,
-        language=file_record.language,
+        language=file_record.language or resolution.language,
         size_bytes=file_record.size_bytes,
-        line_count=file_record.line_count,
+        line_count=file_record.line_count or resolution.total_file_lines,
         content=content,
         symbols=[_symbol_response(s) for s in symbols],
     )
@@ -540,6 +554,24 @@ def _repository_response(
     if hasattr(sync_status, "value"):
         sync_status = sync_status.value
 
+    effective_file_count = int(
+        file_count if file_count is not None else (getattr(repository, "file_count", 0) or 0)
+    )
+    effective_chunk_count = int(
+        chunk_count if chunk_count is not None else (getattr(repository, "chunk_count", 0) or 0)
+    )
+    effective_error = (
+        last_sync_error
+        if last_sync_error is not None
+        else getattr(repository, "last_sync_error", None)
+    )
+    readiness = compute_index_readiness(
+        sync_status=str(sync_status),
+        file_count=effective_file_count,
+        chunk_count=effective_chunk_count,
+        last_sync_error=effective_error,
+    )
+
     return RepositoryResponse(
         id=str(repository.id),
         github_repo_id=str(repository.github_repo_id),
@@ -549,6 +581,8 @@ def _repository_response(
         default_branch=getattr(repository, "default_branch", "main"),
         language=getattr(repository, "language", None),
         sync_status=str(sync_status),
+        index_status=readiness.status.value,
+        index_readiness_reason=readiness.reason,
         last_synced_at=getattr(repository, "last_synced_at", None),
         description=getattr(repository, "description", None),
         framework=getattr(repository, "framework", None),

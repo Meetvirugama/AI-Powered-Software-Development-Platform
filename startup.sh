@@ -49,7 +49,14 @@ else
     exit 1
 fi
 
-echo "Runtime Python: $(command -v "$PY_BIN") ($($PY_BIN --version 2>&1 || true)) | venv=${VIRTUAL_ENV:-none} | cwd=$(pwd)"
+if [ -z "${APP_COMMIT_SHA:-}" ] && [ -f "$(pwd)/.commit_sha" ]; then
+    _COMMIT_SHA_FROM_FILE=$(tr -d '[:space:]' < "$(pwd)/.commit_sha" 2>/dev/null || true)
+    if [ -n "$_COMMIT_SHA_FROM_FILE" ]; then
+        export APP_COMMIT_SHA="$_COMMIT_SHA_FROM_FILE"
+    fi
+fi
+
+echo "Runtime Python: $(command -v "$PY_BIN") ($($PY_BIN --version 2>&1 || true)) | venv=${VIRTUAL_ENV:-none} | commit=${APP_COMMIT_SHA:-unknown} | cwd=$(pwd)"
 
 if [ -z "${RERANKER_MODEL_PATH:-}" ] && [ -f "$(pwd)/model_cache/reranker/config.json" ]; then
     export RERANKER_MODEL_PATH="$(pwd)/model_cache/reranker"

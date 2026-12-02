@@ -22,6 +22,7 @@ class AnalysisRunStatus(str, enum.Enum):
     COMPLETED = "COMPLETED"
     FAILED = "FAILED"
     CANCELLED = "CANCELLED"
+    INSUFFICIENT_CONTEXT = "INSUFFICIENT_CONTEXT"
 
 
 class AnalysisFeature(str, enum.Enum):

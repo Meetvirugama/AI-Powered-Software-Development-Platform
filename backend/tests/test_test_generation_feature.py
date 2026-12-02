@@ -37,7 +37,6 @@ from app.schemas.analysis import TestGenerationResult as GenTestResult
 from app.schemas.analysis import TestScenario as GenTestScenario
 from app.services.explanation_orchestrator import ResolvedExplanationTarget
 from app.services.test_generation_orchestrator import LLMTestGenerationService
-from app.services.test_generation_orchestrator import build_repository_test_context
 from app.services.test_generation_orchestrator import detect_repository_test_framework
 from app.services.test_generation_orchestrator import validate_and_sanitize_generated_tests
 from app.services.test_generation_orchestrator import validate_generated_test_syntax
@@ -50,20 +49,14 @@ from app.models.repository import SyncStatus
 from app.schemas.analysis import TestGenerationRequest as GenTestReq
 from app.services.test_generation_orchestrator import validate_generated_test_code
 from pathlib import Path
-from app.schemas.analysis import AnalysisOptions
 from app.services.test_generation_orchestrator import check_generated_test_path
-from app.services.test_generation_orchestrator import propose_test_file_path
 from scanner.framework_detector import FrameworkDetector
 from ai.context import ContextLimits
 from ai.context import ContextStatus
-from ai.context import RepositoryFile as IndexedRepositoryFile
 from ai.context import SymbolContext
 from ai.context import TestContextBuilder
 from ai.context import build_test_generation_context
 from sqlalchemy.orm import Session
-from app.models.analysis_run import AnalysisFeature
-from app.models.analysis_run import AnalysisRun
-from app.models.analysis_run import AnalysisRunStatus
 from app.models.user import User
 from app.repositories.analysis_run_repository import AnalysisRunRepository
 from app.services.test_generation_history_service import TestGenerationHistoryService
@@ -2287,6 +2280,21 @@ def test_api_generate_tests_persistence_and_retrieval(
         content_hash="abc_hash_1",
     )
     db_session.add(repo_file)
+    db_session.flush()
+    db_session.add(
+        CodeChunk(
+            id=uuid.uuid4(),
+            repository_id=repo.id,
+            file_id=repo_file.id,
+            content="def add(a: int, b: int) -> int:\n    return a + b\n",
+            token_count=12,
+            embedding=[0.0] * 768,
+            start_line=1,
+            end_line=40,
+            content_hash="chunk_tested_file_1",
+            chunk_metadata={"file_path": "src/tested_file.py"},
+        )
+    )
     db_session.commit()
 
     sample_res = _sample_test_result()
@@ -2415,6 +2423,21 @@ def test_api_generate_tests_failure_recording(
         content_hash="fail_hash_1",
     )
     db_session.add(repo_file)
+    db_session.flush()
+    db_session.add(
+        CodeChunk(
+            id=uuid.uuid4(),
+            repository_id=repo.id,
+            file_id=repo_file.id,
+            content="def failing_fn() -> None:\n    pass\n",
+            token_count=8,
+            embedding=[0.0] * 768,
+            start_line=1,
+            end_line=20,
+            content_hash="chunk_failing_target_1",
+            chunk_metadata={"file_path": "src/failing_target.py"},
+        )
+    )
     db_session.commit()
 
     class FailingTestGenerationService:

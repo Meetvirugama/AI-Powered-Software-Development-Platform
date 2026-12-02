@@ -37,7 +37,14 @@ _COMMIT_SHA_RE = re.compile(r"^[0-9a-fA-F]{7,64}$")
 AnalysisFeatureType = Literal["explain", "detect_bugs", "generate_tests", "review", "bugs", "tests"]
 CodeTargetType = Literal["file", "symbol", "range"]
 ReviewTargetType = Literal["file", "commit", "diff", "pr"]
-AnalysisStatus = Literal["PENDING", "RUNNING", "COMPLETED", "FAILED", "CANCELLED"]
+AnalysisStatus = Literal[
+    "PENDING",
+    "RUNNING",
+    "COMPLETED",
+    "FAILED",
+    "CANCELLED",
+    "INSUFFICIENT_CONTEXT",
+]
 FindingSeverity = Literal["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"]
 FindingSourceType = Literal["STATIC", "AI", "COMBINED", "HYBRID"]
 ConfidenceLevel = Literal["high", "medium", "low"]
@@ -817,6 +824,10 @@ class BugDetectionResponse(BaseModel):
     static_findings_count: int = Field(default=0, ge=0)
     ai_findings_count: int = Field(default=0, ge=0)
     missing_context: list[str] = Field(default_factory=list)
+    source_analyzed: bool = True
+    source_provenance: Literal["db_chunk", "github_fallback", "none"] | None = None
+    analyzers_run: list[str] = Field(default_factory=list)
+    scanner_notes: list[str] = Field(default_factory=list)
     created_at: datetime = Field(default_factory=_utc_now)
     stage_metrics: dict[str, Any] | None = None
 

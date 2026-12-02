@@ -95,6 +95,44 @@ def _reconstruct_file_text(
         return ""
 
 
+def validate_target_framework_compatibility(
+    target_path: str,
+    requested_framework: SupportedTestFramework | None,
+) -> None:
+    """Fast-fail static non-code extensions and obvious language/framework mismatches."""
+    ext = os.path.splitext(target_path)[1].lower()
+    static_extensions = {
+        ".html", ".htm", ".css", ".scss", ".sass", ".less",
+        ".md", ".markdown", ".txt", ".json", ".xml", ".yaml", ".yml",
+        ".svg", ".png", ".jpg", ".jpeg", ".gif", ".ico", ".pdf",
+    }
+    if ext in static_extensions:
+        raise APIError(
+            400,
+            ErrorCode.UNSUPPORTED_TARGET,
+            f"File '{target_path}' ({ext}) is a static markup or document file, not a testable code module. "
+            "Unit test generation is supported for Python (.py), TypeScript (.ts, .tsx), and JavaScript (.js, .jsx) files.",
+        )
+
+    if requested_framework is None:
+        return
+
+    if ext == ".py" and requested_framework in ("jest", "vitest"):
+        raise APIError(
+            400,
+            ErrorCode.UNSUPPORTED_TARGET,
+            f"Cannot generate '{requested_framework}' tests for Python file '{target_path}'. "
+            "Supported Python frameworks are 'pytest' and 'unittest'.",
+        )
+    if ext in (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs") and requested_framework in ("pytest", "unittest"):
+        lang_label = "TypeScript" if ext in (".ts", ".tsx") else "JavaScript"
+        raise APIError(
+            400,
+            ErrorCode.UNSUPPORTED_TARGET,
+            f"Cannot generate '{requested_framework}' tests for {lang_label} file '{target_path}'.",
+        )
+
+
 def detect_repository_test_framework(
     repository_id: UUID,
     target_path: str,
@@ -233,6 +271,239 @@ def detect_repository_test_framework(
     )
 
     # Validate explicit framework override against target language and project dependencies
+    if requested_framework is not None:
+        if is_python_target and requested_framework in ("jest", "vitest"):
+            raise APIError(
+                400,
+                ErrorCode.UNSUPPORTED_TARGET,
+                f"Cannot generate '{requested_framework}' tests for Python file '{target_path}'. "
+                "Supported Python frameworks are 'pytest' and 'unittest'.",
+            )
+        if is_js_ts_target and requested_framework in ("pytest", "unittest"):
+            raise APIError(
+                400,
+                ErrorCode.UNSUPPORTED_TARGET,
+                f"Cannot generate '{requested_framework}' tests for {raw_detection.language} file '{target_path}'.",
+            )
+        if is_js_ts_target and requested_framework in ("jest", "vitest") and file_list:
+            if (
+                raw_detection.status == "UNSUPPORTED_FRAMEWORK"
+                and requested_framework not in raw_detection.candidate_frameworks
+            ):
+                raise APIError(
+                    400,
+                    ErrorCode.UNSUPPORTED_TARGET,
+                    f"Repository is configured for '{raw_detection.framework}', not '{requested_framework}'. "
+                    + " ".join(raw_detection.warnings),
+                )
+
+    detection = detector.detect(
+        repo_root=None,
+        target_file=target_path,
+        file_list=file_list if file_list else [target_path],
+        preferred_framework=requested_framework,
+    )
+
+    if not detection.is_supported or detection.framework not in ("pytest", "unittest", "jest", "vitest"):
+        reason = (
+            "; ".join(detection.warnings)
+            or detection.ambiguity_reason
+            or f"Unsupported test framework '{detection.framework}' for '{target_path}'."
+        )
+        raise APIError(
+            400,
+            ErrorCode.UNSUPPORTED_TARGET,
+            reason,
+        )
+
+    return detection, manifest_contents, all_repo_files
+
+
+async def detect_repository_test_framework_async(
+    repository_id: UUID,
+    target_path: str,
+    requested_framework: SupportedTestFramework | None,
+    db: Session | Any,
+    *,
+    user_id: UUID | str | None = None,
+    preloaded_repo_files: list[RepositoryFile] | None = None,
+    preloaded_repo: Any = None,
+    github_source_service: Any = None,
+) -> tuple[FrameworkDetectionResult, dict[str, str], list[RepositoryFile]]:
+    """Async framework & manifest detection backed by shared ``SourceResolver`` (DB chunks + GitHub fallback)."""
+    from app.core.database import run_db
+    from app.services.source_resolver import SourceResolver
+
+    if (
+        getattr(db, "_is_mock_db", None) is True
+        or not hasattr(db, "query")
+        or not hasattr(db, "execute")
+        or type(db).__module__.startswith("unittest.mock")
+    ):
+        return await run_db(
+            db,
+            detect_repository_test_framework,
+            repository_id,
+            target_path,
+            requested_framework,
+            db,
+            preloaded_repo_files=preloaded_repo_files,
+        )
+
+    all_repo_files: list[RepositoryFile] = (
+        list(preloaded_repo_files) if preloaded_repo_files is not None else []
+    )
+    if preloaded_repo_files is None:
+        def _query_files() -> list[RepositoryFile]:
+            try:
+                return (
+                    db.query(RepositoryFile)
+                    .filter(RepositoryFile.repository_id == repository_id)
+                    .order_by(RepositoryFile.path)
+                    .all()
+                )
+            except Exception:
+                return []
+
+        all_repo_files = await run_db(db, _query_files)
+
+    file_list = [f.path for f in all_repo_files]
+    manifest_contents: dict[str, str] = {}
+
+    interesting_names = {
+        "pytest.ini",
+        "pyproject.toml",
+        "setup.cfg",
+        "tox.ini",
+        "requirements.txt",
+        "Pipfile",
+        "package.json",
+        "jest.config.js",
+        "jest.config.ts",
+        "jest.config.mjs",
+        "jest.config.json",
+        "vitest.config.js",
+        "vitest.config.ts",
+        "vitest.config.mjs",
+        "vitest.config.json",
+        "vite.config.js",
+        "vite.config.ts",
+        "vite.config.mjs",
+        "tsconfig.json",
+        "conftest.py",
+    }
+
+    candidate_records: list[RepositoryFile] = []
+    test_file_samples_selected = 0
+    for f_rec in all_repo_files:
+        base_name = os.path.basename(f_rec.path)
+        is_manifest = base_name in interesting_names
+        is_py_test = base_name.endswith(".py") and (
+            base_name.startswith("test_") or base_name.endswith("_test.py")
+        )
+        is_js_test = any(
+            base_name.endswith(s)
+            for s in (
+                ".test.ts",
+                ".spec.ts",
+                ".test.tsx",
+                ".spec.tsx",
+                ".test.js",
+                ".spec.js",
+                ".test.jsx",
+                ".spec.jsx",
+            )
+        )
+        if is_manifest or ((is_py_test or is_js_test) and test_file_samples_selected < 8):
+            candidate_records.append(f_rec)
+            if is_py_test or is_js_test:
+                test_file_samples_selected += 1
+
+    resolver = SourceResolver(db, github_source_service=github_source_service)
+    effective_user_id = user_id or getattr(preloaded_repo, "user_id", None)
+
+    if candidate_records:
+        for f_rec in candidate_records:
+            if effective_user_id is not None:
+                res = await resolver.read(
+                    repository_id,
+                    f_rec.path,
+                    user_id=effective_user_id,
+                    allow_github_fallback=True,
+                    preloaded_repo=preloaded_repo,
+                    preloaded_file=f_rec,
+                )
+                if res.ok and res.content:
+                    manifest_contents[f_rec.path] = res.content
+                    continue
+            fallback_txt = await run_db(db, _reconstruct_file_text, db, repository_id, f_rec)
+            if fallback_txt:
+                manifest_contents[f_rec.path] = fallback_txt
+    elif not all_repo_files and effective_user_id is not None:
+        # Completely unindexed chunkless repo: probe language-specific root manifests via GitHub fallback
+        ext_probe = os.path.splitext(target_path)[1].lower()
+        if ext_probe == ".py":
+            probe_paths = ("pyproject.toml", "pytest.ini", "setup.cfg", "requirements.txt", "conftest.py")
+        elif ext_probe in (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"):
+            probe_paths = (
+                "package.json",
+                "jest.config.js",
+                "jest.config.ts",
+                "jest.config.json",
+                "vitest.config.ts",
+                "vitest.config.js",
+            )
+        else:
+            probe_paths = ()
+
+        for probe_path in probe_paths:
+            res = await resolver.read(
+                repository_id,
+                probe_path,
+                user_id=effective_user_id,
+                allow_github_fallback=True,
+                preloaded_repo=preloaded_repo,
+            )
+            if res.ok and res.content:
+                resolved_p = res.file_path or probe_path
+                manifest_contents[resolved_p] = res.content
+                if resolved_p not in file_list:
+                    file_list.append(resolved_p)
+
+    if target_path and target_path not in file_list:
+        file_list.append(target_path)
+
+    detector = FrameworkDetector(repo_root=None)
+    detector._read_file = lambda _root, rel_path: manifest_contents.get(  # type: ignore[method-assign]
+        rel_path.replace("\\", "/").lstrip("/"), ""
+    )
+
+    raw_detection = detector.detect(
+        repo_root=None,
+        target_file=target_path,
+        file_list=file_list if file_list else [target_path],
+        preferred_framework=None,
+    )
+
+    ext = os.path.splitext(target_path)[1].lower()
+    static_extensions = {
+        ".html", ".htm", ".css", ".scss", ".sass", ".less",
+        ".md", ".markdown", ".txt", ".json", ".xml", ".yaml", ".yml",
+        ".svg", ".png", ".jpg", ".jpeg", ".gif", ".ico", ".pdf",
+    }
+    if ext in static_extensions:
+        raise APIError(
+            400,
+            ErrorCode.UNSUPPORTED_TARGET,
+            f"File '{target_path}' ({ext}) is a static markup or document file, not a testable code module. Unit test generation is supported for Python (.py), TypeScript (.ts, .tsx), and JavaScript (.js, .jsx) files.",
+        )
+
+    is_python_target = ext == ".py" or raw_detection.language == "Python"
+    is_js_ts_target = ext in (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs") or raw_detection.language in (
+        "TypeScript",
+        "JavaScript",
+    )
+
     if requested_framework is not None:
         if is_python_target and requested_framework in ("jest", "vitest"):
             raise APIError(
@@ -591,13 +862,17 @@ def validate_and_sanitize_generated_tests(
             )
         )
 
-    if not grounded_sources and resolved.file_record is not None:
+    if not grounded_sources and (resolved.file_record is not None or resolved.source_provenance == "github_fallback"):
         grounded_sources.append(
             AnalysisSourceReference(
                 repository_id=str(repository_id),
                 file_path=resolved.target.path,
                 start_line=resolved.target.start_line or 1,
-                end_line=resolved.target.end_line or (resolved.file_record.line_count or 1),
+                end_line=resolved.target.end_line or (
+                    (resolved.file_record.line_count if resolved.file_record else None)
+                    or resolved.indexed_paths.get(resolved.target.path)
+                    or 1
+                ),
                 revision=resolved.revision,
                 symbol_name=resolved.target.symbol,
             )

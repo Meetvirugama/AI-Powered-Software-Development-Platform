@@ -8,11 +8,12 @@ and domain exceptions used throughout retrieval and vector storage pipelines.
 
 from __future__ import annotations
 
-from abc import ABC, abstractmethod
-from collections.abc import Sequence
-from enum import StrEnum
 import math
 import struct
+import time
+from abc import ABC, abstractmethod
+from collections.abc import Callable, Sequence
+from enum import StrEnum
 from typing import Any, Self
 
 from pydantic import BaseModel, model_validator
@@ -164,6 +165,118 @@ class InvalidVectorError(EmbeddingError, ValueError):
         provider: str | None = None,
     ) -> None:
         EmbeddingError.__init__(self, message, retryable=False, status_code=None, provider=provider)
+
+
+class CircuitState(StrEnum):
+    """Circuit breaker states for embedding provider resilience."""
+
+    CLOSED = "CLOSED"
+    OPEN = "OPEN"
+    HALF_OPEN = "HALF_OPEN"
+
+
+class EmbeddingCircuitBreaker:
+    """
+    Lightweight process-local circuit breaker for embedding providers.
+
+    Transitions:
+    - CLOSED -> OPEN after `failure_threshold` consecutive retryable failures.
+    - OPEN -> HALF_OPEN once `cooldown_seconds` elapses, permitting 1 probe call.
+    - HALF_OPEN -> CLOSED on probe success, or OPEN on probe failure.
+    """
+
+    def __init__(
+        self,
+        *,
+        failure_threshold: int = 5,
+        cooldown_seconds: float = 45.0,
+        provider: str = "gemini",
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        if failure_threshold <= 0:
+            raise ValueError(f"failure_threshold must be positive, got {failure_threshold}")
+        if cooldown_seconds <= 0:
+            raise ValueError(f"cooldown_seconds must be positive, got {cooldown_seconds}")
+        self.failure_threshold = failure_threshold
+        self.cooldown_seconds = cooldown_seconds
+        self.provider = provider
+        self._clock = clock
+        self._state: CircuitState = CircuitState.CLOSED
+        self._consecutive_failures: int = 0
+        self._opened_at: float | None = None
+        self._half_open_probe_in_flight: bool = False
+
+    @property
+    def state(self) -> CircuitState:
+        if (
+            self._state == CircuitState.OPEN
+            and self._opened_at is not None
+            and (self._clock() - self._opened_at) >= self.cooldown_seconds
+        ):
+            return CircuitState.HALF_OPEN
+        return self._state
+
+    @property
+    def consecutive_failures(self) -> int:
+        return self._consecutive_failures
+
+    def before_call(self) -> bool:
+        """
+        Check whether a provider request may proceed.
+
+        Returns True if this call is acting as the single HALF_OPEN probe.
+        Raises ProviderUnavailableError when OPEN or when a HALF_OPEN probe is already in flight.
+        """
+        current = self.state
+        if current == CircuitState.OPEN:
+            raise ProviderUnavailableError(
+                f"{self.provider.capitalize()} embedding circuit breaker is open; failing fast to avoid retry storm.",
+                status_code=503,
+                provider=self.provider,
+            )
+        if current == CircuitState.HALF_OPEN:
+            if self._half_open_probe_in_flight:
+                raise ProviderUnavailableError(
+                    f"{self.provider.capitalize()} embedding circuit breaker is half-open with a probe in flight.",
+                    status_code=503,
+                    provider=self.provider,
+                )
+            self._state = CircuitState.HALF_OPEN
+            self._half_open_probe_in_flight = True
+            return True
+        return False
+
+    def record_success(self) -> None:
+        """Reset failure count and close the circuit."""
+        self._state = CircuitState.CLOSED
+        self._consecutive_failures = 0
+        self._opened_at = None
+        self._half_open_probe_in_flight = False
+
+    def record_failure(self) -> CircuitState:
+        """Record a transient/provider failure and open circuit if threshold is reached."""
+        self._half_open_probe_in_flight = False
+        if self._state == CircuitState.HALF_OPEN:
+            self._state = CircuitState.OPEN
+            self._opened_at = self._clock()
+            self._consecutive_failures = max(self._consecutive_failures + 1, self.failure_threshold)
+            return self._state
+
+        self._consecutive_failures += 1
+        if self._consecutive_failures >= self.failure_threshold:
+            self._state = CircuitState.OPEN
+            self._opened_at = self._clock()
+        return self._state
+
+    def release_probe(self) -> None:
+        """Release an in-flight HALF_OPEN probe if aborted by cancellation or non-transient error."""
+        if self._half_open_probe_in_flight:
+            self._half_open_probe_in_flight = False
+            if self._state == CircuitState.HALF_OPEN:
+                # Keep opened_at so another probe may run without getting stuck
+                self._state = CircuitState.OPEN
+                if self._opened_at is None:
+                    self._opened_at = self._clock() - self.cooldown_seconds
 
 
 def l2_normalize_vector(

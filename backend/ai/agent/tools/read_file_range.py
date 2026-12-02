@@ -53,15 +53,49 @@ TOOL_PARAMETERS = {
 }
 
 
-def _chunks_cover_span(chunks: list[Any], start_line: int, end_line: int) -> bool:
-    """Return True if at least one chunk overlaps `[start_line..end_line]`."""
+def _chunks_cover_span(
+    chunks: list[Any],
+    start_line: int,
+    end_line: int,
+    *,
+    total_lines: int | None = None,
+) -> bool:
+    """Return True if chunks contiguously cover `[start_line..end_line]` (allowing <=2 blank lines between chunks)."""
+    intervals: list[tuple[int, int]] = []
     for c in chunks:
         s_ln = getattr(c, "start_line", None)
         e_ln = getattr(c, "end_line", None)
-        if isinstance(s_ln, int) and isinstance(e_ln, int):
-            if e_ln >= start_line and s_ln <= end_line:
-                return True
-    return False
+        if isinstance(s_ln, int) and isinstance(e_ln, int) and s_ln > 0 and e_ln >= s_ln:
+            intervals.append((s_ln, e_ln))
+    if not intervals:
+        return False
+
+    intervals.sort(key=lambda pair: (pair[0], pair[1]))
+    merged: list[list[int]] = []
+    for s_ln, e_ln in intervals:
+        if not merged or s_ln > merged[-1][1] + 1:
+            merged.append([s_ln, e_ln])
+        elif e_ln > merged[-1][1]:
+            merged[-1][1] = e_ln
+
+    req_start = max(1, start_line)
+    target_end = min(end_line, total_lines) if (isinstance(total_lines, int) and total_lines > 0) else end_line
+    if target_end < req_start:
+        return any(s_ln <= req_start <= e_ln for s_ln, e_ln in merged)
+
+    overlapping = [(s_ln, e_ln) for s_ln, e_ln in merged if e_ln >= req_start and s_ln <= target_end]
+    if not overlapping:
+        return False
+
+    if overlapping[0][0] > req_start + 1:
+        return False
+    if overlapping[-1][1] < target_end - 1:
+        return False
+
+    for (_, prev_end), (next_start, _) in zip(overlapping, overlapping[1:]):
+        if next_start - prev_end - 1 > 2:
+            return False
+    return True
 
 
 async def run_read_file_range(
@@ -160,7 +194,12 @@ async def run_read_file_range(
                     error_message=msg,
                 )
 
-            if chunks and _chunks_cover_span(chunks, start_line, target_end):
+            if chunks and _chunks_cover_span(
+                chunks,
+                start_line,
+                target_end,
+                total_lines=total_lines if total_lines > 0 else None,
+            ):
                 reconstructed = redact(
                     reconstruct_file_from_chunks(
                         chunks,
@@ -188,12 +227,14 @@ async def run_read_file_range(
                         call_id=call_id,
                         tool_name=TOOL_NAME,
                         result={
+                            "status": "ok",
                             "file_path": file_record.path,
                             "start_line": start_line,
                             "end_line": actual_end,
                             "content": reconstructed,
                             "total_file_lines": total_lines,
                             "retrieval_source": "db_chunk",
+                            "source_provenance": "db_chunk",
                         },
                         evidence=evidence,
                         is_error=False,
@@ -229,12 +270,14 @@ async def run_read_file_range(
                 call_id=call_id,
                 tool_name=TOOL_NAME,
                 result={
+                    "status": "ok",
                     "file_path": ev_path,
                     "start_line": fb.start_line,
                     "end_line": fb.end_line,
                     "content": fb.content or "",
                     "total_file_lines": fb.total_file_lines,
                     "retrieval_source": "github_fallback",
+                    "source_provenance": "github_fallback",
                 },
                 evidence=evidence,
                 is_error=False,
