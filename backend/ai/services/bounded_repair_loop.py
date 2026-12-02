@@ -23,6 +23,8 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
+from app.core.secret_redaction import redact
+
 from app.schemas.repair import (
     DiagnosedFailure,
     FailureCategory,
@@ -221,17 +223,44 @@ class BoundedRepairLoop:
             )
 
             # 1. Synthesize targeted patch with LLMRepairSynthesizer & Reflexion memory
-            patch_payload = self._synthesize_patch(
-                task_id=task_id,
-                attempt_number=current_attempts,
-                diagnosis=diagnosis,
-                patch_synthesizer=patch_synthesizer,
-                previous_hashes=previous_hashes,
-                repair_history=repair_records,
-                allowed_files=effective_allowed_files,
-                forbidden_files=forbidden_files,
-                allow_test_edits=effective_allow_test_edits,
-            )
+            try:
+                patch_payload = self._synthesize_patch(
+                    task_id=task_id,
+                    attempt_number=current_attempts,
+                    diagnosis=diagnosis,
+                    patch_synthesizer=patch_synthesizer,
+                    previous_hashes=previous_hashes,
+                    repair_history=repair_records,
+                    allowed_files=effective_allowed_files,
+                    forbidden_files=forbidden_files,
+                    allow_test_edits=effective_allow_test_edits,
+                )
+            except RuntimeError as exc:
+                # Record synthesis unavailability as a failed attempt instead of crashing the workflow.
+                err_msg = redact(str(exc))
+                logger.warning(
+                    "repair_synthesis_unavailable",
+                    extra={"task_id": task_id, "attempt": current_attempts, "error": err_msg},
+                )
+                self.workspace_manager.record_timeline_event(
+                    task_id=task_id,
+                    event_type=WorkspaceExecutionEventType.EXECUTION_FAILED,
+                    message=f"Repair synthesis failed on attempt {current_attempts}: {err_msg}",
+                    payload={"error": err_msg},
+                )
+                repair_records.append(
+                    RepairAttemptRecord(
+                        task_id=task_id,
+                        attempt_number=current_attempts,
+                        timestamp=attempt_start.isoformat(),
+                        patch_summary=f"Synthesis failed: {err_msg}",
+                        patch_hash="",
+                        test_status_before=initial_run.status,
+                        test_status_after=TestOutcomeStatus.FAILED,
+                        success=False,
+                    )
+                )
+                continue
 
             # 2. Validate patch with Dev's RepairPatchValidator (with Anti-Reward Hacking Gate)
             validation: PatchValidationResult = self.patch_validator.validate_patch(
