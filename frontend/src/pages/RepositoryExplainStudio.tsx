@@ -26,21 +26,20 @@ import { ErrorMessage } from '../components/shared/ErrorMessage';
 import { cn } from '../lib/utils';
 import type {
   SourceReference,
-  CodeExplanation,
   CodeExplanationResponse,
   ExplanationLevel,
 } from '../types/analysis';
 
 const BADGE_COLOR_MAP: Record<string, string> = {
-  imported_dependency: 'bg-blue-500/10 text-blue-400 border-blue-500/30',
-  called_dependency: 'bg-indigo-500/10 text-indigo-400 border-indigo-500/30',
-  caller: 'bg-purple-500/10 text-purple-400 border-purple-500/30',
-  type_definition: 'bg-amber-500/10 text-amber-400 border-amber-500/30',
-  database_model: 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30',
-  associated_test: 'bg-cyan-500/10 text-cyan-400 border-cyan-500/30',
-  co_change_coupled: 'bg-rose-500/10 text-rose-400 border-rose-500/30',
-  indirect_dependency: 'bg-slate-500/10 text-slate-300 border-slate-500/30',
-  semantic_match: 'bg-teal-500/10 text-teal-300 border-teal-500/30',
+  imported_dependency: 'bg-sky-500/10 text-sky-700 dark:text-sky-400 border-sky-500/25',
+  called_dependency: 'bg-teal-500/10 text-teal-700 dark:text-teal-400 border-teal-500/25',
+  caller: 'bg-muted text-foreground border-border',
+  type_definition: 'bg-amber-500/10 text-amber-700 dark:text-amber-400 border-amber-500/25',
+  database_model: 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/25',
+  associated_test: 'bg-cyan-500/10 text-cyan-700 dark:text-cyan-400 border-cyan-500/25',
+  co_change_coupled: 'bg-rose-500/10 text-rose-700 dark:text-rose-400 border-rose-500/25',
+  indirect_dependency: 'bg-muted text-muted-foreground border-border',
+  semantic_match: 'bg-teal-500/10 text-teal-700 dark:text-teal-400 border-teal-500/25',
 };
 
 export function RepositoryExplainStudio() {
@@ -48,13 +47,12 @@ export function RepositoryExplainStudio() {
   const navigate = useNavigate();
 
   const repoId = id ?? '';
-  const { data: filesData, isLoading: filesLoading } = useRepositoryFiles(repoId, 1, 500);
+  const { data: filesData, isLoading: filesLoading, isError: filesError, error: filesErrorData } = useRepositoryFiles(repoId, 1, 500);
   const files = useMemo(() => filesData?.items ?? [], [filesData]);
 
   const [historyOpen, setHistoryOpen] = useState(false);
   const [activeSourceReference, setActiveSourceReference] = useState<SourceReference | null>(null);
-  const [explanationResult, setExplanationResult] = useState<CodeExplanation | null>(null);
-  const [runId, setRunId] = useState<string | null>(null);
+  const [result, setResult] = useState<Pick<CodeExplanationResponse, 'explanation' | 'target' | 'run_id'> | null>(null);
   const [activeMobileTab, setActiveMobileTab] = useState<'source' | 'results'>('source');
   const [explanationLevel, setExplanationLevel] = useState<ExplanationLevel>('detailed');
   const [explainAtDepth, setExplainAtDepth] = useState<boolean>(false);
@@ -64,7 +62,7 @@ export function RepositoryExplainStudio() {
   const [customSelectedFiles, setCustomSelectedFiles] = useState<string[]>([]);
   const [fileSearchQuery, setFileSearchQuery] = useState('');
   const [showSearchDropdown, setShowSearchDropdown] = useState(false);
-  const [contextPanelExpanded, setContextPanelExpanded] = useState(true);
+  const [contextPanelExpanded, setContextPanelExpanded] = useState(false);
 
   const {
     selectedFile,
@@ -75,8 +73,7 @@ export function RepositoryExplainStudio() {
     handleTargetChange,
   } = useStudioFile(files, () => {
     setActiveSourceReference(null);
-    setExplanationResult(null);
-    setRunId(null);
+    setResult(null);
     setUserSelectedRelatedPaths(null);
     setCustomSelectedFiles([]);
   });
@@ -99,17 +96,20 @@ export function RepositoryExplainStudio() {
   // Explain mutation
   const explainMutation = useExplainCode(repoId, {
     onSuccess: (data: CodeExplanationResponse) => {
-      setExplanationResult(data.explanation);
-      setRunId(data.run_id);
+      setResult(data);
+      setActiveMobileTab('results');
+    },
+    onError: () => {
       setActiveMobileTab('results');
     },
   });
 
   const handleRunExplain = useCallback(() => {
     if (!selectedFile || explainMutation.isPending) return;
+    setActiveMobileTab('results');
 
     const allSelected = Array.from(
-      new Set([...Array.from(selectedRelatedPaths), ...customSelectedFiles])
+      new Set([...selectedRelatedPaths, ...customSelectedFiles])
     );
 
     const isDeep = explainAtDepth || explanationLevel === 'deep_technical';
@@ -174,7 +174,7 @@ export function RepositoryExplainStudio() {
   // Search filtered files for dropdown
   const filteredRepoFiles = useMemo(() => {
     if (!fileSearchQuery.trim()) return [];
-    const q = fileSearchQuery.toLowerCase();
+    const q = fileSearchQuery.trim().toLowerCase();
     return files
       .filter(
         (f) =>
@@ -209,9 +209,9 @@ export function RepositoryExplainStudio() {
   };
 
   const handleAskFollowUp = (question?: string) => {
-    if (!selectedFile) return;
+    if (!result) return;
     const qParam = question ? `&prompt=${encodeURIComponent(question)}` : '';
-    navigate(`/app/repositories/${repoId}/chat?file=${encodeURIComponent(selectedFile.path)}${qParam}`);
+    navigate(`/app/repositories/${repoId}/chat?file=${encodeURIComponent(result.target.path)}${qParam}`);
   };
 
   return (
@@ -281,6 +281,7 @@ export function RepositoryExplainStudio() {
       sourcePanel={
         selectedFile ? (
           <CodeViewer
+            key={selectedFile.id}
             repositoryId={repoId}
             file={selectedFile}
             activeTarget={activeTarget}
@@ -294,6 +295,16 @@ export function RepositoryExplainStudio() {
             }}
             isAnalyzing={explainMutation.isPending}
           />
+        ) : filesError ? (
+          <div className="flex-1 flex items-center justify-center p-8">
+            <ErrorMessage
+              message={
+                filesErrorData instanceof Error
+                  ? filesErrorData.message
+                  : 'Could not load repository files.'
+              }
+            />
+          </div>
         ) : (
           <div className="flex-1 flex items-center justify-center p-8 text-center text-muted-foreground text-xs">
             Select a file to inspect its source code.
@@ -313,7 +324,7 @@ export function RepositoryExplainStudio() {
                   <span className="font-semibold text-xs text-foreground truncate">
                     Repository Intelligence Context
                   </span>
-                  <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/30 shrink-0">
+                  <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border border-emerald-500/25 shrink-0">
                     Indexed
                   </span>
                 </div>
@@ -341,12 +352,12 @@ export function RepositoryExplainStudio() {
                       {selectedFile.path}
                     </span>
                     {activeTarget.symbol && (
-                      <span className="font-mono text-indigo-400 bg-indigo-500/10 px-1.5 py-0.5 rounded border border-indigo-500/20">
+                      <span className="font-mono text-foreground bg-muted px-1.5 py-0.5 rounded border border-border">
                         ::{activeTarget.symbol}
                       </span>
                     )}
                     {activeTarget.start_line && activeTarget.end_line && (
-                      <span className="font-mono text-slate-400 bg-slate-500/10 px-1 py-0.5 rounded">
+                      <span className="font-mono text-muted-foreground bg-muted px-1 py-0.5 rounded">
                         L{activeTarget.start_line}–{activeTarget.end_line}
                       </span>
                     )}
@@ -370,7 +381,7 @@ export function RepositoryExplainStudio() {
                           const isChecked = selectedRelatedPaths.has(df.path);
                           const badgeColor =
                             BADGE_COLOR_MAP[df.relation] ||
-                            'bg-slate-500/10 text-slate-300 border-slate-500/30';
+                            'bg-muted text-muted-foreground border-border';
                           return (
                             <label
                               key={df.path}
@@ -499,8 +510,8 @@ export function RepositoryExplainStudio() {
               <div className="h-12 w-12 rounded-full bg-primary/10 border border-primary/20 flex items-center justify-center text-primary animate-pulse">
                 <Sparkles className="h-6 w-6 animate-spin" />
               </div>
-              <h3 className="text-sm font-semibold text-foreground">
-                Synthesizing repository intelligence...
+              <h3 className="text-sm font-semibold text-foreground" aria-live="polite">
+                {explainMutation.stageMessage || 'Synthesizing repository intelligence...'}
               </h3>
               <p className="text-xs text-muted-foreground max-w-sm">
                 Evaluating selected code with {totalSelectedCount} contextual repository files,
@@ -511,16 +522,16 @@ export function RepositoryExplainStudio() {
             <div className="p-4">
               <ErrorMessage error={explainMutation.error} />
             </div>
-          ) : explanationResult ? (
+          ) : result ? (
             <div className="space-y-4">
               <div className="flex items-center justify-between pb-3 border-b border-border">
                 <div className="flex items-center gap-2">
                   <span className="px-2 py-0.5 rounded text-[11px] font-mono bg-primary/10 text-primary border border-primary/20">
                     Repository Intelligence Grounded
                   </span>
-                  {runId && (
+                  {result.run_id && (
                     <span className="text-[10px] text-muted-foreground font-mono">
-                      Run #{runId.slice(0, 8)}
+                      Run #{result.run_id.slice(0, 8)}
                     </span>
                   )}
                 </div>
@@ -536,8 +547,8 @@ export function RepositoryExplainStudio() {
               </div>
 
               <ExplanationResultView
-                explanation={explanationResult}
-                targetFilePath={selectedFile?.path}
+                explanation={result.explanation}
+                targetFilePath={result.target.path}
                 activeSourceReference={activeSourceReference}
                 onSelectSourceReference={handleSelectSourceReference}
                 onAskFollowUp={handleAskFollowUp}
@@ -589,9 +600,8 @@ export function RepositoryExplainStudio() {
             if (runFile && runFile.path !== selectedFile?.path) {
               handleSelectFile(runFile, { preserveResults: true });
             }
-            setExplanationResult(explanation);
+            setResult({ explanation, target, run_id: run });
             handleTargetChange(target);
-            setRunId(run);
             setActiveMobileTab('results');
             setHistoryOpen(false);
           }}

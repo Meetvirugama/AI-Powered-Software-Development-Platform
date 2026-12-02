@@ -21,6 +21,7 @@ team_rules.md:
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import math
 import re
@@ -106,27 +107,31 @@ async def _apply_adaptive_hnsw(
 
 _VECTOR_SEARCH_SQL = text(
     """
+    WITH top_hits AS (
+        SELECT
+            id,
+            repository_id,
+            file_id,
+            symbol_id,
+            content,
+            token_count,
+            start_line,
+            end_line,
+            content_hash,
+            (embedding <=> CAST(:query_vec AS vector)) AS distance,
+            COALESCE(metadata->>'file_path', '') AS file_path
+        FROM code_chunks
+        WHERE repository_id = :repository_id
+          AND embedding IS NOT NULL
+        ORDER BY embedding <=> CAST(:query_vec AS vector)
+        LIMIT :top_k
+    )
     SELECT
-        id,
-        repository_id,
-        file_id,
-        symbol_id,
-        content,
-        token_count,
-        start_line,
-        end_line,
-        content_hash,
-        (embedding <=> CAST(:query_vec AS vector)) AS distance,
-        COALESCE(metadata->>'file_path', '') AS file_path,
-        COALESCE(
-            (SELECT cs.importance_score FROM code_symbols cs WHERE cs.id = code_chunks.symbol_id),
-            0.0
-        ) AS importance_score
-    FROM code_chunks
-    WHERE repository_id = :repository_id
-      AND embedding IS NOT NULL
-    ORDER BY embedding <=> CAST(:query_vec AS vector)
-    LIMIT :top_k
+        th.*,
+        COALESCE(cs.importance_score, 0.0) AS importance_score
+    FROM top_hits th
+    LEFT JOIN code_symbols cs ON cs.id = th.symbol_id
+    ORDER BY th.distance ASC
     """
 )
 
@@ -156,7 +161,8 @@ def _vec_to_pg_literal(vector: list[float], expected_dim: int | None = None) -> 
     for i, v in enumerate(vector):
         if not math.isfinite(v):
             raise ValueError(f"Vector contains non-finite value at index {i}: {v}")
-    return "[" + ",".join(str(v) for v in vector) + "]"
+    vec_list = vector if isinstance(vector, list) else list(vector)
+    return json.dumps(vec_list, separators=(",", ":"))
 
 
 def _row_to_chunk(row: object, score: float) -> CodeChunk:

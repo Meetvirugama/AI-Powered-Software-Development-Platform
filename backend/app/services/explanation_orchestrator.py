@@ -22,7 +22,7 @@ import logging
 import os
 from pathlib import Path
 import re
-from typing import Any
+from typing import Any, Literal, NoReturn
 from uuid import UUID
 
 _DEFAULT_TIKTOKEN_CACHE = Path(__file__).resolve().parents[3] / ".venv" / "data-gym-cache"
@@ -112,6 +112,33 @@ class ResolvedExplanationTarget:
     call_graph_depth_expanded: bool = False
     expanded_callers: list[str] = field(default_factory=list)
     expanded_callees: list[str] = field(default_factory=list)
+    source_provenance: Literal["db_chunk", "github_fallback", "none"] | None = None
+    source_resolution_status: str | None = None
+    source_error_message: str | None = None
+    static_scan_content: str | None = None
+
+
+def raise_api_error_for_source_resolution(
+    res: Any,
+    *,
+    target_path: str | None = None,
+) -> NoReturn:
+    """Translate a failed ``SourceResolutionResult`` into an actionable ``APIError``."""
+    status = str(getattr(res, "status", "retrieval_error") or "retrieval_error")
+    path_label = target_path or getattr(res, "file_path", "") or "target file"
+    msg = getattr(res, "error_message", None) or f"Source code unavailable for '{path_label}' ({status})."
+
+    if status in ("invalid_path", "invalid_range", "line_range_out_of_bounds"):
+        raise APIError(400, ErrorCode.INVALID_REQUEST, msg)
+    if status == "file_not_found":
+        raise APIError(404, ErrorCode.FILE_NOT_FOUND, msg)
+    if status == "unauthorized":
+        raise APIError(404, ErrorCode.REPOSITORY_NOT_FOUND, msg)
+    if status == "ambiguous_path":
+        raise APIError(422, ErrorCode.INVALID_REQUEST, msg)
+    if status == "binary_file":
+        raise APIError(422, ErrorCode.UNSUPPORTED_TARGET, msg)
+    raise APIError(503, ErrorCode.SERVICE_UNAVAILABLE, msg, retryable=True)
 
 
 def resolve_target_and_build_context(
@@ -459,8 +486,11 @@ def resolve_target_and_build_context(
                             .all()
                         )
                         file_id_to_path = {r.id: r.path for r in file_id_rows}
-                    except Exception:
-                        pass
+                    except Exception as lookup_exc:
+                        logger.debug(
+                            "explanation_neighbor_file_lookup_failed",
+                            extra={"error": str(lookup_exc)},
+                        )
                 # Sort neighbors by importance_score descending
                 neighbor_syms.sort(
                     key=lambda s: float(getattr(s, "importance_score", 0.0) or 0.0),
@@ -681,8 +711,13 @@ def resolve_target_and_build_context(
     )
 
     effective_budget = payload.options.max_context_tokens
+    from app.core.config import settings
+    is_groq = (getattr(settings, "ai_primary_provider", "") or "").lower() == "groq"
     if deep_mode and effective_budget == 4_000:
-        effective_budget = 6_500
+        # On Groq on-demand tier, TPM limit is 8000 tokens/min; cap context at 3200 tokens
+        effective_budget = 3_200 if is_groq else 6_500
+    elif is_groq and effective_budget > 3_500:
+        effective_budget = 3_500
 
     intelligence_ctx = ContextBuilder().build_intelligence_context(
         target=target_snippet,
@@ -711,6 +746,695 @@ def resolve_target_and_build_context(
         call_graph_depth_expanded=deep_mode,
         expanded_callers=expanded_callers,
         expanded_callees=expanded_callees,
+    )
+
+
+async def resolve_target_and_build_context_async(
+    repository_id: UUID,
+    repo: Repository | Any,
+    payload: ExplainCodeRequest,
+    db: Session | Any,
+    *,
+    user_id: UUID | str | None = None,
+    github_source_service: Any = None,
+) -> ResolvedExplanationTarget:
+    """Async counterpart of ``resolve_target_and_build_context`` backed by shared ``SourceResolver``."""
+    from app.core.database import run_db
+    from app.services.source_resolver import SourceResolver
+
+    safe_path = require_safe_repo_path(payload.target.path)
+    target = payload.target.model_copy(update={"path": safe_path})
+    revision = target.revision or getattr(repo, "default_branch", None) or "main"
+    missing_context: list[str] = []
+    deep_mode = is_explain_at_depth_enabled(payload)
+
+    # Preserve mock-DB / unit-test fast path (`db = object()` or `_is_mock_db=True`)
+    if getattr(db, "_is_mock_db", None) is True or not hasattr(db, "query"):
+        return resolve_target_and_build_context(repository_id, repo, payload, db)
+
+    # Custom fake DBs without SQLAlchemy `.execute` or `unittest.mock` objects keep sync path
+    if not hasattr(db, "execute") or type(db).__module__.startswith("unittest.mock"):
+        return await run_db(db, resolve_target_and_build_context, repository_id, repo, payload, db)
+
+    effective_user_id = user_id or getattr(repo, "user_id", None)
+    resolver = SourceResolver(db, github_source_service=github_source_service)
+
+    try:
+        path_info = await resolver.resolve_path_metadata(
+            repository_id,
+            safe_path,
+            user_id=effective_user_id,
+            check_ownership=True,
+            preloaded_repo=repo,
+        )
+    except Exception as exc:
+        logger.error(
+            "resolve_target_db_error",
+            extra={"repository_id": str(repository_id), "path": safe_path, "error": str(exc)},
+        )
+        raise APIError(
+            503,
+            ErrorCode.SERVICE_UNAVAILABLE,
+            "Database service is temporarily unavailable during target resolution.",
+            retryable=True,
+        ) from exc
+
+    if path_info.repo_record is None:
+        raise APIError(
+            404,
+            ErrorCode.REPOSITORY_NOT_FOUND,
+            "Repository does not exist or you do not have access.",
+        )
+
+    if path_info.is_ambiguous:
+        raise APIError(
+            422,
+            ErrorCode.INVALID_REQUEST,
+            (
+                f"Target path '{safe_path}' is ambiguous and matches multiple repository files: "
+                + ", ".join(path_info.ambiguity_candidates)
+            ),
+        )
+
+    file_record = path_info.file_record
+    resolved_path = path_info.resolved_path or safe_path
+    target = target.model_copy(update={"path": resolved_path})
+
+    if file_record is not None and (file_record.size_bytes or 0) > MAX_ANALYZABLE_FILE_BYTES:
+        raise APIError(
+            413,
+            ErrorCode.PAYLOAD_TOO_LARGE,
+            "Target file exceeds the maximum analyzable size limit (1 MB).",
+        )
+
+    def _load_db_metadata() -> tuple[dict[str, int], list[CodeSymbol], bool]:
+        try:
+            path_rows = (
+                db.query(RepositoryFile.path, RepositoryFile.line_count)
+                .filter(RepositoryFile.repository_id == repository_id)
+                .all()
+            )
+            paths_map = {r.path: (r.line_count or 0) for r in path_rows}
+        except Exception:
+            paths_map = {resolved_path: (file_record.line_count or 0)} if file_record is not None else {}
+
+        has_any_chunks = False
+        try:
+            has_any_chunks = (
+                db.query(CodeChunk.id)
+                .filter(CodeChunk.repository_id == repository_id)
+                .first()
+                is not None
+            )
+        except Exception:
+            has_any_chunks = False
+
+        syms: list[CodeSymbol] = []
+        if file_record is not None:
+            syms = (
+                db.query(CodeSymbol)
+                .filter(
+                    CodeSymbol.repository_id == repository_id,
+                    CodeSymbol.file_id == file_record.id,
+                )
+                .order_by(CodeSymbol.start_line)
+                .all()
+            )
+        return paths_map, syms, has_any_chunks
+
+    try:
+        indexed_paths, file_symbols, has_any_chunks = await run_db(db, _load_db_metadata)
+    except Exception as exc:
+        logger.error(
+            "resolve_symbols_db_error",
+            extra={"repository_id": str(repository_id), "path": resolved_path, "error": str(exc)},
+        )
+        raise APIError(
+            503,
+            ErrorCode.SERVICE_UNAVAILABLE,
+            "Database service is temporarily unavailable while loading file symbols.",
+            retryable=True,
+        ) from exc
+
+    resolved_symbol: CodeSymbol | None = None
+    if target.symbol and file_symbols:
+        matching_symbols = [s for s in file_symbols if s.name == target.symbol]
+        if target.start_line is not None and len(matching_symbols) > 1:
+            matching_symbols = [
+                s for s in matching_symbols if s.start_line <= target.start_line <= s.end_line
+            ] or matching_symbols
+        if matching_symbols:
+            resolved_symbol = matching_symbols[0]
+            if target.start_line is None:
+                target.start_line = resolved_symbol.start_line
+            if target.end_line is None:
+                target.end_line = resolved_symbol.end_line
+        elif target.type == "symbol":
+            raise APIError(
+                404,
+                ErrorCode.RESOURCE_NOT_FOUND,
+                f"Symbol '{target.symbol}' was not found in '{resolved_path}'.",
+            )
+        else:
+            missing_context.append(
+                f"Symbol '{target.symbol}' could not be resolved from the AST index; using file/line range context."
+            )
+
+    if file_record is not None:
+        line_count = file_record.line_count or 0
+        if line_count > 0:
+            if target.start_line is not None and target.start_line > line_count:
+                raise APIError(
+                    400,
+                    ErrorCode.INVALID_REQUEST,
+                    f"start_line ({target.start_line}) exceeds file line count ({line_count}).",
+                )
+            if target.end_line is not None and target.end_line > line_count:
+                raise APIError(
+                    400,
+                    ErrorCode.INVALID_REQUEST,
+                    f"end_line ({target.end_line}) exceeds file line count ({line_count}).",
+                )
+
+    sync_status_raw = getattr(path_info.repo_record, "sync_status", None)
+    sync_status_val = getattr(sync_status_raw, "value", sync_status_raw)
+    if file_record is None and not indexed_paths and sync_status_val == "SYNCING":
+        raise APIError(
+            409,
+            ErrorCode.CONFLICT,
+            f"Repository indexing is in progress or not yet synced (status: {sync_status_val}). Please wait for indexing to complete.",
+        )
+
+    src_res = await resolver.read(
+        repository_id,
+        resolved_path,
+        user_id=effective_user_id,
+        start_line=target.start_line,
+        end_line=target.end_line,
+        ref=target.revision,
+        allow_github_fallback=True,
+        preloaded_repo=path_info.repo_record,
+        preloaded_file=file_record,
+    )
+    if not src_res.ok:
+        if (
+            file_record is None
+            and has_any_chunks
+            and getattr(path_info.repo_record, "sync_status", None) == "SYNCED"
+            and src_res.status in ("file_not_found", "github_auth_failed", "github_fallback_unavailable")
+        ):
+            raise APIError(
+                404,
+                ErrorCode.FILE_NOT_FOUND,
+                f"Target file '{resolved_path}' was not found in the indexed repository.",
+            )
+        raise_api_error_for_source_resolution(src_res, target_path=resolved_path)
+
+    code_content = src_res.content or ""
+    if not code_content.strip():
+        raise APIError(
+            422,
+            ErrorCode.UNSUPPORTED_TARGET,
+            f"Target file '{src_res.file_path or resolved_path}' is empty and has no source code to explain.",
+        )
+
+    if len(code_content.encode("utf-8")) > MAX_ANALYZABLE_FILE_BYTES:
+        raise APIError(
+            413,
+            ErrorCode.PAYLOAD_TOO_LARGE,
+            "Target file exceeds the maximum analyzable size limit (1 MB).",
+        )
+
+    resolved_path = src_res.file_path or resolved_path
+    target = target.model_copy(update={"path": resolved_path})
+    total_lines = src_res.total_file_lines or len(code_content.splitlines()) or 1
+    indexed_paths[resolved_path] = max(indexed_paths.get(resolved_path, 0), total_lines)
+
+    eff_start = target.start_line or src_res.start_line or 1
+    eff_end = target.end_line or src_res.end_line or total_lines
+
+    if target.symbol and resolved_symbol is None and not file_symbols:
+        try:
+            from scanner.detector import LanguageDetector
+            from scanner.extractor import SymbolExtractor
+            from scanner.symbols import FileInfo
+
+            det_lang = (file_record.language if file_record else None) or src_res.language or LanguageDetector().detect(resolved_path)
+            f_info = FileInfo(
+                path=resolved_path,
+                size_bytes=len(code_content.encode("utf-8")),
+                language=det_lang,
+                is_binary=False,
+            )
+            extracted = SymbolExtractor().extract(f_info, code_content)
+            matched_syms = [s for s in extracted if s.name == target.symbol]
+            if matched_syms:
+                primary_sym = matched_syms[0]
+                s_ln = max(1, int(primary_sym.start_line or 1))
+                e_ln = max(s_ln, int(primary_sym.end_line or s_ln))
+                if target.start_line is None:
+                    target.start_line = s_ln
+                    eff_start = s_ln
+                if target.end_line is None:
+                    target.end_line = e_ln
+                    eff_end = e_ln
+                all_lines = code_content.splitlines()
+                if s_ln <= len(all_lines):
+                    code_content = "\n".join(all_lines[s_ln - 1 : min(e_ln, len(all_lines))])
+            elif extracted and target.type == "symbol":
+                raise APIError(
+                    404,
+                    ErrorCode.RESOURCE_NOT_FOUND,
+                    f"Symbol '{target.symbol}' was not found in '{resolved_path}'.",
+                )
+            else:
+                missing_context.append(
+                    f"Symbol '{target.symbol}' could not be resolved from the AST index; using file/line range context."
+                )
+        except APIError:
+            raise
+        except Exception:
+            missing_context.append(
+                f"Symbol '{target.symbol}' could not be resolved from the AST index; using file/line range context."
+            )
+
+    has_redacted, redacted_count, redaction_notice = detect_redacted_source_metadata(
+        redact(code_content) if code_content else ""
+    )
+
+    def _assemble_context_enrichment() -> tuple[
+        list[SymbolContext],
+        list[str],
+        list[str],
+        list[str],
+        list[str],
+        list[str],
+        list[RepositoryFile],
+        list[CodeChunk],
+        bool,
+        int,
+    ]:
+        from indexer.chunker import reconstruct_file_from_chunks
+
+        rel_sym_contexts: list[SymbolContext] = []
+        exp_callers: list[str] = []
+        exp_callees: list[str] = []
+        local_missing: list[str] = []
+        local_redacted = has_redacted
+        local_redacted_cnt = redacted_count
+
+        selected_chunks: list[CodeChunk] = []
+        if file_record is not None:
+            try:
+                all_chunks = (
+                    db.query(CodeChunk)
+                    .filter(
+                        CodeChunk.repository_id == repository_id,
+                        CodeChunk.file_id == file_record.id,
+                    )
+                    .order_by(CodeChunk.start_line)
+                    .all()
+                )
+                selected_chunks = [
+                    c for c in all_chunks if c.end_line >= eff_start and c.start_line <= eff_end
+                ] or all_chunks
+            except Exception:
+                selected_chunks = []
+
+        if payload.options.include_context:
+            in_range_symbols: list[CodeSymbol] = []
+            for sym in file_symbols:
+                if sym.end_line >= eff_start and sym.start_line <= eff_end:
+                    in_range_symbols.append(sym)
+                    if resolved_symbol and sym.id == resolved_symbol.id:
+                        continue
+                    rel_sym_contexts.append(
+                        SymbolContext(
+                            name=sym.name,
+                            kind=sym.kind,
+                            file_path=resolved_path,
+                            start_line=sym.start_line,
+                            end_line=sym.end_line,
+                            content=sym.signature or "",
+                            importance_score=float(getattr(sym, "importance_score", 0.0) or 0.0),
+                        )
+                    )
+
+            seed_symbols: list[CodeSymbol] = (
+                [resolved_symbol]
+                if resolved_symbol is not None
+                else (in_range_symbols[:8] if deep_mode else [])
+            )
+            seed_ids = [s.id for s in seed_symbols if getattr(s, "id", None) is not None]
+            if seed_ids:
+                try:
+                    edge_limit = 30 if deep_mode else 15
+                    edges: list[SymbolEdge] = (
+                        db.query(SymbolEdge)
+                        .filter(
+                            SymbolEdge.repository_id == repository_id,
+                            SymbolEdge.source_symbol_id.in_(seed_ids)
+                            | SymbolEdge.target_symbol_id.in_(seed_ids),
+                        )
+                        .limit(edge_limit)
+                        .all()
+                    )
+                    seed_id_set = set(seed_ids)
+                    caller_ids: set[Any] = set()
+                    callee_ids: set[Any] = set()
+                    unresolved_callee_names: list[str] = []
+                    for e in edges:
+                        if e.target_symbol_id in seed_id_set and e.source_symbol_id not in seed_id_set and e.source_symbol_id is not None:
+                            caller_ids.add(e.source_symbol_id)
+                        if e.source_symbol_id in seed_id_set:
+                            if e.target_symbol_id is not None and e.target_symbol_id not in seed_id_set:
+                                callee_ids.add(e.target_symbol_id)
+                            elif getattr(e, "target_name", None):
+                                t_name = str(e.target_name).strip()
+                                if t_name and t_name not in unresolved_callee_names:
+                                    unresolved_callee_names.append(t_name)
+
+                    neighbor_ids = caller_ids | callee_ids
+                    neighbor_syms: list[CodeSymbol] = []
+                    if neighbor_ids:
+                        neighbor_syms = (
+                            db.query(CodeSymbol)
+                            .filter(
+                                CodeSymbol.repository_id == repository_id,
+                                CodeSymbol.id.in_(neighbor_ids),
+                            )
+                            .all()
+                        )
+                    if deep_mode and unresolved_callee_names:
+                        named_callees: list[CodeSymbol] = (
+                            db.query(CodeSymbol)
+                            .filter(
+                                CodeSymbol.repository_id == repository_id,
+                                CodeSymbol.name.in_(unresolved_callee_names[:10]),
+                            )
+                            .limit(10)
+                            .all()
+                        )
+                        existing_nids = {ns.id for ns in neighbor_syms}
+                        for nc in named_callees:
+                            if nc.id not in seed_id_set and nc.id not in existing_nids:
+                                callee_ids.add(nc.id)
+                                neighbor_syms.append(nc)
+                                existing_nids.add(nc.id)
+
+                    neighbor_file_ids = {ns.file_id for ns in neighbor_syms if getattr(ns, "file_id", None)}
+                    file_id_to_path: dict[Any, str] = {}
+                    if neighbor_file_ids:
+                        try:
+                            file_id_rows = (
+                                db.query(RepositoryFile.id, RepositoryFile.path)
+                                .filter(RepositoryFile.id.in_(neighbor_file_ids))
+                                .all()
+                            )
+                            file_id_to_path = {r.id: r.path for r in file_id_rows}
+                        except Exception as lookup_exc:
+                            logger.debug(
+                                "explanation_neighbor_file_lookup_failed",
+                                extra={"error": str(lookup_exc)},
+                            )
+                    neighbor_syms.sort(
+                        key=lambda s: float(getattr(s, "importance_score", 0.0) or 0.0),
+                        reverse=True,
+                    )
+                    for nsym in neighbor_syms:
+                        is_caller = nsym.id in caller_ids
+                        is_callee = nsym.id in callee_ids
+                        if is_caller and not getattr(payload.context, "include_callers", True):
+                            continue
+                        if is_callee and not getattr(payload.context, "include_callees", True):
+                            continue
+                        n_path = file_id_to_path.get(nsym.file_id, resolved_path)
+                        role_kind = "caller" if is_caller else ("callee" if is_callee else nsym.kind)
+                        if is_caller and nsym.name not in exp_callers:
+                            exp_callers.append(nsym.name)
+                        if is_callee and nsym.name not in exp_callees:
+                            exp_callees.append(nsym.name)
+
+                        snippet_content = nsym.signature or ""
+                        if deep_mode:
+                            try:
+                                n_chunks: list[CodeChunk] = (
+                                    db.query(CodeChunk)
+                                    .filter(
+                                        CodeChunk.repository_id == repository_id,
+                                        CodeChunk.file_id == nsym.file_id,
+                                        CodeChunk.end_line >= nsym.start_line,
+                                        CodeChunk.start_line <= nsym.end_line,
+                                    )
+                                    .order_by(CodeChunk.start_line)
+                                    .limit(3)
+                                    .all()
+                                )
+                                if n_chunks:
+                                    body_text = reconstruct_file_from_chunks(
+                                        n_chunks,
+                                        start_line=nsym.start_line,
+                                        end_line=min(nsym.end_line, nsym.start_line + 60),
+                                    )
+                                    if body_text:
+                                        snippet_content = body_text[:1500]
+                                        c_red, c_cnt, _ = detect_redacted_source_metadata(snippet_content)
+                                        if c_red:
+                                            local_redacted = True
+                                            local_redacted_cnt += c_cnt
+                            except Exception as exc:
+                                logger.debug("Failed checking redacted source metadata: %s", exc)
+
+                        rel_sym_contexts.append(
+                            SymbolContext(
+                                name=nsym.name,
+                                kind=role_kind,
+                                file_path=n_path,
+                                start_line=nsym.start_line,
+                                end_line=nsym.end_line,
+                                content=snippet_content,
+                                importance_score=float(getattr(nsym, "importance_score", 0.0) or 0.0),
+                            )
+                        )
+                except Exception:
+                    local_missing.append("Caller/callee symbol graph edges could not be queried.")
+        else:
+            local_missing.append(
+                "Repository context enrichment was disabled by request options (include_context=False)."
+            )
+
+        # Snapshot related files & execution flow
+        exec_flow: list[str] = []
+        rel_files: list[str] = []
+        context_opts = getattr(payload, "context", None)
+        user_selected_files: list[str] = []
+        if context_opts and getattr(context_opts, "selected_files", None):
+            user_selected_files = list(context_opts.selected_files)
+        elif getattr(payload.options, "selected_files", None):
+            user_selected_files = list(getattr(payload.options, "selected_files"))
+        rel_files.extend(user_selected_files)
+
+        try:
+            from ai.intelligence.related_files import RelatedFileDiscoveryService
+            from ai.intelligence.snapshot_manager import RepositoryIntelligenceSnapshotManager
+
+            snap_mgr = RepositoryIntelligenceSnapshotManager()
+            snapshot = snap_mgr.load_latest_snapshot(repository_id)
+            if snapshot:
+                discovery_svc = RelatedFileDiscoveryService(snapshot=snapshot)
+                discovered = discovery_svc.discover_related_files(
+                    target_path=resolved_path,
+                    target_symbol=target.symbol,
+                    snapshot=snapshot,
+                )
+                for d in discovered:
+                    if d.path not in rel_files:
+                        rel_files.append(d.path)
+                target_name = target.symbol or resolved_path.split("/")[-1]
+                callers = exp_callers or [d.symbols[0] for d in discovered if d.relation == "caller" and d.symbols]
+                dependencies = exp_callees or [
+                    d.symbols[0]
+                    for d in discovered
+                    if d.relation in ("imported_dependency", "called_dependency") and d.symbols
+                ]
+                db_models = [d.symbols[0] for d in discovered if d.relation == "database_model" and d.symbols]
+                if callers:
+                    exec_flow.append(f"Inbound trigger: Called by {', '.join(callers[:3])}")
+                exec_flow.append(f"Execution: Core logic handled in {target_name} ({resolved_path})")
+                if dependencies:
+                    exec_flow.append(f"Downstream logic: Invokes {', '.join(dependencies[:3])}")
+                if db_models:
+                    exec_flow.append(f"Persistence layer: Interacts with data model {', '.join(db_models[:2])}")
+            elif exp_callers or exp_callees:
+                target_name = target.symbol or resolved_path.split("/")[-1]
+                if exp_callers:
+                    exec_flow.append(f"Inbound trigger: Called by {', '.join(exp_callers[:3])}")
+                exec_flow.append(f"Execution: Core logic handled in {target_name} ({resolved_path})")
+                if exp_callees:
+                    exec_flow.append(f"Downstream logic: Invokes {', '.join(exp_callees[:3])}")
+        except Exception as flow_exc:
+            logger.debug("Execution flow derivation skipped: %s", flow_exc)
+
+        proj_rules: list[str] = []
+        if payload.options.include_context:
+            try:
+                memories: list[MemoryEntry] = (
+                    db.query(MemoryEntry)
+                    .filter(MemoryEntry.repository_id == repository_id)
+                    .limit(10)
+                    .all()
+                )
+                proj_rules = [m.content for m in memories if getattr(m, "content", None)]
+            except Exception as exc:
+                logger.debug("Failed querying project memories for explanation: %s", exc)
+
+        sample_files: list[RepositoryFile] = []
+        try:
+            sample_files = (
+                db.query(RepositoryFile)
+                .filter(RepositoryFile.repository_id == repository_id)
+                .order_by(RepositoryFile.path)
+                .limit(50)
+                .all()
+            )
+        except Exception:
+            sample_files = [file_record] if file_record else []
+
+        return (
+            rel_sym_contexts,
+            exp_callers,
+            exp_callees,
+            local_missing,
+            exec_flow,
+            rel_files,
+            proj_rules,
+            sample_files,
+            selected_chunks,
+            local_redacted,
+            local_redacted_cnt,
+        )
+
+    (
+        related_symbol_contexts,
+        expanded_callers,
+        expanded_callees,
+        enrichment_missing,
+        execution_flow,
+        resolved_related_files,
+        project_rules,
+        sample_repo_files,
+        selected_chunks,
+        has_redacted,
+        redacted_count,
+    ) = await run_db(db, _assemble_context_enrichment)
+    missing_context.extend(enrichment_missing)
+
+    # User-selected files via shared SourceResolver (supports GitHub fallback too!)
+    user_selected_files: list[str] = []
+    context_opts = getattr(payload, "context", None)
+    if context_opts and getattr(context_opts, "selected_files", None):
+        user_selected_files = list(context_opts.selected_files)
+    elif getattr(payload.options, "selected_files", None):
+        user_selected_files = list(getattr(payload.options, "selected_files"))
+
+    for sel_path in user_selected_files:
+        try:
+            clean_sel = validate_repo_relative_path(sel_path)
+            sel_res = await resolver.read(
+                repository_id,
+                clean_sel,
+                user_id=effective_user_id,
+                start_line=1,
+                end_line=200,
+                ref=target.revision,
+                allow_github_fallback=True,
+                preloaded_repo=path_info.repo_record,
+            )
+            if sel_res.ok and (sel_res.content or "").strip():
+                sel_code = sel_res.content or ""
+                s_red, s_cnt, _ = detect_redacted_source_metadata(sel_code)
+                if s_red:
+                    has_redacted = True
+                    redacted_count += s_cnt
+                related_symbol_contexts.append(
+                    SymbolContext(
+                        name=clean_sel.split("/")[-1],
+                        kind="user_selected_file",
+                        file_path=sel_res.file_path or clean_sel,
+                        start_line=sel_res.start_line,
+                        end_line=sel_res.end_line,
+                        content=sel_code[:2500],
+                    )
+                )
+        except Exception as sel_exc:
+            logger.debug("Failed adding user-selected file %s: %s", sel_path, sel_exc)
+
+    if has_redacted and redacted_count > 0:
+        plural = "s" if redacted_count != 1 else ""
+        redaction_notice = (
+            f"Source code contains {redacted_count} redacted secret/configuration value{plural} "
+            f"(`[REDACTED]`) withheld by security policy before AI analysis."
+        )
+
+    context_repo_files = [
+        ContextRepoFile(
+            id=str(f.id),
+            path=f.path,
+            language=f.language or "text",
+            size_bytes=f.size_bytes or 0,
+            line_count=f.line_count or 0,
+            content_hash=f.content_hash or "",
+        )
+        for f in sample_repo_files
+    ]
+
+    target_snippet = TargetSnippet(
+        file_path=resolved_path,
+        content=code_content,
+        start_line=eff_start,
+        end_line=eff_end,
+        symbol_name=target.symbol or (resolved_symbol.name if resolved_symbol else None),
+        language=(file_record.language if file_record else None) or src_res.language or "text",
+    )
+
+    effective_budget = payload.options.max_context_tokens
+    from app.core.config import settings
+
+    is_groq = (getattr(settings, "ai_primary_provider", "") or "").lower() == "groq"
+    if deep_mode and effective_budget == 4_000:
+        effective_budget = 3_200 if is_groq else 6_500
+    elif is_groq and effective_budget > 3_500:
+        effective_budget = 3_500
+
+    intelligence_ctx = ContextBuilder().build_intelligence_context(
+        target=target_snippet,
+        related_symbols=related_symbol_contexts,
+        relevant_chunks=selected_chunks if payload.options.include_context else [],
+        repository_files=context_repo_files if payload.options.include_context else [],
+        project_rules=project_rules,
+        token_budget=effective_budget,
+    )
+
+    return ResolvedExplanationTarget(
+        target=target,
+        revision=src_res.commit_sha or src_res.ref or revision,
+        file_record=file_record,
+        resolved_symbol=resolved_symbol,
+        code_content=code_content,
+        intelligence_context=intelligence_ctx,
+        missing_context=list(dict.fromkeys(missing_context)),
+        indexed_paths=indexed_paths,
+        repo_files=sample_repo_files,
+        related_files=resolved_related_files,
+        execution_flow=execution_flow,
+        has_redacted_content=has_redacted,
+        redacted_occurrences=redacted_count,
+        redaction_notice=redaction_notice,
+        call_graph_depth_expanded=deep_mode,
+        expanded_callers=expanded_callers,
+        expanded_callees=expanded_callees,
+        source_provenance=src_res.provenance,
+        source_resolution_status=src_res.status,
     )
 
 
@@ -838,13 +1562,17 @@ def ground_explanation_sources(
         confidence = "medium"
 
     # Guarantee that when a real target file was resolved, its grounded citation is attached
-    if not grounded_sources and resolved.file_record is not None:
+    if not grounded_sources and (resolved.file_record is not None or resolved.source_provenance == "github_fallback"):
         grounded_sources.append(
             AnalysisSourceReference(
                 repository_id=str(repository_id),
                 file_path=resolved.target.path,
                 start_line=resolved.target.start_line or 1,
-                end_line=resolved.target.end_line or (resolved.file_record.line_count or 1),
+                end_line=resolved.target.end_line or (
+                    (resolved.file_record.line_count if resolved.file_record else None)
+                    or resolved.indexed_paths.get(resolved.target.path)
+                    or 1
+                ),
                 revision=resolved.revision,
                 symbol_name=resolved.target.symbol,
             )
@@ -973,7 +1701,7 @@ def record_analysis_run(
         "findings": findings or [],
         "error_message": error_message,
         "created_at": now,
-        "completed_at": now if status in ("COMPLETED", "FAILED", "CANCELLED") else None,
+        "completed_at": now if status in ("COMPLETED", "FAILED", "CANCELLED", "INSUFFICIENT_CONTEXT") else None,
     }
 
     persisted_direct = False

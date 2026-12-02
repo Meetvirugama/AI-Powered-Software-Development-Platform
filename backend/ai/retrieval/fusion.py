@@ -301,3 +301,67 @@ class RRFFusion:
                 float(intent_weights.get("lexical", 1.0)),
             ]
             return self.fuse(vector_results, lexical_results, k=k, top_n=top_n, weights=weights)
+
+    @staticmethod
+    def deduplicate_chunks(
+        chunks: list[CodeChunk],
+        *,
+        top_n: int | None = None,
+    ) -> list[CodeChunk]:
+        """Remove duplicate chunks sharing identical (file_path, start_line, end_line) or content hash.
+
+        Preserves input rank order and merges missing provenance signals onto the kept chunk.
+        """
+        if not chunks:
+            return []
+
+        deduped: list[CodeChunk] = []
+        span_to_idx: dict[tuple[str, int, int], int] = {}
+        hash_to_idx: dict[tuple[str, str], int] = {}
+
+        for ch in chunks:
+            norm_path = (ch.file_path or "").replace("\\", "/").strip()
+            norm_content = (ch.content or "").strip()
+            span_key = (norm_path, int(ch.start_line), int(ch.end_line), norm_content)
+            hash_key = (norm_path, ch.content_hash, norm_content) if ch.content_hash else None
+
+            existing_idx = span_to_idx.get(span_key)
+            if existing_idx is None and hash_key is not None:
+                existing_idx = hash_to_idx.get(hash_key)
+
+            if existing_idx is not None:
+                kept = deduped[existing_idx]
+                deduped[existing_idx] = dataclasses.replace(
+                    kept,
+                    vector_similarity=(
+                        kept.vector_similarity
+                        if kept.vector_similarity is not None
+                        else ch.vector_similarity
+                    ),
+                    lexical_rank=(
+                        kept.lexical_rank
+                        if kept.lexical_rank is not None
+                        else ch.lexical_rank
+                    ),
+                    graph_score=(
+                        kept.graph_score
+                        if kept.graph_score is not None
+                        else ch.graph_score
+                    ),
+                    importance_score=(
+                        max(float(kept.importance_score), float(ch.importance_score))
+                        if kept.importance_score is not None and ch.importance_score is not None
+                        else (kept.importance_score if kept.importance_score is not None else ch.importance_score)
+                    ),
+                )
+                continue
+
+            new_idx = len(deduped)
+            deduped.append(ch)
+            span_to_idx[span_key] = new_idx
+            if hash_key is not None:
+                hash_to_idx[hash_key] = new_idx
+            if top_n is not None and len(deduped) >= top_n:
+                break
+
+        return deduped[:top_n] if top_n is not None else deduped

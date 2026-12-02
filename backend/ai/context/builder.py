@@ -125,20 +125,36 @@ class ContextBuilder:
         self,
         max_context_tokens: int = 100_000,
         overhead_tokens: int = _OVERHEAD_TOKENS,
-        encoding_name: str = _ENCODING_NAME,
+        encoding_name: str | None = None,
         provider: str | None = None,
         safety_factor: float | None = None,
+        model: str | None = None,
+        reserved_output_tokens: int = 0,
     ) -> None:
         if max_context_tokens <= 0:
             raise ValueError(f"max_context_tokens must be positive, got {max_context_tokens}")
         if overhead_tokens < 0:
             raise ValueError(f"overhead_tokens cannot be negative, got {overhead_tokens}")
+        if reserved_output_tokens < 0:
+            raise ValueError(f"reserved_output_tokens cannot be negative, got {reserved_output_tokens}")
 
         self._max_tokens = max_context_tokens
         self._overhead_tokens = overhead_tokens
-        self._encoding_name = encoding_name
         self._provider = provider
+        self._model = model
+        self._encoding_name = encoding_name or get_encoding_for_model(model=model, provider=provider)
         self._safety_factor = safety_factor
+        self._reserved_output_tokens = int(reserved_output_tokens)
+
+    @property
+    def max_context_tokens(self) -> int:
+        """Configured maximum input context token budget."""
+        return self._max_tokens
+
+    @property
+    def reserved_output_tokens(self) -> int:
+        """Output tokens reserved outside the prompt context window."""
+        return self._reserved_output_tokens
 
     @property
     def safety_factor(self) -> float:
@@ -147,9 +163,14 @@ class ContextBuilder:
 
     @property
     def effective_max_tokens(self) -> int:
-        """Configured budget scaled down by the provider safety factor."""
+        """Configured budget after output reservation and provider safety factor."""
+        usable_budget = (
+            max(0, self._max_tokens - self._reserved_output_tokens)
+            if self._reserved_output_tokens > 0
+            else self._max_tokens
+        )
         return calculate_effective_budget(
-            self._max_tokens,
+            usable_budget,
             safety_factor=self._safety_factor,
             provider=self._provider,
         )
@@ -174,12 +195,17 @@ class ContextBuilder:
         """Assemble token-bounded context for an LLM call using the effective token budget."""
         import os
 
+        usable_budget = (
+            max(0, self._max_tokens - self._reserved_output_tokens)
+            if self._reserved_output_tokens > 0
+            else self._max_tokens
+        )
         if (
             self._provider is None
             and self._safety_factor is None
             and not os.getenv("AI_TOKEN_SAFETY_FACTOR")
         ):
-            budget_tokens = self._max_tokens
+            budget_tokens = usable_budget
         else:
             budget_tokens = self.effective_max_tokens
 
@@ -190,6 +216,8 @@ class ContextBuilder:
             memory=memory,
             history=history,
             related_files=related_files,
+            encoding_name=self._encoding_name,
+            reserved_output_tokens=self._reserved_output_tokens,
         )
 
     def render_repository_data(self, ctx: AgentContext) -> str:

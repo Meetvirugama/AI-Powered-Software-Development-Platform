@@ -48,20 +48,17 @@ export function RepositoryReviewStudio() {
       setReviewResult(data);
       setActiveMobileTab('results');
     },
+    onError: () => {
+      setActiveMobileTab('results');
+    },
   });
 
   const handleRunReview = useCallback(() => {
     if (!selectedFile || reviewMutation.isPending) return;
+    setActiveMobileTab('results');
 
-    const normalizedTarget =
-      activeTarget.type === 'range' || activeTarget.type === 'symbol'
-        ? { type: 'file' as const, path: activeTarget.path }
-        : activeTarget;
-
-    reviewMutation.mutate({
-      target: normalizedTarget as any,
-    });
-  }, [selectedFile, activeTarget, reviewMutation]);
+    reviewMutation.mutate({ target: { type: 'file', path: selectedFile.path } });
+  }, [selectedFile, reviewMutation]);
 
   const handleSelectSourceReference = useCallback(
     (source: SourceReference) => {
@@ -100,7 +97,7 @@ export function RepositoryReviewStudio() {
         extraControls={
           reviewResult?.report ? (
             <div className="flex items-center gap-2">
-              <div className="hidden sm:inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-500 border border-emerald-500/20 text-[11px] font-mono">
+              <div className="hidden sm:inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border border-emerald-500/25 text-[11px] font-mono">
                 <ShieldCheck className="h-3 w-3" />
                 <span>Risk: {reviewResult.report.risk_level}</span>
                 <span className="text-muted-foreground/60">·</span>
@@ -134,7 +131,7 @@ export function RepositoryReviewStudio() {
             ) : (
               <>
                 <FileCheck className="h-3.5 w-3.5" />
-                <span>Run Code Review</span>
+                <span>Review entire file</span>
               </>
             )}
           </button>
@@ -142,6 +139,7 @@ export function RepositoryReviewStudio() {
         sourcePanel={
           selectedFile ? (
             <CodeViewer
+              key={selectedFile.id}
               repositoryId={repoId}
               file={selectedFile}
               activeTarget={activeTarget}
@@ -149,7 +147,7 @@ export function RepositoryReviewStudio() {
               highlightedSource={activeSourceReference}
               onClearHighlightedSource={() => setActiveSourceReference(null)}
               action={{
-                label: 'Review target',
+                label: 'Review entire file',
                 onClick: handleRunReview,
                 isPending: reviewMutation.isPending,
               }}
@@ -168,7 +166,9 @@ export function RepositoryReviewStudio() {
                 <div className="h-12 w-12 rounded-full bg-primary/10 border border-primary/20 flex items-center justify-center text-primary animate-pulse">
                   <FileCheck className="h-6 w-6 animate-spin" />
                 </div>
-                <h3 className="text-sm font-semibold text-foreground">Analyzing code quality & patterns...</h3>
+                <h3 className="text-sm font-semibold text-foreground" aria-live="polite">
+                  {reviewMutation.stageMessage || 'Analyzing code quality & patterns...'}
+                </h3>
                 <p className="text-xs text-muted-foreground max-w-sm">
                   Synthesizing AST syntax metrics, complexity factors, and LLM architectural patterns.
                 </p>

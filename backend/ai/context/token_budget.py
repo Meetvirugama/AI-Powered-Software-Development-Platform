@@ -273,6 +273,7 @@ def fit_history(
     budget: int,
     formatter: Callable[[ChatMessage], str],
     safety_factor: float = 1.0,
+    encoding_name: str = _ENCODING_NAME,
 ) -> tuple[int, list[ChatMessage]]:
     """
     Fit as many history messages as possible within *budget* tokens.
@@ -286,7 +287,7 @@ def fit_history(
     kept: list[ChatMessage] = []
     used = 0
     for msg in reversed(history):
-        tokens = count_tokens(formatter(msg), safety_factor=safety_factor)
+        tokens = count_tokens(formatter(msg), encoding_name=encoding_name, safety_factor=safety_factor)
         if used + tokens > budget:
             break
         kept.append(msg)
@@ -301,6 +302,7 @@ def fit_items(
     budget: int,
     formatter: Callable[[Any], str],
     safety_factor: float = 1.0,
+    encoding_name: str = _ENCODING_NAME,
 ) -> tuple[int, list[Any]]:
     """
     Generic greedy token fitter — preserves items in priority order.
@@ -310,6 +312,7 @@ def fit_items(
         budget:        Remaining token budget.
         formatter:     Callable(item) -> str for token counting.
         safety_factor: Optional safety multiplier applied during token check.
+        encoding_name: Tokenizer encoding matching the active provider/model.
 
     Returns:
         (tokens_used, kept_items)
@@ -320,7 +323,7 @@ def fit_items(
     kept: list[Any] = []
     used = 0
     for item in items:
-        tokens = count_tokens(formatter(item), safety_factor=safety_factor)
+        tokens = count_tokens(formatter(item), encoding_name=encoding_name, safety_factor=safety_factor)
         if used + tokens > budget:
             # Skip this item but keep going: a single large item used to `break` the loop, so one
             # oversized top-ranked chunk could leave the prompt with no code at all even though

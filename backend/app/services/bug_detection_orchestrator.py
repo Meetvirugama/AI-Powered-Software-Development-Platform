@@ -389,7 +389,9 @@ def resolve_bug_target_and_build_context(
     related_types: list[SymbolContext] = []
     related_file_paths: list[str] = []
 
-    if resolved_symbol:
+    scan_mode = getattr(payload, "scan_mode", "standard") or "standard"
+
+    if scan_mode != "quick" and resolved_symbol:
         try:
             caller_edges = (
                 db.query(SymbolEdge)
@@ -448,38 +450,43 @@ def resolve_bug_target_and_build_context(
     if defensive_guards:
         project_rules.append("Defensive Guard Context: " + "; ".join(defensive_guards[:5]))
 
-    # Also extract related files from snapshot if available
-    try:
-        snap_mgr = RepositoryIntelligenceSnapshotManager()
-        snapshot = snap_mgr.load_latest_snapshot(repository_id)
-        if snapshot:
-            discovery_svc = RelatedFileDiscoveryService(snapshot=snapshot)
-            discovered = discovery_svc.discover_related_files(
-                target_path=safe_path,
-                target_symbol=target.symbol,
-                snapshot=snapshot,
-                all_repo_files=list(indexed_paths.keys()),
-            )
-            for d in discovered:
-                if d.path not in related_file_paths and d.path != safe_path:
-                    related_file_paths.append(d.path)
-    except Exception as exc:
-        logger.debug("Failed discovering related files for bug detection: %s", exc)
+    # Also extract related files from snapshot if available (skip in quick mode)
+    if scan_mode != "quick":
+        try:
+            snap_mgr = RepositoryIntelligenceSnapshotManager()
+            snapshot = snap_mgr.load_latest_snapshot(repository_id)
+            if snapshot:
+                discovery_svc = RelatedFileDiscoveryService(snapshot=snapshot)
+                discovered = discovery_svc.discover_related_files(
+                    target_path=safe_path,
+                    target_symbol=target.symbol,
+                    snapshot=snapshot,
+                    all_repo_files=list(indexed_paths.keys()),
+                )
+                for d in discovered:
+                    if d.path not in related_file_paths and d.path != safe_path:
+                        related_file_paths.append(d.path)
+        except Exception as exc:
+            logger.debug("Failed discovering related files for bug detection: %s", exc)
 
     # -------------------------------------------------------------------------
     # Bounded query for context assembly:
     # Instead of slicing all repo files, fetch at most 50 files with LIMIT 50.
+    # In quick mode, only retain the target file to maximize performance.
     # -------------------------------------------------------------------------
     sample_repo_files: list[RepositoryFile] = []
-    try:
-        sample_repo_files = (
-            db.query(RepositoryFile)
-            .filter(RepositoryFile.repository_id == repository_id)
-            .order_by(RepositoryFile.path)
-            .limit(50)
-            .all()
-        )
-    except Exception:
+    if scan_mode != "quick":
+        try:
+            sample_repo_files = (
+                db.query(RepositoryFile)
+                .filter(RepositoryFile.repository_id == repository_id)
+                .order_by(RepositoryFile.path)
+                .limit(50)
+                .all()
+            )
+        except Exception:
+            sample_repo_files = [file_record] if file_record else []
+    else:
         sample_repo_files = [file_record] if file_record else []
 
     context_repo_files = [
@@ -503,6 +510,19 @@ def resolve_bug_target_and_build_context(
         revision=revision,
     )
 
+    from app.core.config import settings
+    is_groq = (getattr(settings, "ai_primary_provider", "") or "").lower() == "groq"
+
+    effective_budget = payload.options.max_context_tokens or 6_000
+    if scan_mode == "quick":
+        effective_budget = min(effective_budget, 2_000)
+    elif scan_mode in ("standard", "change"):
+        if is_groq and effective_budget > 3_000:
+            effective_budget = 3_000
+    elif scan_mode == "deep":
+        if is_groq and effective_budget > 3_200:
+            effective_budget = 3_200
+
     # Invoke specialized bug context extraction
     intelligence_context = extract_bug_context(
         target=target_snippet,
@@ -511,7 +531,7 @@ def resolve_bug_target_and_build_context(
         related_types=related_types,
         repository_files=context_repo_files,
         project_rules=project_rules,
-        token_budget=payload.options.max_context_tokens,
+        token_budget=effective_budget,
         revision=revision,
     )
 
@@ -529,6 +549,465 @@ def resolve_bug_target_and_build_context(
         indexed_paths=indexed_paths,
         repo_files=sample_repo_files,
         related_files=related_file_paths,
+    )
+
+
+async def resolve_bug_target_and_build_context_async(
+    repository_id: UUID,
+    repo: Repository | Any,
+    payload: BugDetectionRequest | ExplainCodeRequest,
+    db: Session | Any,
+    *,
+    user_id: UUID | str | None = None,
+    github_source_service: Any = None,
+) -> ResolvedExplanationTarget:
+    """Async Bug Hunter target resolution & context builder backed by shared ``SourceResolver``."""
+    from app.core.database import run_db
+    from app.services.source_resolver import SourceResolver
+
+    safe_path = require_safe_repo_path(payload.target.path)
+    target = payload.target.model_copy(update={"path": safe_path})
+    revision = target.revision or getattr(repo, "default_branch", None) or "main"
+
+    if getattr(db, "_is_mock_db", None) is True or not hasattr(db, "query"):
+        return resolve_bug_target_and_build_context(repository_id, repo, payload, db)
+
+    if not hasattr(db, "execute") or type(db).__module__.startswith("unittest.mock"):
+        return await run_db(db, resolve_bug_target_and_build_context, repository_id, repo, payload, db)
+
+    effective_user_id = user_id or getattr(repo, "user_id", None)
+    resolver = SourceResolver(db, github_source_service=github_source_service)
+    missing_context: list[str] = []
+
+    try:
+        path_info = await resolver.resolve_path_metadata(
+            repository_id,
+            safe_path,
+            user_id=effective_user_id,
+            check_ownership=True,
+            preloaded_repo=repo,
+        )
+    except Exception as exc:
+        logger.error(
+            "resolve_bug_target_db_error",
+            extra={"repository_id": str(repository_id), "path": safe_path, "error": str(exc)},
+        )
+        raise APIError(
+            503,
+            ErrorCode.SERVICE_UNAVAILABLE,
+            "Database service is temporarily unavailable during target resolution.",
+            retryable=True,
+        ) from exc
+
+    if path_info.repo_record is None:
+        raise APIError(
+            404,
+            ErrorCode.REPOSITORY_NOT_FOUND,
+            "Repository does not exist or you do not have access.",
+        )
+
+    if path_info.is_ambiguous:
+        amb_msg = (
+            f"Target path '{safe_path}' is ambiguous and matches multiple repository files: "
+            + ", ".join(path_info.ambiguity_candidates)
+        )
+        empty_snippet = TargetSnippet(
+            file_path=safe_path,
+            content="",
+            start_line=target.start_line or 1,
+            end_line=target.end_line or (target.start_line or 1),
+            symbol_name=target.symbol,
+            language="text",
+            revision=revision,
+        )
+        empty_ctx = extract_bug_context(
+            target=empty_snippet,
+            token_budget=payload.options.max_context_tokens,
+            revision=revision,
+        )
+        return ResolvedExplanationTarget(
+            target=target,
+            revision=revision,
+            file_record=None,
+            resolved_symbol=None,
+            code_content="",
+            intelligence_context=empty_ctx,
+            missing_context=[amb_msg],
+            indexed_paths={},
+            source_provenance="none",
+            source_resolution_status="ambiguous_path",
+            source_error_message=amb_msg,
+        )
+
+    file_record = path_info.file_record
+    resolved_path = path_info.resolved_path or safe_path
+    target = target.model_copy(update={"path": resolved_path})
+
+    if file_record is not None and (file_record.size_bytes or 0) > MAX_ANALYZABLE_FILE_BYTES:
+        raise APIError(
+            413,
+            ErrorCode.PAYLOAD_TOO_LARGE,
+            "Target file exceeds the maximum analyzable size limit (1 MB).",
+        )
+
+    def _load_db_metadata() -> tuple[bool, dict[str, int], list[CodeSymbol]]:
+        has_files = (
+            db.query(RepositoryFile.id)
+            .filter(RepositoryFile.repository_id == repository_id)
+            .first()
+            is not None
+        )
+        try:
+            path_rows = (
+                db.query(RepositoryFile.path, RepositoryFile.line_count)
+                .filter(RepositoryFile.repository_id == repository_id)
+                .all()
+            )
+            paths_map = {r.path: (r.line_count or 0) for r in path_rows}
+        except Exception:
+            paths_map = {resolved_path: (file_record.line_count or 0)} if file_record is not None else {}
+
+        syms: list[CodeSymbol] = []
+        if file_record is not None:
+            syms = (
+                db.query(CodeSymbol)
+                .filter(
+                    CodeSymbol.repository_id == repository_id,
+                    CodeSymbol.file_id == file_record.id,
+                )
+                .order_by(CodeSymbol.start_line)
+                .all()
+            )
+        return has_files, paths_map, syms
+
+    try:
+        repo_has_files, indexed_paths, file_symbols = await run_db(db, _load_db_metadata)
+    except Exception as exc:
+        logger.error(
+            "resolve_bug_symbols_db_error",
+            extra={"repository_id": str(repository_id), "path": resolved_path, "error": str(exc)},
+        )
+        raise APIError(
+            503,
+            ErrorCode.SERVICE_UNAVAILABLE,
+            "Database service is temporarily unavailable while loading file symbols.",
+            retryable=True,
+        ) from exc
+
+    resolved_symbol: CodeSymbol | None = None
+    if target.symbol and file_symbols:
+        matching_symbols = [s for s in file_symbols if s.name == target.symbol]
+        if target.start_line is not None and len(matching_symbols) > 1:
+            matching_symbols = [
+                s for s in matching_symbols if s.start_line <= target.start_line <= s.end_line
+            ] or matching_symbols
+        if matching_symbols:
+            resolved_symbol = matching_symbols[0]
+            if target.start_line is None:
+                target.start_line = resolved_symbol.start_line
+            if target.end_line is None:
+                target.end_line = resolved_symbol.end_line
+        elif target.type == "symbol":
+            raise APIError(
+                404,
+                ErrorCode.RESOURCE_NOT_FOUND,
+                f"Symbol '{target.symbol}' was not found in '{resolved_path}'.",
+            )
+        else:
+            missing_context.append(
+                f"Symbol '{target.symbol}' could not be resolved from the AST index; using file/line range context."
+            )
+
+    if file_record is not None:
+        line_count = file_record.line_count or 0
+        if line_count > 0:
+            if target.start_line is not None and target.start_line > line_count:
+                raise APIError(
+                    400,
+                    ErrorCode.INVALID_REQUEST,
+                    f"start_line ({target.start_line}) exceeds file line count ({line_count}).",
+                )
+            if target.end_line is not None and target.end_line > line_count:
+                raise APIError(
+                    400,
+                    ErrorCode.INVALID_REQUEST,
+                    f"end_line ({target.end_line}) exceeds file line count ({line_count}).",
+                )
+
+    src_res = await resolver.read(
+        repository_id,
+        resolved_path,
+        user_id=effective_user_id,
+        start_line=target.start_line,
+        end_line=target.end_line,
+        ref=target.revision,
+        allow_github_fallback=True,
+        preloaded_repo=path_info.repo_record,
+        preloaded_file=file_record,
+    )
+
+    if src_res.status in ("invalid_path", "invalid_range", "line_range_out_of_bounds"):
+        raise APIError(
+            400,
+            ErrorCode.INVALID_REQUEST,
+            src_res.error_message or f"Invalid target parameters for '{resolved_path}'.",
+        )
+    if src_res.status == "unauthorized":
+        raise APIError(
+            404,
+            ErrorCode.REPOSITORY_NOT_FOUND,
+            src_res.error_message or "Repository does not exist or you do not have access.",
+        )
+    if src_res.status == "file_not_found" and repo_has_files and file_record is None:
+        raise APIError(
+            404,
+            ErrorCode.FILE_NOT_FOUND,
+            src_res.error_message or f"Target file '{resolved_path}' was not found in the indexed repository.",
+        )
+
+    code_content = (src_res.content or "") if src_res.ok else ""
+    if not src_res.ok or not code_content.strip():
+        reason = (
+            src_res.error_message
+            or (
+                f"Target file '{resolved_path}' is empty and has no source code to analyze."
+                if src_res.ok
+                else f"Source code unavailable for '{resolved_path}' ({src_res.status})."
+            )
+        )
+        missing_context.append(reason)
+        empty_snippet = TargetSnippet(
+            file_path=resolved_path,
+            content="",
+            start_line=target.start_line or 1,
+            end_line=target.end_line or (target.start_line or 1),
+            symbol_name=target.symbol,
+            language=(file_record.language if file_record else None) or src_res.language or "text",
+            revision=src_res.commit_sha or src_res.ref or revision,
+        )
+        empty_ctx = extract_bug_context(
+            target=empty_snippet,
+            token_budget=payload.options.max_context_tokens,
+            revision=src_res.commit_sha or src_res.ref or revision,
+        )
+        return ResolvedExplanationTarget(
+            target=target,
+            revision=src_res.commit_sha or src_res.ref or revision,
+            file_record=file_record,
+            resolved_symbol=resolved_symbol,
+            code_content="",
+            intelligence_context=empty_ctx,
+            missing_context=list(dict.fromkeys(missing_context)),
+            indexed_paths=indexed_paths,
+            source_provenance="none",
+            source_resolution_status=src_res.status if not src_res.ok else "empty_file",
+            source_error_message=reason,
+        )
+
+    if len(code_content.encode("utf-8")) > MAX_ANALYZABLE_FILE_BYTES:
+        raise APIError(
+            413,
+            ErrorCode.PAYLOAD_TOO_LARGE,
+            "Target file exceeds the maximum analyzable size limit (1 MB).",
+        )
+
+    resolved_path = src_res.file_path or resolved_path
+    target = target.model_copy(update={"path": resolved_path})
+    total_lines = src_res.total_file_lines or len(code_content.splitlines()) or 1
+    indexed_paths[resolved_path] = max(indexed_paths.get(resolved_path, 0), total_lines)
+    eff_start = target.start_line or src_res.start_line or 1
+    eff_end = target.end_line or src_res.end_line or total_lines
+    resolved_revision = src_res.commit_sha or src_res.ref or revision
+    scan_mode = getattr(payload, "scan_mode", "standard") or "standard"
+    lang_str = (file_record.language if file_record else None) or src_res.language or "python"
+
+    def _build_bug_enrichment() -> tuple[list[SymbolContext], list[str], list[RepositoryFile], str | None]:
+        c_sites: list[SymbolContext] = []
+        rel_paths: list[str] = []
+        raw_static_src: str | None = None
+
+        if src_res.provenance == "db_chunk" and file_record is not None:
+            try:
+                from indexer.chunker import reconstruct_file_from_chunks
+
+                raw_chunks = (
+                    db.query(CodeChunk)
+                    .filter(
+                        CodeChunk.repository_id == repository_id,
+                        CodeChunk.file_id == file_record.id,
+                    )
+                    .order_by(CodeChunk.start_line)
+                    .all()
+                )
+                if raw_chunks:
+                    sel_chunks = [
+                        c for c in raw_chunks
+                        if c.end_line >= eff_start and c.start_line <= eff_end
+                    ] or raw_chunks
+                    raw_static_src = reconstruct_file_from_chunks(
+                        sel_chunks,
+                        start_line=eff_start,
+                        end_line=eff_end,
+                    ) or None
+            except Exception as exc:
+                logger.debug("Failed loading unredacted chunks for static scan: %s", exc)
+
+        if scan_mode != "quick" and resolved_symbol:
+            try:
+                caller_edges = (
+                    db.query(SymbolEdge)
+                    .filter(
+                        SymbolEdge.repository_id == repository_id,
+                        SymbolEdge.target_symbol_id == resolved_symbol.id,
+                        SymbolEdge.edge_type == "calls",
+                    )
+                    .limit(10)
+                    .all()
+                )
+                for edge in caller_edges:
+                    if edge.source_symbol_id is None:
+                        continue
+                    caller_sym = db.query(CodeSymbol).filter(CodeSymbol.id == edge.source_symbol_id).first()
+                    if caller_sym:
+                        caller_chunk = (
+                            db.query(CodeChunk)
+                            .filter(
+                                CodeChunk.repository_id == repository_id,
+                                CodeChunk.file_id == caller_sym.file_id,
+                                CodeChunk.start_line <= caller_sym.start_line,
+                                CodeChunk.end_line >= caller_sym.end_line,
+                            )
+                            .first()
+                        )
+                        caller_file = db.query(RepositoryFile).filter(RepositoryFile.id == caller_sym.file_id).first()
+                        caller_path = caller_file.path if caller_file else resolved_path
+                        content_snippet = caller_chunk.content if caller_chunk else (caller_sym.signature or "")
+                        c_sites.append(
+                            SymbolContext(
+                                name=caller_sym.name,
+                                kind="caller",
+                                file_path=caller_path,
+                                start_line=caller_sym.start_line,
+                                end_line=caller_sym.end_line,
+                                content=content_snippet,
+                                importance_score=float(getattr(caller_sym, "importance_score", 0.0) or 0.0),
+                            )
+                        )
+                        if caller_path not in rel_paths and caller_path != resolved_path:
+                            rel_paths.append(caller_path)
+            except Exception as exc:
+                logger.warning("failed_to_resolve_caller_sources", extra={"error": str(exc)})
+
+        if scan_mode != "quick":
+            try:
+                snap_mgr = RepositoryIntelligenceSnapshotManager()
+                snapshot = snap_mgr.load_latest_snapshot(repository_id)
+                if snapshot:
+                    discovery_svc = RelatedFileDiscoveryService(snapshot=snapshot)
+                    discovered = discovery_svc.discover_related_files(
+                        target_path=resolved_path,
+                        target_symbol=target.symbol,
+                        snapshot=snapshot,
+                        all_repo_files=list(indexed_paths.keys()),
+                    )
+                    for d in discovered:
+                        if d.path not in rel_paths and d.path != resolved_path:
+                            rel_paths.append(d.path)
+            except Exception as exc:
+                logger.debug("Failed discovering related files for bug detection: %s", exc)
+
+        sample_files: list[RepositoryFile] = []
+        if scan_mode != "quick":
+            try:
+                sample_files = (
+                    db.query(RepositoryFile)
+                    .filter(RepositoryFile.repository_id == repository_id)
+                    .order_by(RepositoryFile.path)
+                    .limit(50)
+                    .all()
+                )
+            except Exception:
+                sample_files = [file_record] if file_record else []
+        else:
+            sample_files = [file_record] if file_record else []
+
+        return c_sites, rel_paths, sample_files, raw_static_src
+
+    caller_sites, related_file_paths, sample_repo_files, static_scan_content = await run_db(db, _build_bug_enrichment)
+
+    extractor = BugContextExtractor()
+    defensive_guards = extractor.extract_error_handling_blocks(
+        code_content,
+        target_start_line=eff_start,
+        target_end_line=eff_end,
+        language=lang_str,
+    )
+    project_rules: list[str] = []
+    if defensive_guards:
+        project_rules.append("Defensive Guard Context: " + "; ".join(defensive_guards[:5]))
+
+    context_repo_files = [
+        ContextRepoFile(
+            id=str(f.id),
+            path=f.path,
+            language=f.language or "text",
+            size_bytes=f.size_bytes or 0,
+            line_count=f.line_count or 0,
+        )
+        for f in sample_repo_files
+    ]
+
+    target_snippet = TargetSnippet(
+        file_path=resolved_path,
+        content=code_content,
+        start_line=eff_start,
+        end_line=eff_end,
+        symbol_name=target.symbol,
+        language=lang_str or "text",
+        revision=resolved_revision,
+    )
+
+    from app.core.config import settings
+
+    is_groq = (getattr(settings, "ai_primary_provider", "") or "").lower() == "groq"
+    effective_budget = payload.options.max_context_tokens or 6_000
+    if scan_mode == "quick":
+        effective_budget = min(effective_budget, 2_000)
+    elif scan_mode in ("standard", "change"):
+        if is_groq and effective_budget > 3_000:
+            effective_budget = 3_000
+    elif scan_mode == "deep":
+        if is_groq and effective_budget > 3_200:
+            effective_budget = 3_200
+
+    intelligence_context = extract_bug_context(
+        target=target_snippet,
+        source_code=code_content,
+        caller_sites=caller_sites,
+        related_types=[],
+        repository_files=context_repo_files,
+        project_rules=project_rules,
+        token_budget=effective_budget,
+        revision=resolved_revision,
+    )
+
+    for mc in intelligence_context.missing_context:
+        missing_context.append(f"{mc.symbol_name or mc.file_path}: {mc.reason}")
+
+    return ResolvedExplanationTarget(
+        target=target,
+        revision=resolved_revision,
+        file_record=file_record,
+        resolved_symbol=resolved_symbol,
+        code_content=code_content,
+        intelligence_context=intelligence_context,
+        missing_context=list(dict.fromkeys(missing_context)),
+        indexed_paths=indexed_paths,
+        repo_files=sample_repo_files,
+        related_files=related_file_paths,
+        source_provenance=src_res.provenance,
+        source_resolution_status=src_res.status,
+        static_scan_content=static_scan_content,
     )
 
 

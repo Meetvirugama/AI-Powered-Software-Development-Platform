@@ -69,14 +69,27 @@ async def run_search_code(
 
     formatted_results: list[dict[str, Any]] = []
     evidence_items: list[AgentEvidenceItem] = []
+    seen_spans: set[tuple[str, int, int]] = set()
 
-    for c in chunks[:top_k]:
+    for c in chunks:
+        if len(formatted_results) >= top_k:
+            break
         file_path = getattr(c, "file_path", "") or ""
         start_line = int(getattr(c, "start_line", 1) or 1)
         end_line = int(getattr(c, "end_line", 1) or 1)
+        span_key = (file_path.replace("\\", "/").strip(), start_line, end_line)
+        if span_key in seen_spans:
+            continue
+        seen_spans.add(span_key)
         content = str(getattr(c, "content", "") or "")
         score = float(getattr(c, "score", 0.0) or 0.0)
         chunk_id_str = str(getattr(c, "id", ""))
+        ch_meta = getattr(c, "metadata", None)
+        retrieval_source = (
+            ch_meta.get("retrieval_source")
+            if isinstance(ch_meta, dict) and ch_meta.get("retrieval_source")
+            else "db_chunk"
+        )
 
         formatted_results.append({
             "chunk_id": chunk_id_str,
@@ -98,6 +111,7 @@ async def run_search_code(
                 chunk_id=chunk_id_str,
                 score=score,
                 tool_name=TOOL_NAME,
+                retrieval_source=retrieval_source,
             )
         )
 

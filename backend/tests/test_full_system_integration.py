@@ -501,8 +501,12 @@ class TestFullSystemIntegration:
 
         _files, _symbols, db_chunks = _sync_fixture_repo_to_db(db_session, repo, "python_sample")
 
-        # Setup mock retriever returning utils.py chunk
-        utils_chunk = next(c for c in db_chunks if "utils.py" in c.chunk_metadata["file_path"])
+        # Setup mock retriever returning utils.py hash_password chunk (lines 3-5)
+        utils_chunk = next(
+            c
+            for c in db_chunks
+            if "utils.py" in c.chunk_metadata["file_path"] and "hash_password" in c.content
+        )
         retrieved_chunk = RetrievedChunk(
             id=utils_chunk.id,
             repository_id=repo.id,

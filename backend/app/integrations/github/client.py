@@ -11,12 +11,16 @@ between GitHub errors and application-level errors.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
+import threading
+import time
 from typing import Any
 
 import httpx
 
 from app.core.config import get_settings
+from app.core.http_client import get_shared_http_client
 from app.core.secret_redaction import redact
 
 logger = logging.getLogger(__name__)
@@ -29,6 +33,47 @@ GITHUB_API_BASE = "https://api.github.com"
 MAX_FILE_SIZE_BYTES = 1_000_000  # 1 MB — GitHub API limit for contents endpoint
 MAX_RETRIES = 2
 REQUEST_TIMEOUT = 30.0
+_INSTALLATION_TOKEN_TTL_SECONDS = 55 * 60  # 55 minutes (GitHub tokens expire at 60m)
+_MAX_TOKEN_CACHE_ENTRIES = 512
+
+# Single-flight in-memory cache for GitHub App installation tokens.
+# Keyed by "{installation_id}:{app_id}:{key_fingerprint}".
+_installation_token_cache: dict[str, tuple[str, float]] = {}
+_installation_token_cache_lock = threading.Lock()
+_installation_token_flight_locks: dict[tuple[str, int], asyncio.Lock] = {}
+
+
+def _get_token_flight_lock(cache_key: str) -> asyncio.Lock:
+    """Return a per-(cache_key, event_loop) asyncio.Lock for single-flight token minting."""
+    try:
+        loop_id = id(asyncio.get_running_loop())
+    except RuntimeError:
+        loop_id = 0
+    lock_key = (cache_key, loop_id)
+    with _installation_token_cache_lock:
+        if len(_installation_token_flight_locks) > _MAX_TOKEN_CACHE_ENTRIES:
+            _installation_token_flight_locks.clear()
+        lock = _installation_token_flight_locks.get(lock_key)
+        if lock is None:
+            lock = asyncio.Lock()
+            _installation_token_flight_locks[lock_key] = lock
+        return lock
+
+
+def _now_monotonic() -> float:
+    return time.monotonic()
+
+
+def _normalize_pem_key(raw_key: str) -> str:
+    return (
+        raw_key.strip()
+        .strip('"')
+        .strip("'")
+        .replace("\\r\\n", "\n")
+        .replace("\\n", "\n")
+        .replace("\r\n", "\n")
+        .strip()
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -99,14 +144,15 @@ class GitHubClient:
         last_exc: Exception | None = None
         for attempt in range(max_attempts):
             try:
-                async with httpx.AsyncClient(timeout=REQUEST_TIMEOUT) as client:
-                    response = await client.request(
-                        method,
-                        url,
-                        headers=headers,
-                        params=params,
-                        json=json_body,
-                    )
+                client = get_shared_http_client()
+                response = await client.request(
+                    method,
+                    url,
+                    headers=headers,
+                    params=params,
+                    json=json_body,
+                    timeout=REQUEST_TIMEOUT,
+                )
 
                 if response.status_code == 403:
                     remaining = response.headers.get("x-ratelimit-remaining", "")
@@ -268,6 +314,8 @@ class GitHubClient:
         state: str = "open",
         per_page: int = 30,
         page: int = 1,
+        head: str | None = None,
+        base: str | None = None,
     ) -> list[dict[str, Any]]:
         """List pull requests for a repository."""
         params: dict[str, Any] = {
@@ -275,6 +323,10 @@ class GitHubClient:
             "per_page": per_page,
             "page": page,
         }
+        if head:
+            params["head"] = head
+        if base:
+            params["base"] = base
         return await self._request("GET", f"/repos/{owner}/{repo}/pulls", params=params)
 
     async def get_pull_request(
@@ -507,8 +559,47 @@ class GitHubClient:
     # ----- Installation token management -----------------------------------
 
     @staticmethod
+    def clear_installation_token_cache(installation_id: str | None = None) -> None:
+        """Clear cached installation tokens (all or for a specific installation_id)."""
+        with _installation_token_cache_lock:
+            if installation_id is None:
+                _installation_token_cache.clear()
+            else:
+                prefix = f"{installation_id}:"
+                for k in [key for key in _installation_token_cache if key.startswith(prefix)]:
+                    _installation_token_cache.pop(k, None)
+
+    @staticmethod
+    def _get_cached_installation_token(cache_key: str) -> str | None:
+        now_mono = _now_monotonic()
+        with _installation_token_cache_lock:
+            entry = _installation_token_cache.get(cache_key)
+            if entry is None:
+                return None
+            token, expires_at = entry
+            if now_mono >= expires_at:
+                _installation_token_cache.pop(cache_key, None)
+                return None
+            return token
+
+    @staticmethod
+    def _store_cached_installation_token(cache_key: str, token: str) -> None:
+        now_mono = _now_monotonic()
+        expires_at = now_mono + _INSTALLATION_TOKEN_TTL_SECONDS
+        with _installation_token_cache_lock:
+            if cache_key not in _installation_token_cache and len(_installation_token_cache) >= _MAX_TOKEN_CACHE_ENTRIES:
+                expired = [k for k, (_, exp) in _installation_token_cache.items() if now_mono >= exp]
+                for k in expired:
+                    _installation_token_cache.pop(k, None)
+                while len(_installation_token_cache) >= _MAX_TOKEN_CACHE_ENTRIES:
+                    oldest_key = next(iter(_installation_token_cache))
+                    _installation_token_cache.pop(oldest_key, None)
+            _installation_token_cache[cache_key] = (token, expires_at)
+
+    @staticmethod
     async def get_installation_token(installation_id: str) -> str:
-        """Exchange a GitHub App JWT for an installation access token."""
+        """Exchange a GitHub App JWT for an installation access token with single-flight TTL caching."""
+        t0 = time.perf_counter()
         settings = get_settings()
         if not settings.github_app_id or not settings.github_app_private_key:
             raise GitHubAPIError(
@@ -516,41 +607,100 @@ class GitHubClient:
                 status_code=500,
             )
 
-        import time
-        import jwt
+        pem_key = _normalize_pem_key(settings.github_app_private_key)
+        key_fp = hashlib.sha256(pem_key.encode("utf-8")).hexdigest()[:16]
+        cache_key = f"{installation_id}:{settings.github_app_id}:{key_fp}"
+        redis_key = f"gh_token:{installation_id}:{settings.github_app_id}:{key_fp}"
 
-        now = int(time.time())
-        payload = {
-            "iat": now - 60,
-            "exp": now + (10 * 60),
-            "iss": str(settings.github_app_id),
-        }
-        pem_key = (
-            settings.github_app_private_key.strip()
-            .strip('"')
-            .strip("'")
-            .replace("\\r\\n", "\n")
-            .replace("\\n", "\n")
-            .replace("\r\n", "\n")
-            .strip()
-        )
-        app_jwt = jwt.encode(
-            payload,
-            pem_key,
-            algorithm="RS256",
-        )
-        if isinstance(app_jwt, bytes):
-            app_jwt = app_jwt.decode("utf-8")
-
-        async with httpx.AsyncClient(timeout=REQUEST_TIMEOUT) as client:
-            response = await client.post(
-                f"{GITHUB_API_BASE}/app/installations/{installation_id}/access_tokens",
-                headers={
-                    "Accept": "application/vnd.github+json",
-                    "Authorization": f"Bearer {app_jwt}",
-                    "X-GitHub-Api-Version": "2022-11-28",
+        # Fast path: in-memory TTL cache hit
+        cached_token = GitHubClient._get_cached_installation_token(cache_key)
+        if cached_token is not None:
+            logger.debug(
+                "github_installation_token_resolved",
+                extra={
+                    "installation_id": str(installation_id),
+                    "cache_hit": True,
+                    "cache_tier": "memory",
+                    "duration_ms": round((time.perf_counter() - t0) * 1000.0, 2),
                 },
             )
+            return cached_token
+
+        flight_lock = _get_token_flight_lock(cache_key)
+        async with flight_lock:
+            # Double-check in-memory cache after acquiring single-flight lock
+            cached_token = GitHubClient._get_cached_installation_token(cache_key)
+            if cached_token is not None:
+                logger.debug(
+                    "github_installation_token_resolved",
+                    extra={
+                        "installation_id": str(installation_id),
+                        "cache_hit": True,
+                        "cache_tier": "memory",
+                        "duration_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                    },
+                )
+                return cached_token
+
+            # Optional Redis cache lookup when configured (fail-open)
+            redis_client = None
+            if getattr(settings, "redis_url", None):
+                try:
+                    from app.core.redis import get_redis_async
+
+                    redis_client = await asyncio.wait_for(get_redis_async(), timeout=0.25)
+                    raw_cached = await asyncio.wait_for(redis_client.get(redis_key), timeout=0.25)
+                    if raw_cached:
+                        token_str = raw_cached.decode("utf-8") if isinstance(raw_cached, bytes) else str(raw_cached)
+                        if token_str:
+                            GitHubClient._store_cached_installation_token(cache_key, token_str)
+                            logger.debug(
+                                "github_installation_token_resolved",
+                                extra={
+                                    "installation_id": str(installation_id),
+                                    "cache_hit": True,
+                                    "cache_tier": "redis",
+                                    "duration_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                                },
+                            )
+                            return token_str
+                except Exception:  # noqa: BLE001
+                    redis_client = None
+
+            import jwt
+
+            now = int(time.time())
+            payload = {
+                "iat": now - 60,
+                "exp": now + (10 * 60),
+                "iss": str(settings.github_app_id),
+            }
+            app_jwt = jwt.encode(
+                payload,
+                pem_key,
+                algorithm="RS256",
+            )
+            if isinstance(app_jwt, bytes):
+                app_jwt = app_jwt.decode("utf-8")
+
+            client = get_shared_http_client()
+            try:
+                response = await client.post(
+                    f"{GITHUB_API_BASE}/app/installations/{installation_id}/access_tokens",
+                    headers={
+                        "Accept": "application/vnd.github+json",
+                        "Authorization": f"Bearer {app_jwt}",
+                        "X-GitHub-Api-Version": "2022-11-28",
+                    },
+                    timeout=REQUEST_TIMEOUT,
+                )
+            except httpx.HTTPError as exc:
+                raise GitHubAPIError(
+                    f"GitHub installation token request failed: {redact(str(exc))}",
+                    status_code=502,
+                    retryable=True,
+                ) from exc
+
             if response.status_code != 201:
                 raise GitHubAPIError(
                     f"Failed to obtain installation token: {redact(response.text[:200])}",
@@ -559,11 +709,34 @@ class GitHubClient:
                 )
             data = response.json()
 
-        token = data.get("token")
-        if not isinstance(token, str) or not token:
-            raise GitHubAPIError(
-                "GitHub returned an invalid installation token.",
-                status_code=502,
-                retryable=True,
+            token = data.get("token")
+            if not isinstance(token, str) or not token:
+                raise GitHubAPIError(
+                    "GitHub returned an invalid installation token.",
+                    status_code=502,
+                    retryable=True,
+                )
+
+            GitHubClient._store_cached_installation_token(cache_key, token)
+            if redis_client is not None:
+                try:
+                    await asyncio.wait_for(
+                        redis_client.set(redis_key, token, ex=_INSTALLATION_TOKEN_TTL_SECONDS),
+                        timeout=0.25,
+                    )
+                except Exception as redis_exc:  # noqa: BLE001
+                    logger.debug(
+                        "github_installation_token_redis_cache_write_failed",
+                        extra={"installation_id": str(installation_id), "error": str(redis_exc)},
+                    )
+
+            logger.info(
+                "github_installation_token_resolved",
+                extra={
+                    "installation_id": str(installation_id),
+                    "cache_hit": False,
+                    "cache_tier": "mint",
+                    "duration_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                },
             )
-        return token
+            return token

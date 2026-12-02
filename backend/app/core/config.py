@@ -1,5 +1,6 @@
 """Centralized, environment-driven application settings."""
 
+import os
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -7,12 +8,27 @@ from typing import Any
 from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 
 # Frozen at module load time — avoids allocating a new set on every validator call.
 _ALLOWED_CHAT_PROVIDERS: frozenset[str] = frozenset({"gemini", "groq"})
 _ALLOWED_EMBEDDING_PROVIDERS: frozenset[str] = frozenset({"gemini"})
+
+_GEMINI_DEPRECATED_MODEL_MAP: dict[str, str] = {
+    "gemini-2.0-flash-lite": "gemini-flash-lite-latest",
+    "gemini-2.0-flash-lite-preview-02-05": "gemini-flash-lite-latest",
+    "gemini-2.0-flash-lite-preview": "gemini-flash-lite-latest",
+    "gemini-2.0-flash-lite-exp": "gemini-flash-lite-latest",
+}
+
+_GROQ_DEPRECATED_MODEL_MAP: dict[str, str] = {
+    "llama-3.3-70b-versatile": "openai/gpt-oss-120b",
+    "llama-3.1-8b-instant": "openai/gpt-oss-20b",
+    "llama-3.1-70b-versatile": "openai/gpt-oss-120b",
+    "llama3-70b-8192": "openai/gpt-oss-120b",
+    "llama3-8b-8192": "openai/gpt-oss-20b",
+    "mixtral-8x7b-32768": "qwen/qwen3.8-27b",
+}
 
 
 class Settings(BaseSettings):
@@ -27,6 +43,7 @@ class Settings(BaseSettings):
 
     app_name: str = "Agentic Software Engineering Platform"
     app_version: str = "1.0.0"
+    app_commit_sha: str | None = None
     app_env: str = "development"
     api_v1_prefix: str = "/api/v1"
     log_level: str = "INFO"
@@ -113,6 +130,7 @@ class Settings(BaseSettings):
     agent_max_output_tokens: int = 2_000
     agent_max_request_seconds: float = 35.0
     agent_tool_timeout_seconds: float = 5.0
+    agent_github_tool_timeout_seconds: float = 12.0
     agent_max_tool_result_bytes: int = 8_192
     agent_max_total_evidence_bytes: int = 24_576
 
@@ -143,6 +161,10 @@ class Settings(BaseSettings):
     reranker_onnx_enabled: bool = False
     reranker_onnx_model_path: str | None = None
     reranker_quantization: str = "none"
+    reranker_model_name: str = "cross-encoder/ms-marco-MiniLM-L-6-v2"
+    reranker_model_path: str | None = None
+    reranker_warm_up_on_startup: bool | None = None
+    auth_revocation_pubsub_enabled: bool | None = None
 
     # --- Distributed Tracing & Observability (F31 - Issue #212) -----------
     otel_enabled: bool = False
@@ -204,6 +226,22 @@ class Settings(BaseSettings):
             )
         return v.lower()
 
+    @field_validator("gemini_chat_model")
+    @classmethod
+    def normalize_gemini_chat_model(cls, v: str) -> str:
+        if not v or not v.strip():
+            return "gemini-flash-lite-latest"
+        cleaned = v.strip().removeprefix("models/")
+        return _GEMINI_DEPRECATED_MODEL_MAP.get(cleaned, cleaned)
+
+    @field_validator("groq_chat_model")
+    @classmethod
+    def normalize_groq_chat_model(cls, v: str) -> str:
+        if not v or not v.strip():
+            return "openai/gpt-oss-120b"
+        cleaned = v.strip()
+        return _GROQ_DEPRECATED_MODEL_MAP.get(cleaned, cleaned)
+
     @field_validator("ai_embedding_provider")
     @classmethod
     def validate_embedding_provider(cls, v: str) -> str:
@@ -263,9 +301,15 @@ class Settings(BaseSettings):
     retention_days: int = 30
     embedding_max_requests_per_minute: int = 120
     embedding_max_concurrency: int = 5
+    embedding_batch_size: int = 100
+    embedding_max_retries: int = 4
+    embedding_max_retry_delay_seconds: float = 30.0
+    embedding_circuit_failure_threshold: int = 5
+    embedding_circuit_cooldown_seconds: float = 45.0
 
     # --- Secure Sandbox & Runner Configuration (Issue #200 / F20) ---------
     sandbox_backend: str = "local"
+    task_workspace_root: str | None = None
     runner_base_url: str | None = None
     runner_auth_secret: str | None = None
     runner_request_timeout: float = 60.0
@@ -350,6 +394,36 @@ class Settings(BaseSettings):
                 "SYNC_WORKER_LEASE_TTL_SECONDS must be more than twice SYNC_WORKER_HEARTBEAT_INTERVAL_SECONDS."
             )
 
+        # Validate embedding reliability & agent GitHub tool timeout settings
+        if self.agent_github_tool_timeout_seconds <= 0:
+            raise ValueError("AGENT_GITHUB_TOOL_TIMEOUT_SECONDS must be greater than 0.")
+        if self.embedding_batch_size <= 0:
+            raise ValueError("EMBEDDING_BATCH_SIZE must be greater than 0.")
+        if self.embedding_max_retries < 1 or self.embedding_max_retries > 5:
+            raise ValueError("EMBEDDING_MAX_RETRIES must be between 1 and 5.")
+        if self.embedding_max_retry_delay_seconds <= 0:
+            raise ValueError("EMBEDDING_MAX_RETRY_DELAY_SECONDS must be greater than 0.")
+        if self.embedding_circuit_failure_threshold < 1:
+            raise ValueError("EMBEDDING_CIRCUIT_FAILURE_THRESHOLD must be at least 1.")
+        if self.embedding_circuit_cooldown_seconds <= 0:
+            raise ValueError("EMBEDDING_CIRCUIT_COOLDOWN_SECONDS must be greater than 0.")
+
+        # Resolve app_commit_sha from explicit setting / APP_COMMIT_SHA / GITHUB_SHA / .commit_sha marker file
+        resolved_sha = (self.app_commit_sha or "").strip()
+        if not resolved_sha:
+            resolved_sha = (os.getenv("APP_COMMIT_SHA") or os.getenv("GITHUB_SHA") or "").strip()
+        if not resolved_sha:
+            for marker in (PROJECT_ROOT / ".commit_sha", Path.cwd() / ".commit_sha"):
+                try:
+                    if marker.is_file():
+                        content = marker.read_text(encoding="utf-8").strip()
+                        if content:
+                            resolved_sha = content
+                            break
+                except OSError:
+                    continue
+        self.app_commit_sha = resolved_sha or "unknown"
+
         is_prod = self.app_env.lower() in ("production", "prod")
         if is_prod:
             if self.enable_dev_login:
@@ -400,9 +474,6 @@ class Settings(BaseSettings):
             if not self.jwt_audience or not self.jwt_audience.strip():
                 raise ValueError(
                     "Production configuration error: JWT_AUDIENCE must be configured in production."
-                )
-                raise ValueError(
-                    "Production configuration error: CORS_ALLOWED_ORIGINS must contain valid production origins."
                 )
             if self.cors_origin_regex:
                 clean_regex = self.cors_origin_regex.strip()

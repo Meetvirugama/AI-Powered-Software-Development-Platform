@@ -13,8 +13,15 @@ from fastapi import APIRouter, Depends, Query, Request, Response, status
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from app.core.database import get_db
+from app.core.database import get_db, run_db
 from app.core.errors import APIError, ErrorCode
+from app.core.http_cache import (
+    apply_cache_headers,
+    compute_etag,
+    etag_matches,
+    not_modified,
+    repository_index_token,
+)
 from app.core.redis import get_redis
 from app.api.v1.dependencies import (
     get_owned_repository,
@@ -27,10 +34,12 @@ from app.models.code_symbol import CodeSymbol
 from app.models.github_installation import GitHubInstallation
 from app.models.symbol_edge import SymbolEdge
 from app.models.sync_job import SyncJob
-from app.models.repository import Repository
+from app.models.repository import Repository, SyncStatus
 from app.models.repository_file import RepositoryFile
 from app.repositories.repository_repository import RepositoryRepository
+from app.services.index_readiness import compute_index_readiness
 from app.services.repository_sync import RedisSyncJobQueue, RepositorySyncService
+from app.services.source_resolver import SourceResolver
 
 
 def _owned_repository(
@@ -54,6 +63,8 @@ from app.schemas.repository import (
     RepositorySearchResult,
     SyncJobResponse,
     BranchResponse,
+    SwitchBranchRequest,
+    SwitchBranchResponse,
     CommitResponse,
     LanguageMetric,
     PullRequestSummaryResponse,
@@ -157,24 +168,34 @@ def list_repositories(
         calc_skip = skip if skip is not None else ((page - 1) * page_size if page and page_size else 0)
         calc_limit = limit if limit is not None else (page_size if page_size else None)
         try:
-            repositories = repo_repo.list_by_user(_request_user_id(request), skip=calc_skip, limit=calc_limit)
+            repositories = repo_repo.list_by_user(user_id, skip=calc_skip, limit=calc_limit)
         except TypeError:
-            repositories = repo_repo.list_by_user(_request_user_id(request))
+            repositories = repo_repo.list_by_user(user_id)
     else:
-        repositories = repo_repo.list_by_user(_request_user_id(request))
+        repositories = repo_repo.list_by_user(user_id)
 
     if not repositories:
         return []
-    repo_ids = [r.id for r in repositories if hasattr(r, "id")]
-    file_counts, symbol_counts, chunk_counts = _get_counts_for_repos(repo_ids, db, request=request)
-    sync_errors = _latest_sync_errors(repo_repo, repo_ids)
+    missing_error_ids = [
+        r.id
+        for r in repositories
+        if hasattr(r, "id")
+        and getattr(r, "sync_status", None) == SyncStatus.FAILED
+        and getattr(r, "last_sync_error", None) is None
+    ]
+    fallback_errors = _latest_sync_errors(repo_repo, missing_error_ids) if missing_error_ids else {}
     return [
         _repository_response(
             repository,
-            file_count=file_counts.get(repository.id),
-            symbol_count=symbol_counts.get(repository.id),
-            chunk_count=chunk_counts.get(repository.id),
-            last_sync_error=sync_errors.get(repository.id),
+            file_count=int(getattr(repository, "file_count", 0) or 0),
+            symbol_count=int(getattr(repository, "symbol_count", 0) or 0),
+            chunk_count=int(getattr(repository, "chunk_count", 0) or 0),
+            last_sync_error=(
+                getattr(repository, "last_sync_error", None)
+                if getattr(repository, "sync_status", None) == SyncStatus.FAILED
+                and getattr(repository, "last_sync_error", None) is not None
+                else fallback_errors.get(repository.id)
+            ),
         )
         for repository in repositories
     ]
@@ -191,13 +212,17 @@ def _latest_sync_errors(repo_repo: RepositoryRepository, repo_ids: list[UUID]) -
 @router.get("/{repository_id}", response_model=RepositoryResponse, summary="Get repository details")
 def get_repository(repository_id: UUID, request: Request, db: Session = Depends(get_db)) -> RepositoryResponse:
     repo = _owned_repository(repository_id, request, db)
-    file_counts, symbol_counts, chunk_counts = _get_counts_for_repos([repo.id], db, request=request)
+    last_error: str | None = None
+    if getattr(repo, "sync_status", None) == SyncStatus.FAILED:
+        last_error = getattr(repo, "last_sync_error", None)
+        if last_error is None:
+            last_error = _latest_sync_errors(RepositoryRepository(db), [repo.id]).get(repo.id)
     return _repository_response(
         repo,
-        file_count=file_counts.get(repo.id, 0),
-        symbol_count=symbol_counts.get(repo.id, 0),
-        chunk_count=chunk_counts.get(repo.id, 0),
-        last_sync_error=_latest_sync_errors(RepositoryRepository(db), [repo.id]).get(repo.id),
+        file_count=int(getattr(repo, "file_count", 0) or 0),
+        symbol_count=int(getattr(repo, "symbol_count", 0) or 0),
+        chunk_count=int(getattr(repo, "chunk_count", 0) or 0),
+        last_sync_error=last_error,
     )
 
 
@@ -285,7 +310,7 @@ async def search_repository(
     from app.core.secret_redaction import redact
 
 
-    _owned_repository(repository_id, request, db)
+    await run_db(db, _owned_repository, repository_id, request, db)
     pipeline = get_rag_pipeline(request)
     try:
         chunks = await pipeline.retrieve(payload.query, repository_id, payload.top_k)
@@ -319,15 +344,23 @@ async def search_repository(
 def list_files(
     repository_id: UUID,
     request: Request,
+    response: Response,
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=50, ge=1, le=1000),
     path: Optional[str] = Query(default=None, description="Optional path pattern to filter files"),
     db: Session = Depends(get_db),
-) -> PaginatedResponse:
-    _owned_repository(repository_id, request, db)
+) -> PaginatedResponse | Response:
+    repo = _owned_repository(repository_id, request, db)
+    token = repository_index_token(repo)
+    etag = compute_etag("files", repository_id, token, page, page_size, path) if token is not None else None
+    if etag is not None and etag_matches(request, etag):
+        return not_modified(etag)
+
     files, total = RepositoryRepository(db).list_files(
         repository_id, (page - 1) * page_size, page_size, path=path
     )
+    if etag is not None:
+        apply_cache_headers(response, etag)
     return PaginatedResponse(page=page, page_size=page_size, total=total, items=[_file_response(item) for item in files])
 
 
@@ -349,50 +382,108 @@ def get_file_by_path(
     return _file_response(file_record)
 
 
+def _map_source_resolution_error(resolution: object) -> APIError:
+    status_val = str(getattr(resolution, "status", "retrieval_error") or "retrieval_error")
+    provenance_val = str(getattr(resolution, "provenance", "none") or "none")
+    detail = getattr(resolution, "error_message", None) or f"Unable to load file content ({status_val})."
+    msg = f"{detail} [status={status_val}, provenance={provenance_val}]"
+
+    if status_val == "unauthorized":
+        return APIError(404, ErrorCode.REPOSITORY_NOT_FOUND, msg)
+    if status_val == "file_not_found":
+        return APIError(404, ErrorCode.RESOURCE_NOT_FOUND, msg)
+    if status_val in ("invalid_path", "invalid_range", "line_range_out_of_bounds"):
+        return APIError(400, ErrorCode.INVALID_REQUEST, msg)
+    if status_val == "binary_file":
+        return APIError(422, ErrorCode.INVALID_REQUEST, msg)
+    if status_val == "ambiguous_path":
+        return APIError(409, ErrorCode.CONFLICT, msg)
+    if status_val in ("github_auth_failed", "github_retrieval_failed"):
+        return APIError(502, ErrorCode.GITHUB_API_ERROR, msg, retryable=(status_val == "github_retrieval_failed"))
+    if status_val == "timeout":
+        return APIError(504, ErrorCode.SERVICE_UNAVAILABLE, msg, retryable=True)
+    return APIError(503, ErrorCode.SERVICE_UNAVAILABLE, msg, retryable=True)
+
+
 @router.get(
     "/{repository_id}/files/{file_id}/content",
     response_model=RepositoryFileContentResponse,
     summary="Get indexed file content and symbols",
 )
-def get_file_content(
+async def get_file_content(
     repository_id: UUID,
     file_id: UUID,
     request: Request,
+    response: Response,
     db: Session = Depends(get_db),
-) -> RepositoryFileContentResponse:
-    from app.core.secret_redaction import redact
-    from indexer.chunker import reconstruct_file_from_chunks
+) -> RepositoryFileContentResponse | Response:
+    def _load_file():
+        owned_repo = _owned_repository(repository_id, request, db)
+        f_rec = (
+            db.query(RepositoryFile)
+            .filter(RepositoryFile.id == file_id, RepositoryFile.repository_id == repository_id)
+            .first()
+        )
+        if not f_rec:
+            raise APIError(404, ErrorCode.RESOURCE_NOT_FOUND, "File not found.")
+        return owned_repo, f_rec
 
-    _owned_repository(repository_id, request, db)
-    file_record = (
-        db.query(RepositoryFile)
-        .filter(RepositoryFile.id == file_id, RepositoryFile.repository_id == repository_id)
-        .first()
-    )
-    if not file_record:
-        raise APIError(404, ErrorCode.RESOURCE_NOT_FOUND, "File not found.")
+    repo, file_record = await run_db(db, _load_file)
 
-    chunks = (
-        db.query(CodeChunk)
-        .filter(CodeChunk.repository_id == repository_id, CodeChunk.file_id == file_id)
-        .order_by(CodeChunk.start_line)
-        .all()
+    token = repository_index_token(repo)
+    last_indexed = (
+        file_record.last_indexed_at.isoformat()
+        if hasattr(file_record.last_indexed_at, "isoformat")
+        else file_record.last_indexed_at
     )
-    content = redact(reconstruct_file_from_chunks(chunks))
+    etag = (
+        compute_etag("file-content", repository_id, token, file_id, file_record.content_hash, last_indexed)
+        if token is not None
+        else None
+    )
+    if etag is not None and etag_matches(request, etag):
+        return not_modified(etag)
 
-    symbols = (
-        db.query(CodeSymbol)
-        .filter(CodeSymbol.repository_id == repository_id, CodeSymbol.file_id == file_id)
-        .order_by(CodeSymbol.start_line)
-        .all()
+    def _load_symbols():
+        return (
+            db.query(CodeSymbol)
+            .filter(CodeSymbol.repository_id == repository_id, CodeSymbol.file_id == file_id)
+            .order_by(CodeSymbol.start_line)
+            .all()
+        )
+
+    symbols = await run_db(db, _load_symbols)
+    user_id = _request_user_id(request)
+    ref = (
+        getattr(repo, "last_indexed_commit_sha", None)
+        or getattr(repo, "active_commit_sha", None)
+        or getattr(repo, "default_branch", None)
     )
+    resolution = await SourceResolver(db).read(
+        repository_id,
+        file_record.path,
+        user_id=user_id,
+        ref=ref,
+        preloaded_repo=repo,
+        preloaded_file=file_record,
+    )
+
+    response.headers["X-Source-Provenance"] = resolution.provenance
+    response.headers["X-Source-Status"] = resolution.status
+
+    if not resolution.ok:
+        raise _map_source_resolution_error(resolution)
+
+    content = resolution.content or ""
+    if etag is not None and (content or (file_record.size_bytes or 0) == 0):
+        apply_cache_headers(response, etag)
 
     return RepositoryFileContentResponse(
         id=str(file_record.id),
         path=file_record.path,
-        language=file_record.language,
+        language=file_record.language or resolution.language,
         size_bytes=file_record.size_bytes,
-        line_count=file_record.line_count,
+        line_count=file_record.line_count or resolution.total_file_lines,
         content=content,
         symbols=[_symbol_response(s) for s in symbols],
     )
@@ -402,20 +493,32 @@ def get_file_content(
 def list_symbols(
     repository_id: UUID,
     request: Request,
+    response: Response,
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=50, ge=1, le=1000),
     kind: Optional[str] = Query(default=None, max_length=50, description="Filter by symbol kind, e.g. function"),
     file_id: Optional[UUID] = Query(default=None, description="Only symbols defined in this file"),
     q: Optional[str] = Query(default=None, max_length=200, description="Case-insensitive name search"),
     db: Session = Depends(get_db),
-) -> PaginatedResponse:
-    _owned_repository(repository_id, request, db)
+) -> PaginatedResponse | Response:
+    repo = _owned_repository(repository_id, request, db)
+    token = repository_index_token(repo)
+    etag = (
+        compute_etag("symbols", repository_id, token, page, page_size, kind, file_id, q)
+        if token is not None
+        else None
+    )
+    if etag is not None and etag_matches(request, etag):
+        return not_modified(etag)
+
     repo_repo = RepositoryRepository(db)
     offset = (page - 1) * page_size
     if kind or file_id or q:
         symbols, total = repo_repo.list_symbols(repository_id, offset, page_size, kind=kind, file_id=file_id, query=q)
     else:
         symbols, total = repo_repo.list_symbols(repository_id, offset, page_size)
+    if etag is not None:
+        apply_cache_headers(response, etag)
     return PaginatedResponse(page=page, page_size=page_size, total=total, items=[_symbol_response(item) for item in symbols])
 
 
@@ -451,6 +554,24 @@ def _repository_response(
     if hasattr(sync_status, "value"):
         sync_status = sync_status.value
 
+    effective_file_count = int(
+        file_count if file_count is not None else (getattr(repository, "file_count", 0) or 0)
+    )
+    effective_chunk_count = int(
+        chunk_count if chunk_count is not None else (getattr(repository, "chunk_count", 0) or 0)
+    )
+    effective_error = (
+        last_sync_error
+        if last_sync_error is not None
+        else getattr(repository, "last_sync_error", None)
+    )
+    readiness = compute_index_readiness(
+        sync_status=str(sync_status),
+        file_count=effective_file_count,
+        chunk_count=effective_chunk_count,
+        last_sync_error=effective_error,
+    )
+
     return RepositoryResponse(
         id=str(repository.id),
         github_repo_id=str(repository.github_repo_id),
@@ -460,6 +581,8 @@ def _repository_response(
         default_branch=getattr(repository, "default_branch", "main"),
         language=getattr(repository, "language", None),
         sync_status=str(sync_status),
+        index_status=readiness.status.value,
+        index_readiness_reason=readiness.reason,
         last_synced_at=getattr(repository, "last_synced_at", None),
         description=getattr(repository, "description", None),
         framework=getattr(repository, "framework", None),
@@ -569,7 +692,7 @@ def get_repository_metrics(
             func.coalesce(func.sum(RepositoryFile.size_bytes), 0),
         )
         .filter(RepositoryFile.repository_id == repository_id)
-        .group_by(func.coalesce(RepositoryFile.language, "unknown"))
+        .group_by(RepositoryFile.language)
         .all()
     )
     languages = sorted(
@@ -647,8 +770,13 @@ async def _call_github(coro_factory, what: str):
 
 @router.get("/{repository_id}/branches", response_model=list[BranchResponse], summary="List repository branches")
 async def list_branches(repository_id: UUID, request: Request, db: Session = Depends(get_db)) -> list[BranchResponse]:
-    repo = _owned_repository(repository_id, request, db)
-    github_service, inst_id = _github_context(repo, request, db)
+    repo, (github_service, inst_id) = await run_db(
+        db,
+        lambda: (
+            r := _owned_repository(repository_id, request, db),
+            _github_context(r, request, db),
+        ),
+    )
     branches = await _call_github(
         lambda: github_service.list_branches(repo.owner, repo.name, installation_id=inst_id), "branches"
     )
@@ -661,6 +789,125 @@ async def list_branches(repository_id: UUID, request: Request, db: Session = Dep
     return items
 
 
+@router.patch(
+    "/{repository_id}/branch",
+    response_model=SwitchBranchResponse,
+    summary="Switch the active tracked branch and queue re-indexing",
+)
+async def switch_repository_branch(
+    repository_id: UUID,
+    payload: SwitchBranchRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+) -> SwitchBranchResponse:
+    """Switch the repository's active tracked branch and trigger a fresh sync on that branch."""
+    user_id = _request_user_id(request)
+
+    def _load_context():
+        owned = _owned_repository(repository_id, request, db, min_role=UserRole.DEVELOPER)
+        return owned, _github_context(owned, request, db)
+
+    repo, (github_service, inst_id) = await run_db(db, _load_context)
+    target_branch = payload.branch
+
+    if target_branch == (repo.default_branch or "main"):
+        return SwitchBranchResponse(
+            repository=_repository_response(
+                repo,
+                file_count=int(getattr(repo, "file_count", 0) or 0),
+                symbol_count=int(getattr(repo, "symbol_count", 0) or 0),
+                chunk_count=int(getattr(repo, "chunk_count", 0) or 0),
+                last_sync_error=getattr(repo, "last_sync_error", None)
+                if getattr(repo, "sync_status", None) == SyncStatus.FAILED
+                else None,
+            ),
+            branch=target_branch,
+            switched=False,
+            job_id=None,
+        )
+
+    branches = await _call_github(
+        lambda: github_service.list_branches(repo.owner, repo.name, installation_id=inst_id),
+        "branches",
+    )
+    if not any(b.name == target_branch for b in branches):
+        raise APIError(
+            404,
+            ErrorCode.NOT_FOUND,
+            f"Branch '{target_branch}' was not found in {repo.owner}/{repo.name}.",
+        )
+
+    def _switch_and_queue():
+        repo_row = _owned_repository(repository_id, request, db, min_role=UserRole.DEVELOPER)
+        prev_branch = repo_row.default_branch
+        prev_indexed_sha = repo_row.last_indexed_commit_sha
+        prev_active_sha = repo_row.active_commit_sha
+        prev_sync_error = repo_row.last_sync_error
+
+        repo_row.default_branch = target_branch
+        repo_row.last_indexed_commit_sha = None
+        repo_row.active_commit_sha = None
+        repo_row.last_sync_error = None
+        db.commit()
+        db.refresh(repo_row)
+
+        try:
+            sync_service = RepositorySyncService(RepositoryRepository(db), RedisSyncJobQueue(get_redis()))
+            queued_job = sync_service.request_sync(repository_id, user_id, force=True)
+        except Exception:
+            # Roll back the branch metadata change if queueing the sync job fails so the DB
+            # does not claim to track the new branch while still serving the old branch's index.
+            repo_row.default_branch = prev_branch
+            repo_row.last_indexed_commit_sha = prev_indexed_sha
+            repo_row.active_commit_sha = prev_active_sha
+            repo_row.last_sync_error = prev_sync_error
+            db.commit()
+            raise
+
+        db.refresh(repo_row)
+        return repo_row, queued_job
+
+    updated_repo, job = await run_db(db, _switch_and_queue)
+    try:
+        import asyncio
+
+        event_payload = json.dumps(
+            {
+                "type": "repository.updated",
+                "user_id": str(user_id),
+                "data": {
+                    "repository_id": str(repository_id),
+                    "user_id": str(user_id),
+                    "branch": target_branch,
+                },
+            }
+        )
+        await asyncio.to_thread(get_redis().publish, "platform_events", event_payload)
+    except Exception as pub_exc:
+        logger.warning(
+            "event_publication_failed",
+            extra={
+                "event": "repository.updated",
+                "repository_id": str(repository_id),
+                "branch": target_branch,
+                "error": str(pub_exc),
+            },
+        )
+
+    return SwitchBranchResponse(
+        repository=_repository_response(
+            updated_repo,
+            file_count=int(getattr(updated_repo, "file_count", 0) or 0),
+            symbol_count=int(getattr(updated_repo, "symbol_count", 0) or 0),
+            chunk_count=int(getattr(updated_repo, "chunk_count", 0) or 0),
+            last_sync_error=None,
+        ),
+        branch=target_branch,
+        switched=True,
+        job_id=str(job.id),
+    )
+
+
 @router.get("/{repository_id}/commits", response_model=list[CommitResponse], summary="List recent commits")
 async def list_commits(
     repository_id: UUID,
@@ -671,8 +918,13 @@ async def list_commits(
     page_size: int = Query(default=30, ge=1, le=100),
     db: Session = Depends(get_db),
 ) -> list[CommitResponse]:
-    repo = _owned_repository(repository_id, request, db)
-    github_service, inst_id = _github_context(repo, request, db)
+    repo, (github_service, inst_id) = await run_db(
+        db,
+        lambda: (
+            r := _owned_repository(repository_id, request, db),
+            _github_context(r, request, db),
+        ),
+    )
     commits = await _call_github(
         lambda: github_service.list_commits(
             repo.owner,
@@ -701,8 +953,13 @@ async def list_pull_requests(
     page_size: int = Query(default=30, ge=1, le=100),
     db: Session = Depends(get_db),
 ) -> list[PullRequestSummaryResponse]:
-    repo = _owned_repository(repository_id, request, db)
-    github_service, inst_id = _github_context(repo, request, db)
+    repo, (github_service, inst_id) = await run_db(
+        db,
+        lambda: (
+            r := _owned_repository(repository_id, request, db),
+            _github_context(r, request, db),
+        ),
+    )
     pulls = await _call_github(
         lambda: github_service.list_pull_requests(
             repo.owner, repo.name, installation_id=inst_id, state=state, page=page, per_page=page_size

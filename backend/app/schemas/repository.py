@@ -18,6 +18,8 @@ class RepositoryResponse(BaseModel):
     default_branch: str
     language: str | None
     sync_status: str
+    index_status: Literal["READY", "EMPTY", "PARTIAL", "NOT_INDEXED", "FAILED"] = "NOT_INDEXED"
+    index_readiness_reason: str | None = None
     last_synced_at: datetime | None
     description: str | None = None
     framework: str | None = None
@@ -105,6 +107,30 @@ class BranchResponse(BaseModel):
     sha: str
     protected: bool = False
     is_default: bool = False
+
+
+class SwitchBranchRequest(BaseModel):
+    branch: str = Field(..., min_length=1, max_length=255)
+
+    @field_validator("branch")
+    @classmethod
+    def validate_branch_name(cls, value: str) -> str:
+        cleaned = value.strip()
+        if (
+            not cleaned
+            or cleaned.startswith("-")
+            or ".." in cleaned
+            or any(ch.isspace() or ord(ch) < 32 for ch in cleaned)
+        ):
+            raise ValueError("Invalid Git branch name.")
+        return cleaned
+
+
+class SwitchBranchResponse(BaseModel):
+    repository: RepositoryResponse
+    branch: str
+    switched: bool
+    job_id: str | None = None
 
 
 class CommitResponse(BaseModel):

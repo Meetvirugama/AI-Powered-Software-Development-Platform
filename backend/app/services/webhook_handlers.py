@@ -18,7 +18,8 @@ from typing import Any, Protocol
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
-from app.core.redis import get_redis_async
+from app.core.errors import APIError
+from app.core.redis import get_redis, get_redis_async
 from app.models.github_installation import GitHubInstallation
 from app.models.repository import Repository, SyncStatus
 from app.models.sync_job import SyncJob, SyncJobStatus
@@ -159,52 +160,47 @@ class PushEventHandler:
                 f"Repository {repo.id} is currently syncing. Deferring push event for commit {after_sha}."
             )
 
-        # Trigger incremental sync execution
-        from app.services.sync_worker import process_sync_job
-
-        job = SyncJob(
-            id=uuid.uuid4(),
-            repository_id=repo.id,
-            user_id=repo.user_id,
-            status=SyncJobStatus.QUEUED,
-        )
-        db.add(job)
-        repo.sync_status = SyncStatus.SYNCING
-        db.commit()
+        # Route push sync through the normal SyncJob + Redis sync_jobs queue (SYNC-009)
+        from app.repositories.repository_repository import RepositoryRepository
+        from app.services.repository_sync import RedisSyncJobQueue, RepositorySyncService
 
         try:
-            await process_sync_job(
-                job_id=job.id,
-                repository_id=repo.id,
-                user_id=repo.user_id,
-                github_service=github_service,
+            redis_client = get_redis()
+            sync_service = RepositorySyncService(
+                RepositoryRepository(db),
+                RedisSyncJobQueue(redis_client),
             )
+            job = sync_service.request_sync(
+                repo.id,
+                repo.user_id,
+                target_commit_sha=after_sha,
+            )
+        except APIError as api_exc:
+            logger.warning(
+                "webhook_push_queue_dispatch_api_error",
+                extra={"repo_id": str(repo.id), "status_code": api_exc.status_code, "error": api_exc.message},
+            )
+            if api_exc.status_code == 503 or api_exc.retryable:
+                raise RetryableWebhookError(
+                    f"Sync queue unavailable while queueing push commit {after_sha}: {api_exc.message}"
+                ) from api_exc
+            raise FatalWebhookError(
+                f"Failed to queue push sync for repository {repo.id}: {api_exc.message}"
+            ) from api_exc
         except Exception as exc:
-            logger.error("webhook_push_sync_failed", extra={"repo_id": str(repo.id), "error": str(exc)})
-            repo.sync_status = SyncStatus.FAILED
-            db.commit()
-            raise RetryableWebhookError(f"Incremental sync execution failed: {exc}") from exc
-
-        # Check job completion status in DB
-        db.expire_all()
-        refreshed_job = db.get(SyncJob, job.id)
-        if refreshed_job and refreshed_job.status == SyncJobStatus.FAILED:
-            raise RetryableWebhookError(f"Incremental sync job {job.id} failed.")
-
-        # Update last indexed commit SHA on success
-        repo = db.get(Repository, repo.id)
-        if repo and (refreshed_job is None or refreshed_job.status != SyncJobStatus.FAILED):
-            if after_sha:
-                repo.last_indexed_commit_sha = after_sha
-            repo.sync_status = SyncStatus.SYNCED
-            repo.last_synced_at = datetime.now(timezone.utc)
-            db.commit()
+            logger.error(
+                "webhook_push_queue_dispatch_failed",
+                extra={"repo_id": str(repo.id), "error": str(exc)},
+            )
+            raise RetryableWebhookError(
+                f"Failed to enqueue sync job for commit {after_sha}: {exc}"
+            ) from exc
 
         logger.info(
-            "webhook_push_sync_completed",
+            "webhook_push_sync_queued",
             extra={"repo_id": str(repo.id), "commit_sha": after_sha, "job_id": str(job.id)},
         )
-        return {"status": "push_synced", "commit_sha": after_sha, "job_id": str(job.id)}
+        return {"status": "push_sync_queued", "commit_sha": after_sha, "job_id": str(job.id)}
 
 
 class InstallationEventHandler:

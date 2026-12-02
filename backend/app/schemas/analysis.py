@@ -37,7 +37,14 @@ _COMMIT_SHA_RE = re.compile(r"^[0-9a-fA-F]{7,64}$")
 AnalysisFeatureType = Literal["explain", "detect_bugs", "generate_tests", "review", "bugs", "tests"]
 CodeTargetType = Literal["file", "symbol", "range"]
 ReviewTargetType = Literal["file", "commit", "diff", "pr"]
-AnalysisStatus = Literal["PENDING", "RUNNING", "COMPLETED", "FAILED", "CANCELLED"]
+AnalysisStatus = Literal[
+    "PENDING",
+    "RUNNING",
+    "COMPLETED",
+    "FAILED",
+    "CANCELLED",
+    "INSUFFICIENT_CONTEXT",
+]
 FindingSeverity = Literal["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"]
 FindingSourceType = Literal["STATIC", "AI", "COMBINED", "HYBRID"]
 ConfidenceLevel = Literal["high", "medium", "low"]
@@ -549,16 +556,24 @@ class CodeExplanation(BaseModel):
             d["logic_flow"] = []
 
         # 3. inputs_and_outputs
-        io = d.get("inputs_and_outputs")
-        if isinstance(io, dict):
-            parts = []
-            if "inputs" in io and io["inputs"]:
-                parts.append(f"Inputs: {io['inputs']}")
-            if "outputs" in io and io["outputs"]:
-                parts.append(f"Outputs: {io['outputs']}")
-            d["inputs_and_outputs"] = " | ".join(parts) if parts else "; ".join(f"{k}: {v}" for k, v in io.items())
-        elif isinstance(io, str):
-            d["inputs_and_outputs"] = io.strip()
+        if "inputs_and_outputs" in d:
+            io = d.get("inputs_and_outputs")
+            if isinstance(io, dict):
+                parts = []
+                if "inputs" in io and io["inputs"]:
+                    parts.append(f"Inputs: {io['inputs']}")
+                if "outputs" in io and io["outputs"]:
+                    parts.append(f"Outputs: {io['outputs']}")
+                d["inputs_and_outputs"] = " | ".join(parts) if parts else "; ".join(f"{k}: {v}" for k, v in io.items())
+            elif isinstance(io, list):
+                d["inputs_and_outputs"] = "; ".join(str(x) for x in io if str(x).strip())
+            elif isinstance(io, str):
+                d["inputs_and_outputs"] = io.strip()
+            elif io is not None:
+                d["inputs_and_outputs"] = str(io).strip()
+
+            if not d.get("inputs_and_outputs"):
+                d["inputs_and_outputs"] = "No specific inputs or outputs defined for this document or code target."
 
         # 4. dependencies
         deps = d.get("dependencies")
@@ -809,6 +824,10 @@ class BugDetectionResponse(BaseModel):
     static_findings_count: int = Field(default=0, ge=0)
     ai_findings_count: int = Field(default=0, ge=0)
     missing_context: list[str] = Field(default_factory=list)
+    source_analyzed: bool = True
+    source_provenance: Literal["db_chunk", "github_fallback", "none"] | None = None
+    analyzers_run: list[str] = Field(default_factory=list)
+    scanner_notes: list[str] = Field(default_factory=list)
     created_at: datetime = Field(default_factory=_utc_now)
     stage_metrics: dict[str, Any] | None = None
 

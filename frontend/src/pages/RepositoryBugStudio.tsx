@@ -18,6 +18,7 @@ import { CreateIssueModal, type FindingForIssue } from '../components/explorer/C
 import { StudioLayout } from '../components/studios/StudioLayout';
 import { ErrorMessage } from '../components/shared/ErrorMessage';
 import type { SourceReference, BugDetectionResponse } from '../types/analysis';
+import type { ApiError } from '../types/api';
 
 export function RepositoryBugStudio() {
   const { id } = useParams<{ id: string }>();
@@ -51,10 +52,14 @@ export function RepositoryBugStudio() {
       setBugResult(data);
       setActiveMobileTab('results');
     },
+    onError: () => {
+      setActiveMobileTab('results');
+    },
   });
 
   const handleRunScan = useCallback(() => {
     if (!selectedFile || bugMutation.isPending) return;
+    setActiveMobileTab('results');
 
     bugMutation.mutate({
       target: activeTarget,
@@ -185,6 +190,7 @@ export function RepositoryBugStudio() {
         sourcePanel={
           selectedFile ? (
             <CodeViewer
+              key={selectedFile.id}
               repositoryId={repoId}
               file={selectedFile}
               activeTarget={activeTarget}
@@ -212,30 +218,32 @@ export function RepositoryBugStudio() {
                   <ShieldAlert className="h-6 w-6 animate-spin" />
                 </div>
                 <div className="space-y-1">
-                  <h3 className="text-sm font-semibold text-foreground">Repository Bug Intelligence Engine Active</h3>
+                  <h3 className="text-sm font-semibold text-foreground" aria-live="polite">
+                    {bugMutation.stageMessage || 'Repository Bug Intelligence Engine Active'}
+                  </h3>
                   <p className="text-xs text-muted-foreground">
                     Executing multi-phase repository context investigation ({scanMode.toUpperCase()} mode).
                   </p>
                 </div>
-                <div className="w-full text-left space-y-2 p-3.5 rounded-xl border border-border/70 bg-card/60 backdrop-blur-xs font-mono text-[11px]">
-                  <div className="flex items-center gap-2 text-emerald-400">
+                <div className="w-full text-left space-y-2 p-3.5 rounded-xl border border-border bg-card font-mono text-[11px]">
+                  <div className="flex items-center gap-2 text-emerald-700 dark:text-emerald-400">
                     <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
-                    <span>1. Candidate Discovery (AST & Taint analysis)</span>
+                    <span>1. Candidate Discovery (AST &amp; Taint analysis)</span>
                   </div>
-                  <div className="flex items-center gap-2 text-cyan-400">
+                  <div className="flex items-center gap-2 text-sky-700 dark:text-sky-400">
                     <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
                     <span>2. Dependency Graph Slicing (2-hop traversal)</span>
                   </div>
-                  <div className="flex items-center gap-2 text-purple-400 animate-pulse">
+                  <div className="flex items-center gap-2 text-foreground animate-pulse">
                     <RefreshCw className="h-3.5 w-3.5 shrink-0 animate-spin" />
-                    <span>3. AI Investigation & Bug Verification</span>
+                    <span>3. AI Investigation &amp; Bug Verification</span>
                   </div>
-                  <div className="flex items-center gap-2 text-muted-foreground/70">
-                    <div className="h-3.5 w-3.5 rounded-full border border-muted-foreground/40 shrink-0" />
-                    <span>4. Counterevidence Validation (Guards & Tests)</span>
+                  <div className="flex items-center gap-2 text-muted-foreground">
+                    <div className="h-3.5 w-3.5 rounded-full border border-border shrink-0" />
+                    <span>4. Counterevidence Validation (Guards &amp; Tests)</span>
                   </div>
-                  <div className="flex items-center gap-2 text-muted-foreground/70">
-                    <div className="h-3.5 w-3.5 rounded-full border border-muted-foreground/40 shrink-0" />
+                  <div className="flex items-center gap-2 text-muted-foreground">
+                    <div className="h-3.5 w-3.5 rounded-full border border-border shrink-0" />
                     <span>5. Multidimensional Priority Scoring (0-100)</span>
                   </div>
                 </div>
@@ -243,7 +251,8 @@ export function RepositoryBugStudio() {
             ) : bugMutation.isError ? (
               <div className="flex-1 flex flex-col items-center justify-center p-8 text-center">
                 <ErrorMessage
-                  message={bugMutation.error instanceof Error ? bugMutation.error.message : 'Bug scan failed.'}
+                  error={bugMutation.error as ApiError}
+                  message="Bug scan failed."
                 />
                 <button
                   onClick={handleRunScan}

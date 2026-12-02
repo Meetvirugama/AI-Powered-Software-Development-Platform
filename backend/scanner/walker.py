@@ -37,6 +37,9 @@ SKIP_EXTENSIONS = {
     ".log", ".lock", ".min.js", ".min.css", ".map",
 }
 
+_SKIP_SINGLE_EXTENSIONS: frozenset[str] = frozenset(ext for ext in SKIP_EXTENSIONS if ext.count(".") == 1)
+_SKIP_MULTI_EXTENSIONS: tuple[str, ...] = tuple(sorted(ext for ext in SKIP_EXTENSIONS if ext.count(".") > 1))
+
 SKIP_FILENAMES = {
     "package-lock.json",
     "yarn.lock",
@@ -162,46 +165,69 @@ class FileWalker:
         specs: list[tuple[str, pathspec.PathSpec]] = []
         limit_hit = False
 
-        for dirpath, dirnames, filenames in os.walk(root_path, followlinks=False):
-            rel_dir = os.path.relpath(dirpath, root_path).replace(os.sep, "/")
-            rel_dir = "" if rel_dir == "." else rel_dir
+        # Iterative scandir traversal avoids per-file stat/resolve syscalls while preserving
+        # symlink rejection, nested .gitignore inheritance, and deterministic ordering.
+        stack: list[tuple[str, str]] = [(root_path, "")]
+        while stack and not limit_hit:
+            dirpath, rel_dir = stack.pop()
+            if not is_within(real_root, Path(dirpath).resolve()):
+                logger.warning("walker_skipped_outside_root", extra={"path": rel_dir or "."})
+                continue
 
-            # Nested .gitignore files apply to their own subtree (previously only the root one was read).
             local_spec = self._load_gitignore(dirpath)
             if local_spec is not None:
                 specs.append((rel_dir, local_spec))
             active_specs = [(b, s) for b, s in specs if not b or rel_dir == b or rel_dir.startswith(b + "/")]
 
-            # Prune skipped and git-ignored directories so we never descend into them.
-            kept_dirs = []
-            for d in dirnames:
-                if d in SKIP_DIRS:
-                    continue
-                child_rel = f"{rel_dir}/{d}" if rel_dir else d
-                if self._is_ignored(active_specs, child_rel, is_dir=True):
-                    continue
-                kept_dirs.append(d)
-            dirnames[:] = sorted(kept_dirs)
+            try:
+                with os.scandir(dirpath) as entries:
+                    dir_entries = list(entries)
+            except OSError:
+                continue
 
-            for filename in sorted(filenames):
+            sub_dirs: list[tuple[str, str]] = []
+            file_entries: list[os.DirEntry[str]] = []
+            for entry in dir_entries:
+                name = entry.name
+                try:
+                    if entry.is_symlink():
+                        if not entry.is_dir(follow_symlinks=True):
+                            posix_rel = f"{rel_dir}/{name}" if rel_dir else name
+                            logger.warning("walker_skipped_symlink", extra={"path": posix_rel})
+                        continue
+                    if entry.is_dir(follow_symlinks=False):
+                        if name in SKIP_DIRS:
+                            continue
+                        child_rel = f"{rel_dir}/{name}" if rel_dir else name
+                        if self._is_ignored(active_specs, child_rel, is_dir=True):
+                            continue
+                        sub_dirs.append((entry.path, child_rel))
+                    elif entry.is_file(follow_symlinks=False):
+                        file_entries.append(entry)
+                except OSError:
+                    continue
+
+            # LIFO stack push in reverse sorted order yields ascending lexicographical traversal
+            sub_dirs.sort(key=lambda item: item[1], reverse=True)
+            stack.extend(sub_dirs)
+
+            file_entries.sort(key=lambda e: e.name)
+            for entry in file_entries:
                 if len(file_infos) >= self.max_files:
                     limit_hit = True
                     break
+                filename = entry.name
                 lower_filename = filename.lower()
                 if lower_filename in SKIP_FILENAMES:
                     continue
-                if any(lower_filename.endswith(ext) for ext in SKIP_EXTENSIONS):
+                _, ext = os.path.splitext(lower_filename)
+                if ext in _SKIP_SINGLE_EXTENSIONS or lower_filename.endswith(_SKIP_MULTI_EXTENSIONS):
                     continue
 
-                filepath = os.path.join(dirpath, filename)
                 posix_rel_path = f"{rel_dir}/{filename}" if rel_dir else filename
 
                 if is_secret_file(filename):
                     logger.info("walker_skipped_secret_file", extra={"path": posix_rel_path})
-                    continue
-
-                if os.path.islink(filepath):
-                    logger.warning("walker_skipped_symlink", extra={"path": posix_rel_path})
                     continue
 
                 try:
@@ -209,22 +235,20 @@ class FileWalker:
                 except UnsafePathError:
                     logger.warning("walker_skipped_unsafe_path", extra={"path": repr(posix_rel_path)})
                     continue
-                if not is_within(real_root, Path(filepath).resolve()):
-                    logger.warning("walker_skipped_outside_root", extra={"path": posix_rel_path})
-                    continue
 
                 if self._is_ignored(active_specs, posix_rel_path):
                     continue
 
                 try:
-                    size_bytes = os.path.getsize(filepath)
+                    size_bytes = entry.stat(follow_symlinks=False).st_size
                 except OSError:
                     continue
                 if size_bytes > self.max_file_size_bytes:
                     logger.info("walker_skipped_large_file", extra={"path": posix_rel_path, "size_bytes": size_bytes})
                     continue
 
-                if self._is_binary(filepath):
+                filepath = entry.path
+                if size_bytes > 0 and self._is_binary(filepath):
                     continue
 
                 language = self.detector.detect(posix_rel_path, root_path=real_root)
@@ -237,8 +261,6 @@ class FileWalker:
                         category=classify_file(posix_rel_path, language),
                     )
                 )
-            if limit_hit:
-                break
 
         if limit_hit:
             logger.warning(

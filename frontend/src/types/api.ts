@@ -73,6 +73,12 @@ export interface User {
 export type SyncStatus = 'NOT_SYNCED' | 'SYNCING' | 'SYNCED' | 'FAILED';
 
 /**
+ * Canonical repository index readiness from backend compute_index_readiness().
+ * Distinct from sync_status so a SYNCED repo with 0 chunks is surfaced as EMPTY.
+ */
+export type IndexStatus = 'READY' | 'EMPTY' | 'PARTIAL' | 'NOT_INDEXED' | 'FAILED';
+
+/**
  * A connected GitHub repository.
  * Mirrors backend RepositoryResponse exactly.
  */
@@ -85,6 +91,10 @@ export interface Repository {
   default_branch: string;
   language: string | null;
   sync_status: SyncStatus;
+  /** Canonical index readiness derived from sync_status, file_count, and chunk_count. */
+  index_status?: IndexStatus;
+  /** Human-readable explanation of the current index readiness state. */
+  index_readiness_reason?: string | null;
   /** ISO-8601 datetime string or null. */
   last_synced_at: string | null;
 
@@ -152,6 +162,13 @@ export interface RepositoryBranch {
   sha: string;
   protected: boolean;
   is_default: boolean;
+}
+
+export interface SwitchBranchResponse {
+  repository: Repository;
+  branch: string;
+  switched: boolean;
+  job_id: string | null;
 }
 
 export interface RepositoryCommit {
@@ -407,7 +424,16 @@ export interface RemoteIssueInfo {
  * The four sync stages shown to the user in the Day 4 UI.
  * Maps to the Cloning → Scanning → Indexing → Ready sequence from week1.md.
  */
-export type SyncStage = 'SYNCING' | 'CLONING' | 'SCANNING' | 'INDEXING' | 'READY' | 'FAILED' | 'NOT_STARTED';
+export type SyncStage =
+  | 'SYNCING'
+  | 'CLONING'
+  | 'SCANNING'
+  | 'INDEXING'
+  | 'READY'
+  | 'EMPTY'
+  | 'PARTIAL'
+  | 'FAILED'
+  | 'NOT_STARTED';
 
 /**
  * UI-facing representation of a repository's current sync progress.

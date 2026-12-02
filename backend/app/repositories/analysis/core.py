@@ -69,11 +69,12 @@ class AnalysisCoreMixin(AnalysisRepositoryBase):
         created_dt = _ensure_datetime(created_at) or datetime.now(timezone.utc)
         completed_dt = _ensure_datetime(completed_at)
 
-        # If completed or failed status and completed_at is None, set to now
+        # If completed, failed, cancelled, or insufficient_context status and completed_at is None, set to now
         if completed_dt is None and status in (
             AnalysisRunStatus.COMPLETED.value,
             AnalysisRunStatus.FAILED.value,
             AnalysisRunStatus.CANCELLED.value,
+            AnalysisRunStatus.INSUFFICIENT_CONTEXT.value,
         ):
             completed_dt = datetime.now(timezone.utc)
 
@@ -456,6 +457,7 @@ class AnalysisCoreMixin(AnalysisRepositoryBase):
             AnalysisRunStatus.COMPLETED.value,
             AnalysisRunStatus.FAILED.value,
             AnalysisRunStatus.CANCELLED.value,
+            AnalysisRunStatus.INSUFFICIENT_CONTEXT.value,
         ):
             run.completed_at = datetime.now(timezone.utc)
 

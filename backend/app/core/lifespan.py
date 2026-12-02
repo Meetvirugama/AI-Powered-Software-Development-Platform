@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
+import time
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -16,6 +18,20 @@ from app.core.logging import configure_logging
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
+
+
+class _LoopBoundGateway:
+    """Keep provider connections on the API loop when task steps run in worker threads."""
+
+    def __init__(self, gateway):
+        self.gateway = gateway
+        self.loop = asyncio.get_running_loop()
+
+    async def generate(self, request):
+        if asyncio.get_running_loop() is self.loop:
+            return await self.gateway.generate(request)
+        future = asyncio.run_coroutine_threadsafe(self.gateway.generate(request), self.loop)
+        return await asyncio.wrap_future(future)
 
 
 def init_llm_gateway(app: FastAPI) -> bool:
@@ -46,6 +62,11 @@ def init_llm_gateway(app: FastAPI) -> bool:
             fallback_provider = GroqProvider(
                 api_keys=groq_keys,
                 model=settings.groq_chat_model,
+            )
+        elif settings.ai_fallback_provider == "gemini" and gemini_keys and (not primary_provider or primary_provider.provider_name != "gemini"):
+            fallback_provider = GeminiProvider(
+                api_keys=gemini_keys,
+                default_model=settings.gemini_chat_model,
             )
 
         if primary_provider:
@@ -109,7 +130,6 @@ def init_rag_pipeline(app: FastAPI) -> bool:
         gemini_keys = settings.all_gemini_keys
         lexical_retriever = LexicalRetriever(db=AsyncSessionLocal)
         vector_retriever = None
-        reranker = None
 
         if gemini_keys:
             try:
@@ -144,13 +164,14 @@ def init_rag_pipeline(app: FastAPI) -> bool:
             except Exception as emb_exc:
                 logger.warning("vector_retriever_init_failed_falling_back_to_lexical", extra={"error": str(emb_exc)})
 
-        # Reranker independently created via factory (ISS-008)
+        # Reranker independently created via factory (ISS-008); warmed in background on startup
         reranker = None
         try:
             from ai.retrieval.reranker_factory import create_reranker
             reranker = create_reranker()
         except Exception as r_exc:  # noqa: BLE001
             logger.warning("reranker_init_failed_falling_back_to_none", extra={"error": str(r_exc)})
+        app.state.reranker = reranker
 
         cache = None
         if getattr(settings, "retrieval_cache_enabled", False):
@@ -194,6 +215,9 @@ def init_rag_pipeline(app: FastAPI) -> bool:
             retriever=retriever,
             llm_gateway=llm_gateway,
             grounding_validator=grounding_validator,
+            max_context_tokens=getattr(settings, "ai_max_context_tokens", 100_000),
+            max_output_tokens=getattr(settings, "ai_max_output_tokens", 2048),
+            provider=getattr(settings, "ai_primary_provider", "gemini"),
             model=settings.active_chat_model,
             db_session=AsyncSessionLocal,
         )
@@ -367,7 +391,9 @@ def init_intelligence_services(app: FastAPI) -> bool:
     try:
         if getattr(app.state, "task_execution_orchestrator", None) is None:
             from app.services.task_execution_orchestrator import TaskExecutionOrchestrator
-            app.state.task_execution_orchestrator = TaskExecutionOrchestrator()
+            app.state.task_execution_orchestrator = TaskExecutionOrchestrator(
+                llm_gateway=_LoopBoundGateway(llm_gateway) if llm_gateway else None,
+            )
             app.state.service_readiness["task_execution_orchestrator"] = True
             logger.info("task_execution_orchestrator_ready")
         else:
@@ -434,6 +460,74 @@ async def init_github_service(app: FastAPI) -> bool:
         return False
 
 
+def start_reranker_warm_up(app: FastAPI) -> asyncio.Task | None:
+    """Launch CrossEncoder warm-up off the startup path so HTTP readiness is immediate."""
+    warm_up_setting = getattr(settings, "reranker_warm_up_on_startup", None)
+    should_warm_up = settings.is_production if warm_up_setting is None else bool(warm_up_setting)
+    if not should_warm_up:
+        return None
+
+    reranker = getattr(app.state, "reranker", None)
+    warm_up = getattr(reranker, "warm_up", None)
+    if not callable(warm_up):
+        return None
+
+    async def _run() -> None:
+        started = time.monotonic()
+        try:
+            await asyncio.to_thread(warm_up)
+            duration_ms = round((time.monotonic() - started) * 1000, 1)
+            logger.info("reranker_warm_up_complete", extra={"duration_ms": duration_ms})
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("reranker_warm_up_failed", extra={"error": str(exc)})
+
+    return asyncio.create_task(_run(), name="reranker-warm-up")
+
+
+def _run_startup_reconciliation(app: FastAPI) -> None:
+    """Reconcile stale sync jobs, interrupted tasks, and workspaces in a worker thread."""
+    try:
+        from app.core.database import SessionLocal
+        from app.repositories.task_repository import TaskRepository
+        from app.services.repository_sync import reconcile_stale_sync_jobs
+
+        with SessionLocal() as db_session:
+            reconciled = reconcile_stale_sync_jobs(db_session, timeout_seconds=600)
+            if reconciled:
+                logger.info(
+                    "startup_stale_sync_jobs_reconciled",
+                    extra={"count": len(reconciled), "job_ids": [str(jid) for jid in reconciled]},
+                )
+
+            task_repo = TaskRepository(db_session)
+            interrupted_tasks = task_repo.reconcile_interrupted_tasks()
+            if interrupted_tasks:
+                logger.info(
+                    "startup_interrupted_tasks_reconciled",
+                    extra={"count": len(interrupted_tasks), "task_ids": [str(tid) for tid in interrupted_tasks]},
+                )
+
+        orch = getattr(app.state, "task_execution_orchestrator", None)
+        if orch is not None:
+            orch.workspace_manager.recover_workspaces(auto_reconcile=True)
+    except Exception as exc:
+        logger.warning("startup_reconciliation_failed", extra={"error": str(exc)})
+
+
+def _should_start_auth_revocation_subscriber() -> bool:
+    """Only hold a persistent Redis pub/sub connection when cross-worker broadcast is needed."""
+    if settings.app_env.strip().lower() in {"testing", "test"}:
+        return False
+    explicit = getattr(settings, "auth_revocation_pubsub_enabled", None)
+    if explicit is not None:
+        return bool(explicit)
+    try:
+        workers = int(os.getenv("UVICORN_WORKERS", "1"))
+    except ValueError:
+        workers = 1
+    return workers > 1
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Initialize process-wide infrastructure before serving requests."""
@@ -458,6 +552,7 @@ async def lifespan(app: FastAPI):
     init_intelligence_services(app)
     init_history_services(app)
     await init_github_service(app)
+    reranker_warm_up_task = start_reranker_warm_up(app)
 
     # Initialize OpenTelemetry & Observability (F31 - Issue #212)
     try:
@@ -483,34 +578,26 @@ async def lifespan(app: FastAPI):
     except Exception as obs_exc:
         logger.warning("observability_startup_warning", extra={"error": str(obs_exc)})
 
-    # ── Reconcile Stale Sync Jobs & Interrupted Week 3 Tasks on Startup ──────
+    # ── Reconcile Stale Sync Jobs & Interrupted Week 3 Tasks in Background ───
+    reconciliation_task = None
     if settings.run_startup_reconciliation:
+        reconciliation_task = asyncio.create_task(
+            asyncio.to_thread(_run_startup_reconciliation, app),
+            name="startup-reconciliation",
+        )
+
+    # ── Background Auth Revocation Subscriber (multi-worker only by default) ─
+    auth_revocation_task = None
+    if _should_start_auth_revocation_subscriber():
         try:
-            from app.core.database import SessionLocal
-            from app.repositories.task_repository import TaskRepository
-            from app.services.repository_sync import reconcile_stale_sync_jobs
+            from app.core.auth import revocation_subscriber_loop
 
-            with SessionLocal() as db_session:
-                reconciled = reconcile_stale_sync_jobs(db_session, timeout_seconds=600)
-                if reconciled:
-                    logger.info(
-                        "startup_stale_sync_jobs_reconciled",
-                        extra={"count": len(reconciled), "job_ids": [str(jid) for jid in reconciled]},
-                    )
-
-                task_repo = TaskRepository(db_session)
-                interrupted_tasks = task_repo.reconcile_interrupted_tasks()
-                if interrupted_tasks:
-                    logger.info(
-                        "startup_interrupted_tasks_reconciled",
-                        extra={"count": len(interrupted_tasks), "task_ids": [str(tid) for tid in interrupted_tasks]},
-                    )
-
-            orch = getattr(app.state, "task_execution_orchestrator", None)
-            if orch is not None:
-                orch.workspace_manager.recover_workspaces(auto_reconcile=True)
+            auth_revocation_task = asyncio.create_task(
+                revocation_subscriber_loop(),
+                name="auth-revocation-subscriber",
+            )
         except Exception as exc:
-            logger.warning("startup_reconciliation_failed", extra={"error": str(exc)})
+            logger.debug("auth_revocation_subscriber_skipped: %s", exc)
 
     # ── Background Webhook Worker Task ───────────────────────────────────────
     webhook_worker_task = None
@@ -524,19 +611,45 @@ async def lifespan(app: FastAPI):
             logger.warning("webhook_worker_task_failed", extra={"error": str(exc)})
 
     # ── Background Sync Worker Task ──────────────────────────────────────────
+    sync_worker_stop_event = asyncio.Event()
+    app.state.sync_worker_stop_event = sync_worker_stop_event
     sync_worker_task = None
+    app.state.sync_worker_task = None
     if getattr(settings, "disable_embedded_sync_worker", False):
         logger.info("embedded_sync_worker_disabled_by_config", extra={"is_production": settings.is_production})
     else:
         try:
             from app.services.sync_worker import sync_worker_loop
+            from app.workers.sync_worker import generate_worker_id
 
-            sync_worker_task = asyncio.create_task(sync_worker_loop(app))
+            sync_worker_task = asyncio.create_task(
+                sync_worker_loop(
+                    app,
+                    worker_id=generate_worker_id(),
+                    stop_event=sync_worker_stop_event,
+                ),
+                name="embedded-sync-worker",
+            )
+            app.state.sync_worker_task = sync_worker_task
             logger.info("sync_worker_task_started")
         except Exception as exc:
             logger.warning("sync_worker_task_failed", extra={"error": str(exc)})
 
     yield
+
+    if auth_revocation_task is not None and not auth_revocation_task.done():
+        auth_revocation_task.cancel()
+        try:
+            await auth_revocation_task
+        except (asyncio.CancelledError, Exception):
+            pass
+
+    if reranker_warm_up_task is not None and not reranker_warm_up_task.done():
+        reranker_warm_up_task.cancel()
+        try:
+            await reranker_warm_up_task
+        except (asyncio.CancelledError, Exception):
+            pass
 
     if webhook_worker_task:
         webhook_worker_task.cancel()
@@ -545,12 +658,17 @@ async def lifespan(app: FastAPI):
         except (asyncio.CancelledError, Exception):
             pass
 
-    if sync_worker_task:
-        sync_worker_task.cancel()
+    sync_worker_stop_event.set()
+    if sync_worker_task is not None:
+        if not sync_worker_task.done():
+            sync_worker_task.cancel()
         try:
             await sync_worker_task
         except (asyncio.CancelledError, Exception):
             pass
+
+    if reconciliation_task is not None and not reconciliation_task.done():
+        await asyncio.wait({reconciliation_task}, timeout=10)
 
     # Clean shutdown of infrastructure
     gw = getattr(app.state, "llm_gateway", None)
@@ -566,6 +684,12 @@ async def lifespan(app: FastAPI):
             await emb.aclose()
         except Exception as exc:
             logger.debug("embedding_service_cleanup_error", extra={"error": str(exc)})
+
+    try:
+        from app.core.http_client import close_shared_http_client
+        await close_shared_http_client()
+    except Exception as exc:
+        logger.debug("shared_http_client_cleanup_error", extra={"error": str(exc)})
 
     try:
         from app.core.redis import close_redis, close_redis_async

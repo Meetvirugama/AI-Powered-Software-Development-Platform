@@ -14,9 +14,9 @@ P3 Scope:
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-import importlib.util
 from typing import Any
 
 from .client import (
@@ -59,6 +59,15 @@ def evaluate_local_embedding_candidate() -> dict[str, Any]:
     """
     Evaluate `nomic-ai/CodeRankEmbed` runtime availability, hardware/dependency readiness,
     and ADR-008 policy status without loading model weights into memory.
+
+    Architecture decision:
+    - Gemini `gemini-embedding-001` (768-dim) remains the sole default production provider.
+    - `BAAI/bge-small-en-v1.5` (384-dim) is rejected because `code_chunks.embedding` is
+      strictly `Vector(768)` and 384-dim vectors cannot be mixed or padded into a 768-dim
+      Gemini cosine index.
+    - `nomic-ai/CodeRankEmbed` (137M, 768-dim) stays optional and disabled by default to
+      prevent ~550-800 MB RSS overhead on single-instance Azure B2 (3.5 GB RAM) and enforces
+      strict `EmbeddingProfile` isolation so local vectors never mix with Gemini vectors.
     """
     has_sentence_transformers = importlib.util.find_spec("sentence_transformers") is not None
     has_torch = importlib.util.find_spec("torch") is not None
@@ -76,6 +85,13 @@ def evaluate_local_embedding_candidate() -> dict[str, Any]:
         "adr_008_default_allowed": False,
         "requires_explicit_opt_in": True,
         "schema_compatible_768d": True,
+        "default_production_provider": "gemini",
+        "rejected_alternatives": {
+            "BAAI/bge-small-en-v1.5": (
+                "Rejected: 384-dim output is incompatible with Vector(768) schema and "
+                "cannot be mixed with 768-dim Gemini cosine vectors."
+            ),
+        },
     }
 
 

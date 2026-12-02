@@ -21,7 +21,6 @@ __all__ = ["DistributedEmbeddingRateLimiter", "EmbeddingRateLimitExceededError"]
 class EmbeddingRateLimitExceededError(RuntimeError):
     """Raised when embedding rate limiter exceeds maximum wait time without obtaining quota."""
 
-    pass
 
 
 _ACQUIRE_LUA = """
@@ -53,6 +52,10 @@ class DistributedEmbeddingRateLimiter:
         key_prefix: str = "rate_limit:embeddings",
         window_seconds: float = 60.0,
     ) -> None:
+        if max_requests_per_minute <= 0:
+            raise ValueError(f"max_requests_per_minute must be positive, got {max_requests_per_minute}")
+        if window_seconds <= 0:
+            raise ValueError(f"window_seconds must be positive, got {window_seconds}")
         self.redis = redis
         self.max_requests_per_minute = max_requests_per_minute
         self.key_prefix = key_prefix
@@ -86,7 +89,8 @@ class DistributedEmbeddingRateLimiter:
                     f"Embedding rate limit for '{provider}' exceeded maximum wait timeout of {max_wait_total}s (waited {round(elapsed, 2)}s)"
                 )
 
-            sleep_time = min(max(retry_after, 0.05), 5.0)
+            remaining = max(0.01, max_wait_total - elapsed)
+            sleep_time = min(max(retry_after, 0.05), 5.0, remaining)
             waited_seconds += sleep_time
             await asyncio.sleep(sleep_time)
 
@@ -163,4 +167,3 @@ class DistributedEmbeddingRateLimiter:
 
     async def aclose(self) -> None:
         """Cleanup resources."""
-        pass

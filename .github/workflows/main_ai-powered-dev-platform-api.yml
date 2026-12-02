@@ -124,6 +124,12 @@ jobs:
                  --cov-fail-under=50 \
                  -v
 
+      - name: Run end-to-end API and workflow tests
+        run: |
+          python -m pytest tests/e2e -o addopts= --timeout=120 -q \
+            --cov=app --cov=ai --cov-append --cov-fail-under=50 \
+            --cov-report=xml:coverage.xml
+
       - name: Upload coverage report artifact
         if: always()
         uses: actions/upload-artifact@v4
@@ -250,7 +256,7 @@ jobs:
         run: |
           pytest --no-cov -v -k "not test_clean_schema_migration_lifecycle" \
                  backend/tests/test_migration_smoke.py \
-                 backend/tests/test_om_day7.py \
+                 backend/tests/test_analysis_persistence.py::test_complete_data_pipeline_end_to_end \
                  backend/tests/test_project_memory_service.py \
                  backend/tests/test_embedding_service.py \
                  backend/tests/test_vector_retrieval.py \
@@ -342,6 +348,18 @@ jobs:
           source antenv/bin/activate
           pip install --no-cache-dir -r requirements.txt
 
+      - name: Pre-download cross-encoder reranker weights into the release bundle
+        run: |
+          source antenv/bin/activate
+          python -c "from sentence_transformers import CrossEncoder; CrossEncoder('cross-encoder/ms-marco-MiniLM-L-6-v2').save_pretrained('model_cache/reranker')"
+          test -f model_cache/reranker/config.json
+          du -sh model_cache/reranker
+
+      - name: Stamp release commit SHA marker into artifact
+        run: |
+          printf '%s\n' "${{ github.sha }}" > .commit_sha
+          cat .commit_sha
+
       - name: Upload artifact for deployment
         uses: actions/upload-artifact@v4
         with:
@@ -358,12 +376,63 @@ jobs:
             !frontend/node_modules/
 
   # ---------------------------------------------------------------------------
+  # Stage 7b: Run Release Database Migrations Once Before Deployment
+  # ---------------------------------------------------------------------------
+  migrate-database:
+    name: "Migrate: Production Database"
+    runs-on: ubuntu-latest
+    needs: build-and-package
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    outputs:
+      migrated: ${{ steps.db_guard.outputs.enabled }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+          cache-dependency-path: 'backend/requirements*.txt'
+
+      - name: Check production database migration secret
+        id: db_guard
+        env:
+          PRODUCTION_DATABASE_URL: ${{ secrets.PRODUCTION_DATABASE_URL }}
+        run: |
+          if [ -z "$PRODUCTION_DATABASE_URL" ]; then
+            echo "::warning::PRODUCTION_DATABASE_URL secret is not set; skipping release migration job (keep RUN_MIGRATIONS_ON_STARTUP=true until configured)."
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install backend runtime dependencies for Alembic
+        if: steps.db_guard.outputs.enabled == 'true'
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r backend/requirements.txt
+
+      - name: Run release Alembic migrations
+        if: steps.db_guard.outputs.enabled == 'true'
+        env:
+          DATABASE_URL: ${{ secrets.PRODUCTION_DATABASE_URL }}
+          APP_ENV: release
+          SERVICE_ROLE: migrate
+        run: |
+          bash startup.sh migrate
+
+  # ---------------------------------------------------------------------------
   # Stage 8: Azure Production Deployment (main branch only)
   # ---------------------------------------------------------------------------
   deploy:
     name: "Deploy: Azure Web App"
     runs-on: ubuntu-latest
-    needs: build-and-package
+    needs:
+      - build-and-package
+      - migrate-database
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
     outputs:
       webapp-url: ${{ steps.deploy-to-webapp.outputs.webapp-url }}
@@ -384,12 +453,203 @@ jobs:
           tenant-id: ${{ secrets.AZUREAPPSERVICE_TENANTID_F5CA4B1BDC3647FFBF114253AA948A4D }}
           subscription-id: ${{ secrets.AZUREAPPSERVICE_SUBSCRIPTIONID_FBC8B15832C5410083B5503431A35776 }}
 
+      - name: Ensure correct production app settings on Azure Web App
+        env:
+          MIGRATE_RAN: ${{ needs.migrate-database.outputs.migrated }}
+          GITHUB_SHA: ${{ github.sha }}
+        run: |
+          APP_RG=$(az webapp list \
+            --query "[?name=='ai-powered-dev-platform-api'].resourceGroup | [0]" \
+            --output tsv 2>/dev/null || true)
+          APP_RG="${APP_RG:-rg-ai-powered-dev-platform}"
+          echo "Using Azure resource group: $APP_RG"
+
+          RUN_MIGRATIONS_SETTING="true"
+          if [ "$MIGRATE_RAN" = "true" ]; then
+            RUN_MIGRATIONS_SETTING="false"
+          fi
+
+          MUTATED=0
+
+          # 1. Only update non-secret App Settings when values actually differ,
+          # avoiding unnecessary SCM/container restarts right before OneDeploy.
+          CURRENT_SETTINGS=$(az webapp config appsettings list \
+            --name ai-powered-dev-platform-api \
+            --resource-group "$APP_RG" \
+            --output json 2>/dev/null || echo "[]")
+          SETTINGS_DRIFT=$(CURRENT_SETTINGS="$CURRENT_SETTINGS" RUN_MIGRATIONS_SETTING="$RUN_MIGRATIONS_SETTING" GITHUB_SHA="$GITHUB_SHA" python3 - <<'PY'
+          import json, os
+          current = {
+              item.get("name"): str(item.get("value", ""))
+              for item in json.loads(os.environ.get("CURRENT_SETTINGS") or "[]")
+              if isinstance(item, dict) and item.get("name")
+          }
+          desired = {
+              "APP_ENV": "production",
+              "APP_COMMIT_SHA": os.environ["GITHUB_SHA"],
+              "DISABLE_EMBEDDED_SYNC_WORKER": "false",
+              "SANDBOX_BACKEND": "container",
+              "RUN_MIGRATIONS_ON_STARTUP": os.environ["RUN_MIGRATIONS_SETTING"],
+              "WEBSITES_PORT": "8000",
+              "PORT": "8000",
+              "PYTHONPATH": "/home/site/wwwroot/backend:/home/site/wwwroot",
+              "TRUST_PROXY_HEADERS": "true",
+              "ENABLE_ORYX_BUILD": "true",
+              "SCM_DO_BUILD_DURING_DEPLOYMENT": "true",
+              "HF_HUB_OFFLINE": "1",
+              "TRANSFORMERS_OFFLINE": "1",
+              "HF_HUB_DISABLE_TELEMETRY": "1",
+              "RERANKER_MODEL_PATH": "/home/site/wwwroot/model_cache/reranker",
+          }
+          drifted = [k for k, v in desired.items() if current.get(k) != v]
+          print(",".join(drifted))
+          PY
+          )
+          if [ -n "$SETTINGS_DRIFT" ]; then
+            echo "Updating drifted Azure app settings: $SETTINGS_DRIFT"
+            az webapp config appsettings set \
+              --name ai-powered-dev-platform-api \
+              --resource-group "$APP_RG" \
+              --settings \
+                APP_ENV=production \
+                APP_COMMIT_SHA="$GITHUB_SHA" \
+                DISABLE_EMBEDDED_SYNC_WORKER=false \
+                SANDBOX_BACKEND=container \
+                RUN_MIGRATIONS_ON_STARTUP="$RUN_MIGRATIONS_SETTING" \
+                WEBSITES_PORT=8000 \
+                PORT=8000 \
+                PYTHONPATH=/home/site/wwwroot/backend:/home/site/wwwroot \
+                TRUST_PROXY_HEADERS=true \
+                ENABLE_ORYX_BUILD=true \
+                SCM_DO_BUILD_DURING_DEPLOYMENT=true \
+                HF_HUB_OFFLINE=1 \
+                TRANSFORMERS_OFFLINE=1 \
+                HF_HUB_DISABLE_TELEMETRY=1 \
+                RERANKER_MODEL_PATH=/home/site/wwwroot/model_cache/reranker \
+              --output none || echo "::warning::Could not update Azure app settings (check RBAC)."
+            MUTATED=1
+          else
+            echo "Azure app settings already match desired values."
+          fi
+
+          # 2. Only set startup command if it differs from 'bash startup.sh'.
+          CURRENT_CMD=$(az webapp config show \
+            --name ai-powered-dev-platform-api \
+            --resource-group "$APP_RG" \
+            --query "appCommandLine" \
+            --output tsv 2>/dev/null || true)
+          if [ "$CURRENT_CMD" != "bash startup.sh" ]; then
+            echo "Updating startup command from '$CURRENT_CMD' to 'bash startup.sh'"
+            az webapp config set \
+              --name ai-powered-dev-platform-api \
+              --resource-group "$APP_RG" \
+              --startup-file "bash startup.sh" \
+              --output none || echo "::warning::Could not update Azure startup command (check RBAC)."
+            MUTATED=1
+          fi
+
+          # 3. Only enable filesystem logging if not already enabled.
+          LOG_LEVEL_FS=$(az webapp log show \
+            --name ai-powered-dev-platform-api \
+            --resource-group "$APP_RG" \
+            --query "applicationLogs.fileSystem.level" \
+            --output tsv 2>/dev/null || true)
+          if [ -z "$LOG_LEVEL_FS" ] || [ "$LOG_LEVEL_FS" = "Off" ]; then
+            echo "Enabling Azure App Service filesystem logging..."
+            az webapp log config \
+              --name ai-powered-dev-platform-api \
+              --resource-group "$APP_RG" \
+              --docker-container-logging filesystem \
+              --application-logging filesystem \
+              --level information \
+              --output none || echo "::warning::Could not enable Azure filesystem logging."
+            MUTATED=1
+          fi
+
+          # 4. Remove any stale/unreachable BYOS storage mounts (e.g. deleted storage
+          # accounts) that trigger VolumeMountFailure before startup.sh executes.
+          STORAGE_JSON=$(az webapp config storage-account list \
+            --name ai-powered-dev-platform-api \
+            --resource-group "$APP_RG" \
+            --output json 2>/dev/null || echo "[]")
+          BROKEN_MOUNTS=$(STORAGE_JSON="$STORAGE_JSON" python3 - <<'PY'
+          import json, os, socket, sys
+          raw = os.environ.get("STORAGE_JSON", "[]")
+          data = json.loads(raw or "[]")
+          items = list(data.items()) if isinstance(data, dict) else [
+              (item.get("name"), item.get("value") or item.get("properties") or item) for item in (data or [])
+          ]
+          for mount_id, cfg in items:
+              if not mount_id or not isinstance(cfg, dict):
+                  continue
+              acct = (cfg.get("accountName") or "").strip()
+              stype = (cfg.get("type") or "AzureFiles").lower()
+              mpath = cfg.get("mountPath") or ""
+              print(f"Found storage mount: id={mount_id} account={acct} path={mpath}", file=sys.stderr)
+              if not acct:
+                  continue
+              suffix = "blob.core.windows.net" if "blob" in stype else "file.core.windows.net"
+              host = f"{acct}.{suffix}"
+              try:
+                  socket.getaddrinfo(host, 445)
+              except OSError:
+                  print(mount_id)
+          PY
+          )
+          if [ -n "$BROKEN_MOUNTS" ]; then
+            while IFS= read -r MOUNT_ID; do
+              [ -z "$MOUNT_ID" ] && continue
+              echo "Removing unreachable BYOS storage mount: $MOUNT_ID"
+              az webapp config storage-account delete \
+                --name ai-powered-dev-platform-api \
+                --resource-group "$APP_RG" \
+                --custom-id "$MOUNT_ID" \
+                --output none || echo "::warning::Could not delete storage mount $MOUNT_ID."
+              MUTATED=1
+            done <<< "$BROKEN_MOUNTS"
+          fi
+
+          az webapp config show \
+            --name ai-powered-dev-platform-api \
+            --resource-group "$APP_RG" \
+            --query "{linuxFxVersion:linuxFxVersion, appCommandLine:appCommandLine, healthCheckPath:healthCheckPath, alwaysOn:alwaysOn}" \
+            --output json || true
+
+          # Azure restarts the SCM container after site config/settings mutations.
+          # Wait for SCM to finish recycling before OneDeploy starts so Kudu does
+          # not abort the deployment mid-build.
+          if [ "$MUTATED" -eq 1 ]; then
+            echo "Site configuration changed; waiting 45s for SCM container recycle before OneDeploy..."
+            sleep 45
+            TOKEN=$(az account get-access-token --resource https://management.azure.com --query accessToken -o tsv 2>/dev/null || true)
+            if [ -n "$TOKEN" ]; then
+              for attempt in {1..12}; do
+                CODE=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 -H "Authorization: Bearer $TOKEN" "https://ai-powered-dev-platform-api-ehgdcmdfbseufsc6.scm.indiasouthcentral-01.azurewebsites.net/api/deployments" || echo "000")
+                if [ "$CODE" = "200" ]; then
+                  echo "SCM endpoint ready (HTTP 200)."
+                  break
+                fi
+                echo "Waiting for SCM readiness (attempt $attempt, HTTP $CODE)..."
+                sleep 5
+              done
+            fi
+          fi
+
       - name: 'Deploy to Azure Web App'
         uses: azure/webapps-deploy@v3
         id: deploy-to-webapp
         with:
           app-name: 'ai-powered-dev-platform-api'
           slot-name: 'Production'
+
+      - name: Inspect Azure OneDeploy summary
+        if: always()
+        run: |
+          TOKEN=$(az account get-access-token --resource https://management.azure.com --query accessToken -o tsv 2>/dev/null || true)
+          if [ -n "$TOKEN" ]; then
+            SCM_BASE="https://ai-powered-dev-platform-api-ehgdcmdfbseufsc6.scm.indiasouthcentral-01.azurewebsites.net"
+            curl -fsS -H "Authorization: Bearer $TOKEN" "${SCM_BASE}/api/deployments/latest" | jq '{id, status, status_text, active, complete, message, start_time, end_time, build_summary}' || true
+          fi
 
       - name: Mark GitHub Deployment as success
         if: success()
@@ -425,6 +685,9 @@ jobs:
     runs-on: ubuntu-latest
     needs: deploy
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    permissions:
+      id-token: write
+      contents: read
     env:
       DEPLOYED_URL: ${{ needs.deploy.outputs.webapp-url || vars.AZURE_WEBAPP_URL || 'https://ai-powered-dev-platform-api-ehgdcmdfbseufsc6.indiasouthcentral-01.azurewebsites.net' }}
     steps:
@@ -435,22 +698,49 @@ jobs:
           READY_URL="${BASE_URL}/api/v1/health/ready"
           DOCS_URL="${BASE_URL}/docs"
           echo "Verifying Azure API production health at ${HEALTH_URL}..."
-          for i in {1..12}; do
-            STATUS=$(curl -s -o /dev/null -w "%{http_code}" "$HEALTH_URL" || true)
-            if [ "$STATUS" = "200" ]; then
-              echo "Health check succeeded with HTTP 200 after attempt $i."
-              READY_STATUS=$(curl -s -o /dev/null -w "%{http_code}" "$READY_URL" || true)
-              DOCS_STATUS=$(curl -s -o /dev/null -w "%{http_code}" "$DOCS_URL" || true)
-              echo "Readiness HTTP status: ${READY_STATUS} | Docs HTTP status: ${DOCS_STATUS}"
-              if [ "$READY_STATUS" != "200" ] || [ "$DOCS_STATUS" != "200" ]; then
-                echo "ERROR: Readiness (${READY_STATUS}) or Swagger docs (${DOCS_STATUS}) check failed."
-                exit 1
-              fi
+          for i in {1..30}; do
+            H_CODE=$(curl -sS --max-time 10 -o /tmp/h.out -w '%{http_code}' "$HEALTH_URL" || echo "000")
+            R_CODE=$(curl -sS --max-time 15 -o /tmp/r.out -w '%{http_code}' "$READY_URL" || echo "000")
+            D_CODE=$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' "$DOCS_URL" || echo "000")
+            if [ "$H_CODE" = "200" ] && jq -e '.status == "ok"' /tmp/h.out >/dev/null 2>&1 &&
+               [ "$R_CODE" = "200" ] && jq -e '.database.status == "healthy"' /tmp/r.out >/dev/null 2>&1 &&
+               [ "$D_CODE" = "200" ]; then
+              echo "Health, database readiness, and API docs passed on attempt $i."
               exit 0
             fi
-            echo "Attempt $i: Received HTTP $STATUS, retrying in 10s..."
-            sleep 10
+            echo "Attempt $i: health=$H_CODE ready=$R_CODE docs=$D_CODE"
+            if [ "$R_CODE" = "200" ] || [ "$R_CODE" = "503" ]; then
+              jq -c '{status, database, redis, llm_gateway, rag_pipeline}' /tmp/r.out 2>/dev/null || true
+            fi
+            if [ "$i" -lt 30 ]; then sleep 10; fi
           done
-          echo "ERROR: Health check failed to return HTTP 200 within timeout."
+          echo "::error::API health, readiness, or docs check timed out (last status: health=$H_CODE ready=$R_CODE docs=$D_CODE)."
           echo "ROLLBACK GUIDANCE: In Azure Portal or via az webapp deployment slot swap, roll back to previous deployment slot."
           exit 1
+
+      - name: Collect Azure Container & Deployment Logs on Failure
+        if: failure()
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZUREAPPSERVICE_CLIENTID_F1F2BA1EFA6A44DC9C67E52CC542446A }}
+          tenant-id: ${{ secrets.AZUREAPPSERVICE_TENANTID_F5CA4B1BDC3647FFBF114253AA948A4D }}
+          subscription-id: ${{ secrets.AZUREAPPSERVICE_SUBSCRIPTIONID_FBC8B15832C5410083B5503431A35776 }}
+
+      - name: Print Azure Web App Diagnostics
+        if: failure()
+        run: |
+          APP_RG=$(az webapp list --query "[?name=='ai-powered-dev-platform-api'].resourceGroup | [0]" -o tsv 2>/dev/null || true)
+          APP_RG="${APP_RG:-rg-ai-powered-dev-platform}"
+          echo "=== WebApp State & Config ==="
+          az webapp show --name ai-powered-dev-platform-api --resource-group "$APP_RG" --query "{state:state, usageState:usageState, availabilityState:availabilityState}" -o json || true
+          az webapp config show --name ai-powered-dev-platform-api --resource-group "$APP_RG" --query "{linuxFxVersion:linuxFxVersion, appCommandLine:appCommandLine, healthCheckPath:healthCheckPath, alwaysOn:alwaysOn}" -o json || true
+          echo "=== Azure Log Files ==="
+          if az webapp log download --name ai-powered-dev-platform-api --resource-group "$APP_RG" --log-file /tmp/azure-logs.zip; then
+            mkdir -p /tmp/azure-logs
+            unzip -q -o /tmp/azure-logs.zip -d /tmp/azure-logs || true
+            find /tmp/azure-logs -type f -printf '%TY-%Tm-%Td %TH:%TM %p\n' 2>/dev/null | sort | tail -n 40 || find /tmp/azure-logs -type f | sort
+            for f in $(find /tmp/azure-logs -maxdepth 4 -type f \( -name "*docker*.log" -o -name "*failure*.log" -o -name "*application*.txt" \) -printf '%T@ %p\n' 2>/dev/null | sort -n | tail -n 10 | cut -d' ' -f2-); do
+              echo "--- $f (last 120 lines) ---"
+              tail -n 120 "$f" | sed -E 's/(SECRET|PASSWORD|TOKEN|KEY|DATABASE_URL|REDIS_URL)=[^ ]+/\1=[REDACTED]/gi' || true
+            done
+          fi

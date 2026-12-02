@@ -33,10 +33,11 @@ from uuid import UUID
 from ai.embeddings.client import EmbeddingError, GeminiTaskType, l2_normalize_vector
 from ai.retrieval.code_tokenizer import generate_code_search_text
 from app.core.secret_redaction import redact
+from app.core.stage_metrics import PipelinePerformanceTracker
 from scanner.detector import LanguageDetector
 from scanner.extractor import SymbolExtractor
 from scanner.graph import DependencyGraphBuilder
-from sqlalchemy import text
+from sqlalchemy import bindparam, text
 
 from indexer.chunker import CHUNKER_VERSION, SymbolChunker, compute_stable_chunk_id
 
@@ -64,6 +65,21 @@ def compute_chunk_index_fingerprint(
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
+class IndexingError(RuntimeError):
+    """Raised when incremental indexing fails embedding or chunk persistence for indexable files."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        stats: dict[str, int] | None = None,
+        errors: list[str] | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.stats: dict[str, int] = dict(stats or {})
+        self.errors: list[str] = list(errors or [])
+
+
 class _SnapshotUnchanged(Exception):
     """Internal control-flow signal: nothing changed, keep the previous snapshot."""
 
@@ -77,15 +93,32 @@ def _read_file_safe(path: str) -> str | None:
         return None
 
 
+def _read_file_batch_safe(paths: list[str]) -> list[str | None]:
+    """Read a batch of files in one worker-thread call to avoid per-file thread hops."""
+    return [_read_file_safe(p) for p in paths]
+
+
+def _record_indexing_failure(reasons: list[str], reason: str, *, limit: int = 10) -> None:
+    """Append a unique, redacted, length-bounded indexing error message."""
+    cleaned = redact(reason or "").strip()
+    if not cleaned:
+        return
+    if cleaned not in reasons and len(reasons) < limit:
+        reasons.append(cleaned[:300])
+
+
 def should_reindex(
     content: str,
     existing_hash: str | None,
     *,
     existing_profile_version: str | None = None,
     target_profile_version: str | None = None,
+    has_persisted_chunks: bool | None = None,
 ) -> bool:
-    """Return True when a file is new, its content has changed, or its embedding profile version upgraded."""
-    if existing_hash is None:
+    """Return True when a file is new, changed, missing persisted chunks, or upgraded profile."""
+    if not existing_hash:
+        return True
+    if has_persisted_chunks is False:
         return True
     if compute_content_hash(content) != existing_hash:
         return True
@@ -99,8 +132,9 @@ def should_reindex(
 
 
 def _vec_to_pg_literal(vector: list[float]) -> str:
-    """Format Python float list as PostgreSQL vector literal."""
-    return "[" + ",".join(str(v) for v in vector) + "]"
+    """Format Python float list as compact PostgreSQL vector literal using C-level serializer."""
+    vec_list = vector if isinstance(vector, list) else list(vector)
+    return json.dumps(vec_list, separators=(",", ":"))
 
 
 def _should_use_embed_documents(embedding_service: Any) -> bool:
@@ -131,13 +165,18 @@ class IncrementalIndexer:
         chunker: SymbolChunker | None = None,
         embedding_service: Any = None,
         extractor: SymbolExtractor | None = None,
+        file_batch_size: int = 64,
     ) -> None:
         self._db = db_session
         self.chunker = chunker or SymbolChunker()
         self.embedding_service = embedding_service
         self.detector = LanguageDetector()
         self.extractor = extractor or SymbolExtractor()
+        self._file_batch_size = max(1, int(file_batch_size))
         self._graph_is_complete = False
+        self.last_timings_ms: dict[str, float] = {}
+        self.last_embedding_metrics: dict[str, Any] = {}
+        self.last_metrics: dict[str, Any] = {}
 
     async def _merge_unchanged_graph_inputs(
         self,
@@ -213,10 +252,24 @@ class IncrementalIndexer:
             extra={"repo_id": str(repository_id), "unchanged_symbols": len(loaded), "files": len(unchanged_paths)},
         )
 
-    def _is_sqlite(self) -> bool:
-        bind = getattr(self._db, "bind", None)
-        dialect = getattr(bind, "dialect", None)
-        return getattr(dialect, "name", "") == "sqlite"
+    def _is_sqlite(self, sess: Any = None) -> bool:
+        for target in (sess, self._db):
+            if target is None:
+                continue
+            bind = getattr(target, "bind", None)
+            if bind is None:
+                kw = getattr(target, "kw", None)
+                if isinstance(kw, dict):
+                    bind = kw.get("bind")
+            if bind is None and hasattr(target, "get_bind"):
+                try:
+                    bind = target.get_bind()
+                except Exception:
+                    bind = None
+            dialect = getattr(bind, "dialect", None)
+            if getattr(dialect, "name", "") == "sqlite":
+                return True
+        return False
 
     async def _execute(
         self,
@@ -225,11 +278,14 @@ class IncrementalIndexer:
         sess: Any = None,
     ) -> Any:
         """Helper to run SQL across AsyncSession, sync Session, or sessionmaker."""
+        target_session = sess or self._db
         bound_params = dict(params or {})
-        if self._is_sqlite():
+        if self._is_sqlite(sess=target_session):
             for k, v in list(bound_params.items()):
                 if isinstance(v, UUID):
                     bound_params[k] = v.hex
+                elif isinstance(v, list):
+                    bound_params[k] = [x.hex if isinstance(x, UUID) else x for x in v]
             sql_txt = str(stmt)
             if "CAST(:embedding AS vector)" in sql_txt or "CAST(:metadata AS jsonb)" in sql_txt:
                 sql_txt = sql_txt.replace("CAST(:embedding AS vector)", ":embedding").replace(
@@ -271,7 +327,7 @@ class IncrementalIndexer:
             return 0
 
         target_session = sess or self._db
-        is_sqlite = self._is_sqlite()
+        is_sqlite = self._is_sqlite(sess=target_session)
         base_stmt = stmt
 
         # For SQLite in tests, remove PostgreSQL-specific CAST syntax so SQLite doesn't error
@@ -346,9 +402,10 @@ class IncrementalIndexer:
         scanned_files: list[Any],
         root_path: str = "",
         job_id: UUID | None = None,
+        progress_callback: Any = None,
     ) -> dict[str, int]:
         """
-        Incrementally index scanned repository files within a single atomic session transaction.
+        Incrementally index scanned repository files in cross-file batches.
         (task2.md §1.7, P0.1, P0.2, P0.3)
         """
         logger.info(
@@ -372,6 +429,7 @@ class IncrementalIndexer:
                 scanned_files=scanned_files,
                 root_path=root_path,
                 job_id=job_id,
+                progress_callback=progress_callback,
             )
         except Exception:
             if session is not None and hasattr(session, "rollback"):
@@ -387,6 +445,114 @@ class IncrementalIndexer:
                 else:
                     session.close()
 
+    async def _embed_and_normalize_texts_detailed(
+        self, texts: list[str]
+    ) -> tuple[list[list[float]], bool, str | None]:
+        """Embed chunk texts and return L2-normalized vectors, validity flag, and safe error reason."""
+        if not texts or self.embedding_service is None:
+            return [], True, None
+
+        vectors: list[list[float]] = []
+        try:
+            if _should_use_embed_documents(self.embedding_service):
+                vectors = await self.embedding_service.embed_documents(texts)
+            else:
+                vectors = await self.embedding_service.embed_batch(texts)
+        except Exception as exc:
+            redacted_exc = redact(str(exc)) or type(exc).__name__
+            reason = f"{type(exc).__name__}: {redacted_exc}"
+            logger.warning("Batch embedding failed (%d texts): %s", len(texts), reason)
+            return [], False, reason
+
+        expected_dim = getattr(self.embedding_service, "dimensions", 768)
+        if not isinstance(expected_dim, int):
+            expected_dim = 768
+
+        if (
+            not vectors
+            or len(vectors) != len(texts)
+            or any(v is None or len(v) == 0 for v in vectors)
+        ):
+            got_count = len(vectors) if vectors is not None else 0
+            reason = f"Embedding vector count/shape mismatch (expected {len(texts)}, got {got_count})"
+            logger.warning("Batch embedding validation failed: %s", reason)
+            return [], False, reason
+
+        normalized_vectors: list[list[float]] = []
+        try:
+            for raw_vec in vectors:
+                normalized_vectors.append(l2_normalize_vector(raw_vec, expected_dim=expected_dim))
+        except Exception as norm_exc:
+            redacted_norm = redact(str(norm_exc)) or type(norm_exc).__name__
+            reason = f"Vector normalization/validation failed: {redacted_norm}"
+            logger.error("Vector L2 normalization/validation failed: %s", redacted_norm)
+            return [], False, reason
+
+        return normalized_vectors, True, None
+
+    async def _embed_and_normalize_texts(self, texts: list[str]) -> tuple[list[list[float]], bool]:
+        """Embed a list of chunk texts and return L2-normalized vectors plus validity flag."""
+        vectors, ok, _ = await self._embed_and_normalize_texts_detailed(texts)
+        return vectors, ok
+
+    async def _run_in_optional_savepoint(self, sess: Any, coro_fn: Any) -> Any:
+        """Execute an async DB operation inside a nested savepoint when supported by the session."""
+        begin_nested = getattr(sess, "begin_nested", None)
+        if callable(begin_nested):
+            nested_cm: Any = begin_nested()
+            if hasattr(nested_cm, "__aenter__"):
+                async with nested_cm:
+                    return await coro_fn()
+            with nested_cm:
+                return await coro_fn()
+        return await coro_fn()
+
+    async def _update_repository_sync_status(
+        self,
+        *,
+        session: Any,
+        repository_id: UUID,
+        sync_status: str,
+        active_index_generation: str | None = None,
+        last_sync_error: str | None = None,
+    ) -> None:
+        """Update repository sync status cleanly, falling back if test schemas omit last_sync_error."""
+        if sync_status == "SYNCED":
+            primary_sql = text(
+                "UPDATE repositories SET active_index_generation = :gen, sync_status = 'SYNCED', "
+                "last_synced_at = CURRENT_TIMESTAMP, last_sync_error = NULL WHERE id = :repo_id"
+            )
+            primary_params: dict[str, Any] = {"gen": active_index_generation, "repo_id": repository_id}
+            fallback_sql = text(
+                "UPDATE repositories SET active_index_generation = :gen, sync_status = 'SYNCED', "
+                "last_synced_at = CURRENT_TIMESTAMP WHERE id = :repo_id"
+            )
+            fallback_params: dict[str, Any] = {"gen": active_index_generation, "repo_id": repository_id}
+        else:
+            safe_err = redact(last_sync_error or "")[:512] or "Repository indexing failed"
+            primary_sql = text(
+                "UPDATE repositories SET sync_status = 'FAILED', last_sync_error = :err WHERE id = :repo_id"
+            )
+            primary_params = {"err": safe_err, "repo_id": repository_id}
+            fallback_sql = text(
+                "UPDATE repositories SET sync_status = 'FAILED' WHERE id = :repo_id"
+            )
+            fallback_params = {"repo_id": repository_id}
+
+        try:
+            await self._run_in_optional_savepoint(
+                session,
+                lambda: self._execute(primary_sql, primary_params, sess=session),
+            )
+        except Exception:
+            try:
+                await self._run_in_optional_savepoint(
+                    session,
+                    lambda: self._execute(fallback_sql, fallback_params, sess=session),
+                )
+            except Exception as status_exc:
+                logger.warning("Repository sync status update failed: %s", status_exc)
+
     async def _run_sync(
         self,
         session: Any,
@@ -394,8 +560,15 @@ class IncrementalIndexer:
         scanned_files: list[Any],
         root_path: str = "",
         job_id: UUID | None = None,
+        progress_callback: Any = None,
     ) -> dict[str, int]:
-        """Internal worker executing indexing and deletion reconciliation inside the active transaction."""
+        """Internal worker executing cross-file batched indexing and deletion reconciliation."""
+        perf = PipelinePerformanceTracker(
+            "incremental_index",
+            slow_thresholds_ms={"embed_ms": 15_000.0, "db_persist_ms": 5_000.0, "total_ms": 30_000.0},
+        )
+        t_load_state0 = time.perf_counter()
+
         # Safeguard (Issue #183): Check repository existence before doing any work
         repo_check = await self._execute(
             text("SELECT 1 FROM repositories WHERE id = :repo_id"),
@@ -429,8 +602,11 @@ class IncrementalIndexer:
             if isinstance(raw_prof_ver, str) and raw_prof_ver:
                 target_prof_ver = raw_prof_ver
 
+        existing_chunk_counts: dict[UUID, int] = {}
         existing_profile_by_file_id: dict[UUID, str] = {}
-        if existing_files and target_prof_ver is not None:
+        chunk_inspection_succeeded = False
+        chunk_inspection_error: str | None = None
+        if existing_files:
             try:
                 chunk_meta_res = await self._execute(
                     text("SELECT file_id, metadata FROM code_chunks WHERE repository_id = :repo_id"),
@@ -440,410 +616,670 @@ class IncrementalIndexer:
                 chunk_meta_rows = (
                     chunk_meta_res.fetchall() if hasattr(chunk_meta_res, "fetchall") else []
                 )
+                chunk_inspection_succeeded = True
                 for c_row in chunk_meta_rows:
                     raw_fid = getattr(c_row, "file_id", None) or (c_row[0] if len(c_row) > 0 else None)
                     raw_meta = getattr(c_row, "metadata", None) or (c_row[1] if len(c_row) > 1 else None)
-                    if not raw_fid or not raw_meta:
+                    if not raw_fid:
                         continue
                     fid_uuid = UUID(str(raw_fid)) if not isinstance(raw_fid, UUID) else raw_fid
-                    if fid_uuid in existing_profile_by_file_id:
+                    existing_chunk_counts[fid_uuid] = existing_chunk_counts.get(fid_uuid, 0) + 1
+                    if not raw_meta or fid_uuid in existing_profile_by_file_id:
                         continue
-                    meta_obj = json.loads(raw_meta) if isinstance(raw_meta, str) else dict(raw_meta)
-                    if isinstance(meta_obj, dict):
-                        existing_profile_by_file_id[fid_uuid] = str(
-                            meta_obj.get("embedding_profile_version", "v1")
+                    try:
+                        meta_obj = json.loads(raw_meta) if isinstance(raw_meta, str) else dict(raw_meta)
+                        if isinstance(meta_obj, dict):
+                            existing_profile_by_file_id[fid_uuid] = str(
+                                meta_obj.get("embedding_profile_version", "v1")
+                            )
+                    except Exception as meta_parse_exc:
+                        logger.warning(
+                            "Invalid chunk metadata for repo %s file %s: %s",
+                            repository_id,
+                            fid_uuid,
+                            meta_parse_exc,
+                            extra={"repo_id": str(repository_id), "file_id": str(fid_uuid)},
                         )
             except Exception as meta_exc:
-                logger.debug("Could not inspect existing chunk profile versions: %s", meta_exc)
+                chunk_inspection_error = redact(str(meta_exc)) or type(meta_exc).__name__
+                logger.warning(
+                    "Could not inspect existing chunk records for repo %s: %s",
+                    repository_id,
+                    chunk_inspection_error,
+                    extra={"repo_id": str(repository_id)},
+                )
 
+            if not chunk_inspection_succeeded:
+                failure_msg = (
+                    f"Chunk inspection failed for repository {repository_id}: "
+                    f"{chunk_inspection_error or 'unable to verify persisted chunks'}"
+                )
+                try:
+                    await self._rollback(sess=session)
+                except Exception as rb_exc:
+                    logger.debug(
+                        "incremental_chunk_inspection_rollback_failed",
+                        extra={"repo_id": str(repository_id), "error": str(rb_exc)},
+                    )
+                await self._update_repository_sync_status(
+                    session=session,
+                    repository_id=repository_id,
+                    sync_status="FAILED",
+                    last_sync_error=failure_msg,
+                )
+                try:
+                    await self._commit(sess=session)
+                except Exception as commit_exc:
+                    logger.debug(
+                        "incremental_chunk_inspection_commit_failed",
+                        extra={"repo_id": str(repository_id), "error": str(commit_exc)},
+                    )
+                raise IndexingError(
+                    failure_msg,
+                    stats={
+                        "indexed": 0,
+                        "skipped": 0,
+                        "reconciled_removed": 0,
+                        "graph_edges": 0,
+                        "files_scanned": len(scanned_files),
+                        "files_indexable": 0,
+                        "files_failed": len(existing_files),
+                        "chunks_persisted": 0,
+                    },
+                    errors=[failure_msg],
+                )
+
+        perf.record_stage("db_load_state_ms", (time.perf_counter() - t_load_state0) * 1000.0)
         indexed_count = 0
         skipped_count = 0
+        indexable_files_count = 0
+        files_chunked_count = 0
+        files_embedded_count = 0
+        files_failed_count = 0
+        chunks_generated_count = 0
+        chunks_embedded_count = 0
+        chunks_persisted_count = 0
+        chunks_failed_count = 0
         embedding_failed_count = 0
+        chunk_persistence_failed_count = 0
+        failure_reasons: list[str] = []
         graph_dirty = False
         all_extracted_symbols: list[Any] = []
         file_contents_by_id: dict[UUID, str] = {}
         file_id_to_path: dict[UUID, str] = {}
 
+        prof_version = getattr(self.embedding_service, "profile_version", "v1")
+        if not isinstance(prof_version, str):
+            prof_version = "v1"
+        service_profile = getattr(self.embedding_service, "profile", None)
+        doc_task_type = (
+            getattr(service_profile, "document_task_type", None)
+            or (GeminiTaskType.RETRIEVAL_DOCUMENT.value if prof_version == "v2" else None)
+        )
+        embedding_model_name = getattr(self.embedding_service, "model_name", "models/gemini-embedding-001")
+
+        symbol_insert_query = text(
+            """
+            INSERT INTO code_symbols
+            (id, file_id, repository_id, name, kind, start_line, end_line, signature, parent_id)
+            VALUES (:id, :file_id, :repo_id, :name, :kind, :start_line, :end_line, :signature, :parent_id)
+            """
+        )
+        file_insert_query = text(
+            """
+            INSERT INTO repository_files (id, repository_id, path, language, size_bytes, line_count, content_hash, last_indexed_at)
+            VALUES (:id, :repo_id, :path, :language, :size_bytes, :line_count, :hash, CURRENT_TIMESTAMP)
+            """
+        )
+        file_update_query = text(
+            """
+            UPDATE repository_files
+            SET content_hash = :hash,
+                size_bytes = :size_bytes,
+                line_count = :line_count,
+                language = :language,
+                last_indexed_at = CURRENT_TIMESTAMP
+            WHERE id = :file_id
+            """
+        )
+        chunk_query = text(
+            """
+            INSERT INTO code_chunks
+            (id, repository_id, file_id, symbol_id, content, code_search_text, token_count, embedding, start_line, end_line, content_hash, metadata)
+            VALUES (:id, :repo_id, :file_id, :symbol_id, :content, :code_search_text, :tokens, CAST(:embedding AS vector), :start, :end, :hash, CAST(:metadata AS jsonb))
+            """
+        )
+
         total_scanned = len(scanned_files)
-        for idx, file_info in enumerate(scanned_files, 1):
-            raw_rel_path = getattr(file_info, "path", str(file_info))
-            file_rel_path = raw_rel_path.replace("\\", "/")
-            full_path = (
-                os.path.join(root_path, file_rel_path)
-                if root_path and not os.path.isabs(file_rel_path)
-                else file_rel_path
-            )
+        file_batches = [
+            scanned_files[i : i + self._file_batch_size]
+            for i in range(0, total_scanned, self._file_batch_size)
+        ]
 
-            content = await asyncio.to_thread(_read_file_safe, full_path)
-            if not content or not content.strip():
-                continue
-
-            new_hash = compute_content_hash(content)
-            file_data = existing_files.get(file_rel_path, {})
-            old_hash = file_data.get("hash")
-            file_id = file_data.get("file_id")
-            existing_prof_ver = existing_profile_by_file_id.get(file_id) if file_id else None
-
-            # 2 & 3. Compare hashes and profile versions -> Skip only when both content & profile match
-            if not should_reindex(
-                content,
-                old_hash,
-                existing_profile_version=existing_prof_ver,
-                target_profile_version=target_prof_ver,
-            ):
-                skipped_count += 1
-                continue
-
-            # 4. Changed, new, or profile-upgraded
-            size_bytes = len(content.encode("utf-8"))
-            line_count = max(1, len(content.splitlines()))
-            language = getattr(file_info, "language", None)
-            if not language or language == "unknown":
-                language = self.detector.detect(file_info)
-
-            logger.info("Indexing changed/new file: %s (%s)", file_rel_path, language)
-            graph_dirty = True
-
-            if file_id:
-                # Reconcile obsolete chunks and old symbols for this file before re-inserting
-                await self._execute(
-                    text("DELETE FROM code_chunks WHERE repository_id = :repo_id AND file_id = :file_id"),
-                    {"repo_id": repository_id, "file_id": file_id},
-                    sess=session,
+        for batch_idx, file_batch in enumerate(file_batches):
+            # Step A: Read batch files in a single thread hop, filter unchanged, parse symbols & chunk
+            prepared_files: list[dict[str, Any]] = []
+            batch_paths_info: list[tuple[Any, str, str]] = []
+            for file_info in file_batch:
+                raw_rel_path = getattr(file_info, "path", str(file_info))
+                file_rel_path = raw_rel_path.replace("\\", "/")
+                full_path = (
+                    os.path.join(root_path, file_rel_path)
+                    if root_path and not os.path.isabs(file_rel_path)
+                    else file_rel_path
                 )
-                await self._execute(
-                    text(
-                        "DELETE FROM symbol_edges WHERE repository_id = :repo_id "
-                        "AND (source_symbol_id IN (SELECT id FROM code_symbols WHERE repository_id = :repo_id AND file_id = :file_id) "
-                        "OR target_symbol_id IN (SELECT id FROM code_symbols WHERE repository_id = :repo_id AND file_id = :file_id))"
-                    ),
-                    {"repo_id": repository_id, "file_id": file_id},
-                    sess=session,
-                )
-                await self._execute(
-                    text("DELETE FROM code_symbols WHERE repository_id = :repo_id AND file_id = :file_id"),
-                    {"repo_id": repository_id, "file_id": file_id},
-                    sess=session,
+                batch_paths_info.append((file_info, file_rel_path, full_path))
+
+            with perf.measure("file_read_ms"):
+                batch_contents = await asyncio.to_thread(
+                    _read_file_batch_safe,
+                    [item[2] for item in batch_paths_info],
                 )
 
-                # Update the record in repository_files
-                update_query = text(
-                    """
-                    UPDATE repository_files 
-                    SET content_hash = :hash,
-                        size_bytes = :size_bytes,
-                        line_count = :line_count,
-                        language = :language,
-                        last_indexed_at = CURRENT_TIMESTAMP
-                    WHERE id = :file_id
-                    """
-                )
-                await self._execute(
-                    update_query,
-                    {
-                        "hash": new_hash,
-                        "size_bytes": size_bytes,
-                        "line_count": line_count,
-                        "language": language,
-                        "file_id": file_id,
-                    },
-                    sess=session,
-                )
-            else:
-                file_id = uuid.uuid4()
-                insert_query = text(
-                    """
-                    INSERT INTO repository_files (id, repository_id, path, language, size_bytes, line_count, content_hash, last_indexed_at)
-                    VALUES (:id, :repo_id, :path, :language, :size_bytes, :line_count, :hash, CURRENT_TIMESTAMP)
-                    """
-                )
-                await self._execute(
-                    insert_query,
-                    {
-                        "id": file_id,
-                        "repo_id": repository_id,
-                        "path": file_rel_path,
-                        "language": language,
-                        "size_bytes": size_bytes,
-                        "line_count": line_count,
-                        "hash": new_hash,
-                    },
-                    sess=session,
-                )
-
-            # Extract symbols if language is supported and persist them to code_symbols
-            symbols = []
-            try:
-                if hasattr(file_info, "language"):
-                    file_info.language = language
-                symbols = self.extractor.extract(file_info, content, file_id=file_id)
-            except Exception as e:
-                logger.debug("Symbol extraction skipped for %s: %s", file_rel_path, e)
-
-            persisted_symbol_ids: set[UUID] = set()
-            if symbols:
-                symbol_insert_query = text(
-                    """
-                    INSERT INTO code_symbols
-                    (id, file_id, repository_id, name, kind, start_line, end_line, signature, parent_id)
-                    VALUES (:id, :file_id, :repo_id, :name, :kind, :start_line, :end_line, :signature, :parent_id)
-                    """
-                )
-                # Collect all symbols for this file into a single batch list
-                # This prepares all rows in memory first so we can save them in one trip
-                symbols_data: list[dict[str, Any]] = []
-                for sym in symbols:
-                    sym_uuid = sym.id if isinstance(sym.id, UUID) else uuid.uuid4()
-                    sym.id = sym_uuid
-                    parent_uuid = sym.parent_id if sym.parent_id in persisted_symbol_ids else None
-                    symbols_data.append(
-                        {
-                            "id": sym_uuid,
-                            "file_id": file_id,
-                            "repo_id": repository_id,
-                            "name": (sym.name or "anonymous")[:255],
-                            "kind": (sym.kind or "symbol")[:50],
-                            "start_line": max(1, int(sym.start_line or 1)),
-                            "end_line": max(1, int(sym.end_line or sym.start_line or 1)),
-                            "signature": redact(sym.signature) if sym.signature else None,
-                            "parent_id": parent_uuid,
-                        }
-                    )
-                    persisted_symbol_ids.add(sym_uuid)
-                    all_extracted_symbols.append(sym)
-                    file_contents_by_id[file_id] = content
-                    file_id_to_path[file_id] = file_rel_path
-
-                # Execute batch insert for all symbols instead of doing one query per symbol
-                if symbols_data:
-                    try:
-                        await self._execute_batch(
-                            symbol_insert_query,
-                            symbols_data,
-                            sess=session,
-                            batch_size=250,
-                        )
-                    except Exception as sym_exc:
-                        logger.debug("Symbol batch persistence failed in %s: %s", file_rel_path, sym_exc)
-
-            # Chunk the file using SymbolChunker (cAST symbol-aware or fallback line blocks)
-            try:
-                chunks = self.chunker.chunk_symbols(
-                    repository_id=repository_id,
-                    file_id=file_id,
-                    symbols=symbols,
-                    content=content,
-                    language=language,
-                    file_path=file_rel_path,
-                )
-            except TypeError:
-                chunks = self.chunker.chunk_symbols(
-                    repository_id=repository_id,
-                    file_id=file_id,
-                    symbols=symbols,
-                    content=content,
-                    language=language,
-                )
-
-            if not chunks:
-                continue
-
-            # Security (W2-S1): Guarantee all chunk contents & contextual embedding inputs are redacted
-            for c in chunks:
-                c.content = redact(c.content)
-                if getattr(c, "embedding_text", None):
-                    c.embedding_text = redact(c.embedding_text)
-
-            # Embed the contextual embedding inputs while keeping `c.content` free of synthetic headers
-            chunk_texts = [getattr(c, "embedding_text", None) or c.content for c in chunks]
-            vectors: list[list[float]] = []
-
-            if self.embedding_service is not None:
-                try:
-                    if _should_use_embed_documents(self.embedding_service):
-                        vectors = await self.embedding_service.embed_documents(chunk_texts)
-                    else:
-                        vectors = await self.embedding_service.embed_batch(chunk_texts)
-                except Exception as exc:
-                    logger.warning(
-                        "Embedding failed for file %s: %s",
-                        file_rel_path,
-                        exc,
-                    )
-                    vectors = []
-
-                # Validate embedding batch integrity (task2.md §1.7, P0.3) and L2-normalize on write:
-                expected_dim = getattr(self.embedding_service, "dimensions", 768)
-                if not isinstance(expected_dim, int):
-                    expected_dim = 768
-
-                normalized_vectors: list[list[float]] = []
-                batch_valid = (
-                    bool(vectors)
-                    and len(vectors) == len(chunks)
-                    and all(v is not None and len(v) > 0 for v in vectors)
-                )
-                if batch_valid:
-                    try:
-                        for raw_vec in vectors:
-                            normalized_vectors.append(
-                                l2_normalize_vector(raw_vec, expected_dim=expected_dim)
-                            )
-                    except Exception as norm_exc:
-                        logger.error(
-                            "Vector L2 normalization/validation failed for %s: %s",
-                            file_rel_path,
-                            norm_exc,
-                        )
-                        batch_valid = False
-
-                if not batch_valid:
-                    logger.error(
-                        "Embedding batch validation failed for %s: expected %d valid vectors, got %d. Skipping chunk persistence to prevent corrupted partial index.",
-                        file_rel_path,
-                        len(chunks),
-                        len(vectors) if vectors else 0,
-                    )
-                    # The file row already carries the *new* content hash. Left as-is, the next sync
-                    # would see "unchanged" and skip it forever, so the file would silently never be
-                    # searchable. Clear the hash so the next sync retries the embedding.
-                    await self._execute(
-                        text("UPDATE repository_files SET content_hash = '' WHERE id = :file_id"),
-                        {"file_id": file_id},
-                        sess=session,
-                    )
-                    embedding_failed_count += 1
-                    await asyncio.sleep(0.05)
+            for (file_info, file_rel_path, _), content in zip(batch_paths_info, batch_contents):
+                if not content or not content.strip():
                     continue
 
-                vectors = normalized_vectors
-
-            # Insert chunks into code_chunks
-            chunk_query = text(
-                """
-                INSERT INTO code_chunks 
-                (id, repository_id, file_id, symbol_id, content, code_search_text, token_count, embedding, start_line, end_line, content_hash, metadata)
-                VALUES (:id, :repo_id, :file_id, :symbol_id, :content, :code_search_text, :tokens, CAST(:embedding AS vector), :start, :end, :hash, CAST(:metadata AS jsonb))
-                """
-            )
-
-            prof_version = getattr(self.embedding_service, "profile_version", "v1")
-            if not isinstance(prof_version, str):
-                prof_version = "v1"
-            service_profile = getattr(self.embedding_service, "profile", None)
-            doc_task_type = (
-                getattr(service_profile, "document_task_type", None)
-                or (GeminiTaskType.RETRIEVAL_DOCUMENT.value if prof_version == "v2" else None)
-            )
-
-            seen_chunk_ids: set[UUID] = set()
-            # Collect all chunk payloads for this file into a single batch list
-            # Preparing all chunks in memory lets us insert hundreds of rows in one batch query
-            chunks_data: list[dict[str, Any]] = []
-            for i, chunk in enumerate(chunks):
-                chunk_meta = dict(chunk.metadata or {})
-                sym_ids_list = [str(x) for x in chunk_meta.get("symbol_ids", [])]
-                chunk_id = compute_stable_chunk_id(
-                    repository_id=repository_id,
-                    file_id=file_id,
-                    chunk_type=chunk.chunk_type,
-                    start_line=chunk.start_line,
-                    end_line=chunk.end_line,
-                    content_hash=chunk.content_hash,
-                    symbol_id=chunk.symbol_id,
-                    symbol_ids=sym_ids_list,
-                )
-                if chunk_id in seen_chunk_ids:
-                    chunk_id = uuid.uuid5(chunk_id, str(i))
-                seen_chunk_ids.add(chunk_id)
-                vec = vectors[i] if (vectors and i < len(vectors)) else None
-                if vec is None or len(vec) == 0:
-                    dim = getattr(self.embedding_service, "dimensions", 768)
-                    if not isinstance(dim, int):
-                        dim = 768
-                    vec = [0.0] * dim
-                vec_literal = _vec_to_pg_literal(vec)
-                safe_symbol_id = chunk.symbol_id if chunk.symbol_id in persisted_symbol_ids else None
-
-                sym_name = ""
-                sym_kind = ""
-                if safe_symbol_id:
-                    matching_sym = next((s for s in symbols if getattr(s, "id", None) == safe_symbol_id), None)
-                    if matching_sym:
-                        sym_name = getattr(matching_sym, "name", "")
-                        sym_kind = getattr(matching_sym, "kind", "")
-
-                code_search_text = generate_code_search_text(
-                    content=chunk.content,
-                    file_path=file_rel_path,
-                    symbol_name=sym_name,
-                    symbol_kind=sym_kind,
+                indexable_files_count += 1
+                new_hash = compute_content_hash(content)
+                file_data = existing_files.get(file_rel_path, {})
+                old_hash = file_data.get("hash")
+                existing_fid = file_data.get("file_id")
+                existing_prof_ver = existing_profile_by_file_id.get(existing_fid) if existing_fid else None
+                has_persisted_chunks = (
+                    (existing_chunk_counts.get(existing_fid, 0) > 0)
+                    if (existing_fid is not None and chunk_inspection_succeeded)
+                    else None
                 )
 
-                header_str = str(chunk_meta.get("contextual_header", ""))
-                metadata = {
-                    **chunk_meta,
-                    "file_path": file_rel_path,
-                    "language": language,
-                    "chunk_type": chunk.chunk_type,
-                    "embedding_model": getattr(self.embedding_service, "model_name", "models/gemini-embedding-001"),
-                    "embedding_dim": len(vec),
-                    "embedding_profile_version": prof_version,
-                    "task_type": doc_task_type,
-                    "l2_normalized": bool(vectors),
-                    "index_fingerprint": compute_chunk_index_fingerprint(
-                        chunk.content_hash,
-                        chunker_version=str(chunk_meta.get("chunker_version", CHUNKER_VERSION)),
-                        profile_version=prof_version,
-                        contextual_header=header_str,
-                    ),
-                }
+                if not should_reindex(
+                    content,
+                    old_hash,
+                    existing_profile_version=existing_prof_ver,
+                    target_profile_version=target_prof_ver,
+                    has_persisted_chunks=has_persisted_chunks,
+                ):
+                    skipped_count += 1
+                    continue
 
-                chunks_data.append(
+                size_bytes = len(content.encode("utf-8"))
+                line_count = max(1, len(content.splitlines()))
+                language = getattr(file_info, "language", None)
+                if not language or language == "unknown":
+                    language = self.detector.detect(file_info)
+
+                logger.debug("Indexing changed/new file: %s (%s)", file_rel_path, language)
+
+                is_existing = existing_fid is not None
+                file_id = existing_fid if existing_fid is not None else uuid.uuid4()
+
+                symbols = []
+                with perf.measure("parse_extract_ms"):
+                    try:
+                        if hasattr(file_info, "language"):
+                            file_info.language = language
+                        symbols = self.extractor.extract(file_info, content, file_id=file_id)
+                    except Exception as e:
+                        logger.debug("Symbol extraction skipped for %s: %s", file_rel_path, e)
+
+                with perf.measure("chunk_ms"):
+                    try:
+                        try:
+                            chunks = self.chunker.chunk_symbols(
+                                repository_id=repository_id,
+                                file_id=file_id,
+                                symbols=symbols,
+                                content=content,
+                                language=language,
+                                file_path=file_rel_path,
+                            )
+                        except TypeError:
+                            chunks = self.chunker.chunk_symbols(
+                                repository_id=repository_id,
+                                file_id=file_id,
+                                symbols=symbols,
+                                content=content,
+                                language=language,
+                            )
+                    except Exception as chunk_exc:
+                        files_failed_count += 1
+                        reason = redact(str(chunk_exc)) or type(chunk_exc).__name__
+                        _record_indexing_failure(
+                            failure_reasons,
+                            f"{file_rel_path}: chunk generation failed ({type(chunk_exc).__name__}: {reason})",
+                        )
+                        logger.warning("Chunk generation failed for %s: %s", file_rel_path, reason)
+                        continue
+
+                    if not chunks:
+                        files_failed_count += 1
+                        _record_indexing_failure(
+                            failure_reasons,
+                            f"{file_rel_path}: chunker produced 0 chunks for indexable file",
+                        )
+                        logger.warning("Chunker produced 0 chunks for indexable file %s", file_rel_path)
+                        continue
+
+                    files_chunked_count += 1
+                    chunks_generated_count += len(chunks)
+
+                    for c in chunks:
+                        c.content = redact(c.content)
+                        if getattr(c, "embedding_text", None):
+                            c.embedding_text = redact(c.embedding_text)
+
+                chunk_texts = [getattr(c, "embedding_text", None) or c.content for c in chunks]
+                prepared_files.append(
                     {
-                        "id": chunk_id,
-                        "repo_id": repository_id,
+                        "rel_path": file_rel_path,
+                        "is_existing": is_existing,
                         "file_id": file_id,
-                        "symbol_id": safe_symbol_id,
-                        "content": chunk.content,
-                        "code_search_text": code_search_text,
-                        "tokens": chunk.token_count,
-                        "embedding": vec_literal,
-                        "start": chunk.start_line,
-                        "end": chunk.end_line,
-                        "hash": chunk.content_hash,
-                        "metadata": json.dumps(metadata),
+                        "new_hash": new_hash,
+                        "size_bytes": size_bytes,
+                        "line_count": line_count,
+                        "language": language,
+                        "content": content,
+                        "symbols": symbols,
+                        "chunks": chunks,
+                        "chunk_texts": chunk_texts,
+                        "vectors": [],
+                        "embed_ok": True,
                     }
                 )
 
-            # Insert all code chunks and vector embeddings in batched network roundtrips
-            if chunks_data:
-                await self._execute_batch(
-                    chunk_query,
-                    chunks_data,
+            persisted_this_batch = False
+            if prepared_files:
+                # Step B: Reuse verified persisted embeddings for unchanged chunks on modified files,
+                # then embed only remaining chunks in coalesced provider batches.
+                reused_files_only: list[dict[str, Any]] = []
+                if self.embedding_service is not None:
+                    reusable_by_fp: dict[str, list[float]] = {}
+                    mod_fids = [
+                        pf["file_id"]
+                        for pf in prepared_files
+                        if pf["is_existing"] and existing_chunk_counts.get(pf["file_id"], 0) > 0
+                    ]
+                    if mod_fids:
+                        reusable_by_fp = await self._load_reusable_chunk_vectors(
+                            session=session,
+                            repository_id=repository_id,
+                            file_ids=mod_fids,
+                            expected_dim=int(getattr(self.embedding_service, "dimensions", 768) or 768),
+                            embedding_model_name=embedding_model_name,
+                            prof_version=prof_version,
+                        )
+
+                    missing_texts: list[str] = []
+                    missing_slots: list[tuple[dict[str, Any], int]] = []
+                    for pf in prepared_files:
+                        chunks = pf["chunks"]
+                        vectors: list[list[float] | None] = [None] * len(chunks)
+                        pf["vectors"] = vectors
+                        for idx_c, chunk in enumerate(chunks):
+                            chunk_meta = dict(chunk.metadata or {})
+                            fp_key = compute_chunk_index_fingerprint(
+                                chunk.content_hash,
+                                chunker_version=str(chunk_meta.get("chunker_version", CHUNKER_VERSION)),
+                                profile_version=prof_version,
+                                contextual_header=str(chunk_meta.get("contextual_header", "")),
+                            )
+                            reused = reusable_by_fp.get(fp_key)
+                            if reused is not None:
+                                vectors[idx_c] = reused
+                            else:
+                                missing_slots.append((pf, idx_c))
+                                missing_texts.append(pf["chunk_texts"][idx_c])
+
+                    reused_files_only = [
+                        pf for pf in prepared_files if pf["chunks"] and all(v is not None for v in pf["vectors"])
+                    ]
+                    for pf in reused_files_only:
+                        pf["embed_ok"] = True
+                        files_embedded_count += 1
+                        chunks_embedded_count += len(pf["vectors"])
+                else:
+                    missing_texts = []
+                    missing_slots = []
+                    for pf in prepared_files:
+                        pf["vectors"] = []
+
+                if self.embedding_service is not None and missing_texts:
+                    with perf.measure("embed_ms"):
+                        batch_vectors, batch_ok, batch_err = await self._embed_and_normalize_texts_detailed(
+                            missing_texts
+                        )
+                        if batch_ok:
+                            for (pf, idx_c), vec in zip(missing_slots, batch_vectors):
+                                pf["vectors"][idx_c] = vec
+                            for pf in prepared_files:
+                                if pf not in reused_files_only:
+                                    pf["embed_ok"] = True
+                                    files_embedded_count += 1
+                                    chunks_embedded_count += len(pf["chunk_texts"])
+                        else:
+                            # Isolate failures per file so valid files in the batch still persist
+                            for pf in prepared_files:
+                                if pf in reused_files_only or not pf["chunk_texts"]:
+                                    continue
+                                pf_missing_idx = [idx_c for idx_c, v in enumerate(pf["vectors"]) if v is None]
+                                pf_missing_texts = [pf["chunk_texts"][idx_c] for idx_c in pf_missing_idx]
+                                f_vecs, f_ok, f_err = await self._embed_and_normalize_texts_detailed(
+                                    pf_missing_texts
+                                )
+                                pf["embed_ok"] = f_ok
+                                if f_ok:
+                                    for idx_c, vec in zip(pf_missing_idx, f_vecs):
+                                        pf["vectors"][idx_c] = vec
+                                    files_embedded_count += 1
+                                    chunks_embedded_count += len(pf["chunk_texts"])
+                                else:
+                                    pf["vectors"] = []
+                                    embedding_failed_count += 1
+                                    files_failed_count += 1
+                                    chunks_failed_count += len(pf["chunk_texts"])
+                                    _record_indexing_failure(
+                                        failure_reasons,
+                                        f"{pf['rel_path']}: {f_err or batch_err or 'Embedding failed'}",
+                                    )
+
+                # Step C: Persist repository_files, code_symbols, and code_chunks only for valid files
+                validated_ready_files: list[dict[str, Any]] = []
+                for pf in prepared_files:
+                    if not (pf["embed_ok"] and pf["chunks"]):
+                        continue
+                    if self.embedding_service is not None:
+                        vecs = pf.get("vectors") or []
+                        if len(vecs) != len(pf["chunks"]) or any(
+                            v is None or len(v) == 0 for v in vecs
+                        ):
+                            pf["embed_ok"] = False
+                            pf["vectors"] = []
+                            embedding_failed_count += 1
+                            files_failed_count += 1
+                            chunks_failed_count += len(pf["chunks"])
+                            _record_indexing_failure(
+                                failure_reasons,
+                                f"{pf['rel_path']}: Missing or empty embedding vector(s)",
+                            )
+                            logger.warning(
+                                "Missing or empty embedding vector(s) for %s in repo %s",
+                                pf["rel_path"],
+                                repository_id,
+                                extra={"repo_id": str(repository_id), "file_path": pf["rel_path"]},
+                            )
+                            continue
+                    validated_ready_files.append(pf)
+
+                ready_files = validated_ready_files
+                if ready_files:
+                    delete_target_ids: list[UUID] = []
+                    update_file_rows: list[dict[str, Any]] = []
+                    insert_file_rows: list[dict[str, Any]] = []
+                    batch_symbols_data: list[dict[str, Any]] = []
+                    batch_chunks_data: list[dict[str, Any]] = []
+                    batch_extracted_symbols: list[Any] = []
+                    batch_file_contents_by_id: dict[UUID, str] = {}
+                    batch_file_id_to_path: dict[UUID, str] = {}
+
+                    for pf in ready_files:
+                        file_id = pf["file_id"]
+                        file_rel_path = pf["rel_path"]
+                        language = pf["language"]
+                        content = pf["content"]
+                        symbols = pf["symbols"]
+                        chunks = pf["chunks"]
+
+                        if pf["is_existing"]:
+                            delete_target_ids.append(file_id)
+                            update_file_rows.append(
+                                {
+                                    "hash": pf["new_hash"],
+                                    "size_bytes": pf["size_bytes"],
+                                    "line_count": pf["line_count"],
+                                    "language": language,
+                                    "file_id": file_id,
+                                }
+                            )
+                        else:
+                            insert_file_rows.append(
+                                {
+                                    "id": file_id,
+                                    "repo_id": repository_id,
+                                    "path": file_rel_path,
+                                    "language": language,
+                                    "size_bytes": pf["size_bytes"],
+                                    "line_count": pf["line_count"],
+                                    "hash": pf["new_hash"],
+                                }
+                            )
+
+                        persisted_symbol_ids: set[UUID] = set()
+                        for sym in symbols:
+                            sym_uuid = sym.id if isinstance(sym.id, UUID) else uuid.uuid4()
+                            sym.id = sym_uuid
+                            parent_uuid = sym.parent_id if sym.parent_id in persisted_symbol_ids else None
+                            batch_symbols_data.append(
+                                {
+                                    "id": sym_uuid,
+                                    "file_id": file_id,
+                                    "repo_id": repository_id,
+                                    "name": (sym.name or "anonymous")[:255],
+                                    "kind": (sym.kind or "symbol")[:50],
+                                    "start_line": max(1, int(sym.start_line or 1)),
+                                    "end_line": max(1, int(sym.end_line or sym.start_line or 1)),
+                                    "signature": redact(sym.signature) if sym.signature else None,
+                                    "parent_id": parent_uuid,
+                                }
+                            )
+                            persisted_symbol_ids.add(sym_uuid)
+                            batch_extracted_symbols.append(sym)
+                        batch_file_contents_by_id[file_id] = content
+                        batch_file_id_to_path[file_id] = file_rel_path
+
+                        vectors = pf["vectors"]
+                        seen_chunk_ids: set[UUID] = set()
+                        for i, chunk in enumerate(chunks):
+                            chunk_meta = dict(chunk.metadata or {})
+                            sym_ids_list = [str(x) for x in chunk_meta.get("symbol_ids", [])]
+                            chunk_id = compute_stable_chunk_id(
+                                repository_id=repository_id,
+                                file_id=file_id,
+                                chunk_type=chunk.chunk_type,
+                                start_line=chunk.start_line,
+                                end_line=chunk.end_line,
+                                content_hash=chunk.content_hash,
+                                symbol_id=chunk.symbol_id,
+                                symbol_ids=sym_ids_list,
+                            )
+                            if chunk_id in seen_chunk_ids:
+                                chunk_id = uuid.uuid5(chunk_id, str(i))
+                            seen_chunk_ids.add(chunk_id)
+                            vec = vectors[i] if (vectors and i < len(vectors)) else None
+                            if vec is None or len(vec) == 0:
+                                if self.embedding_service is not None:
+                                    raise IndexingError(
+                                        f"Missing or empty embedding vector for {file_rel_path} chunk {i}",
+                                        stats={"embedding_failed": 1, "files_failed": 1},
+                                    )
+                                dim = getattr(self.embedding_service, "dimensions", 768)
+                                if not isinstance(dim, int):
+                                    dim = 768
+                                vec = [0.0] * dim
+                            vec_literal = _vec_to_pg_literal(vec)
+                            safe_symbol_id = chunk.symbol_id if chunk.symbol_id in persisted_symbol_ids else None
+
+                            sym_name = ""
+                            sym_kind = ""
+                            if safe_symbol_id:
+                                matching_sym = next((s for s in symbols if getattr(s, "id", None) == safe_symbol_id), None)
+                                if matching_sym:
+                                    sym_name = getattr(matching_sym, "name", "")
+                                    sym_kind = getattr(matching_sym, "kind", "")
+
+                            code_search_text = generate_code_search_text(
+                                content=chunk.content,
+                                file_path=file_rel_path,
+                                symbol_name=sym_name,
+                                symbol_kind=sym_kind,
+                            )
+
+                            header_str = str(chunk_meta.get("contextual_header", ""))
+                            metadata = {
+                                **chunk_meta,
+                                "file_path": file_rel_path,
+                                "language": language,
+                                "chunk_type": chunk.chunk_type,
+                                "embedding_model": embedding_model_name,
+                                "embedding_dim": len(vec),
+                                "embedding_profile_version": prof_version,
+                                "task_type": doc_task_type,
+                                "l2_normalized": bool(vectors),
+                                "index_fingerprint": compute_chunk_index_fingerprint(
+                                    chunk.content_hash,
+                                    chunker_version=str(chunk_meta.get("chunker_version", CHUNKER_VERSION)),
+                                    profile_version=prof_version,
+                                    contextual_header=header_str,
+                                ),
+                            }
+
+                            batch_chunks_data.append(
+                                {
+                                    "id": chunk_id,
+                                    "repo_id": repository_id,
+                                    "file_id": file_id,
+                                    "symbol_id": safe_symbol_id,
+                                    "content": chunk.content,
+                                    "code_search_text": code_search_text,
+                                    "tokens": chunk.token_count,
+                                    "embedding": vec_literal,
+                                    "start": chunk.start_line,
+                                    "end": chunk.end_line,
+                                    "hash": chunk.content_hash,
+                                    "metadata": json.dumps(metadata),
+                                }
+                            )
+
+                    async def _persist_ready_batch() -> None:
+                        if delete_target_ids:
+                            await self._delete_files_children(
+                                session=session,
+                                repository_id=repository_id,
+                                file_ids=delete_target_ids,
+                            )
+
+                        if update_file_rows:
+                            await self._execute_batch(file_update_query, update_file_rows, sess=session, batch_size=250)
+                        if insert_file_rows:
+                            await self._execute_batch(file_insert_query, insert_file_rows, sess=session, batch_size=250)
+                        if batch_symbols_data:
+                            try:
+                                await self._run_in_optional_savepoint(
+                                    session,
+                                    lambda: self._execute_batch(
+                                        symbol_insert_query, batch_symbols_data, sess=session, batch_size=250
+                                    ),
+                                )
+                            except Exception as sym_exc:
+                                logger.debug("Symbol batch persistence failed in batch %d: %s", batch_idx, sym_exc)
+                                # Clear symbol_id on chunks in this batch so chunk inserts do not hit FK violations
+                                for chunk_row in batch_chunks_data:
+                                    chunk_row["symbol_id"] = None
+                        if batch_chunks_data:
+                            inserted_chunks = await self._execute_batch(
+                                chunk_query, batch_chunks_data, sess=session, batch_size=250
+                            )
+                            if inserted_chunks < len(batch_chunks_data):
+                                raise RuntimeError(
+                                    f"Expected to persist {len(batch_chunks_data)} chunks, persisted {inserted_chunks}"
+                                )
+
+                    has_savepoint = callable(getattr(session, "begin_nested", None))
+                    with perf.measure("db_persist_ms"):
+                        try:
+                            await self._run_in_optional_savepoint(session, _persist_ready_batch)
+                        except Exception as persist_exc:
+                            if not has_savepoint:
+                                await self._rollback(sess=session)
+                            files_failed_count += len(ready_files)
+                            chunks_failed_count += len(batch_chunks_data)
+                            chunk_persistence_failed_count += len(batch_chunks_data)
+                            reason = redact(str(persist_exc)) or type(persist_exc).__name__
+                            _record_indexing_failure(
+                                failure_reasons,
+                                f"Chunk persistence failed for {len(ready_files)} file(s): {type(persist_exc).__name__}: {reason}",
+                            )
+                            logger.error(
+                                "Batch chunk persistence failed in batch %d for repo %s: %s",
+                                batch_idx,
+                                repository_id,
+                                reason,
+                            )
+                        else:
+                            indexed_count += len(ready_files)
+                            chunks_persisted_count += len(batch_chunks_data)
+                            graph_dirty = True
+                            persisted_this_batch = True
+                            all_extracted_symbols.extend(batch_extracted_symbols)
+                            file_contents_by_id.update(batch_file_contents_by_id)
+                            file_id_to_path.update(batch_file_id_to_path)
+
+            processed_so_far = min((batch_idx + 1) * self._file_batch_size, total_scanned)
+            if processed_so_far < total_scanned and persisted_this_batch:
+                batch_repo_check = await self._execute(
+                    text("SELECT 1 FROM repositories WHERE id = :repo_id"),
+                    {"repo_id": repository_id},
                     sess=session,
-                    batch_size=250,
                 )
+                batch_repo_exists = (
+                    (batch_repo_check.first() is not None)
+                    if hasattr(batch_repo_check, "first")
+                    else True
+                )
+                if not batch_repo_exists:
+                    await self._rollback(sess=session)
+                    return {"indexed": 0, "skipped": 0, "reconciled_removed": 0, "graph_edges": 0}
+                with perf.measure("db_commit_ms"):
+                    await self._commit(sess=session)
 
-            indexed_count += 1
-            if job_id and (indexed_count % 5 == 0 or idx == total_scanned):
-                try:
-                    from app.services.sync_worker import _set_job_progress
-                    from app.models.sync_job import SyncJobStage
+            if prepared_files or processed_so_far == total_scanned:
+                progress_stats = {
+                    "files_scanned": total_scanned,
+                    "files_indexable": indexable_files_count,
+                    "files_indexed": indexed_count,
+                    "files_skipped": skipped_count,
+                    "files_chunked": files_chunked_count,
+                    "files_embedded": files_embedded_count,
+                    "files_persisted": indexed_count,
+                    "files_failed": files_failed_count,
+                    "chunks_generated": chunks_generated_count,
+                    "chunks_embedded": chunks_embedded_count,
+                    "chunks_persisted": chunks_persisted_count,
+                    "chunks_failed": chunks_failed_count,
+                    "embedding_failed": embedding_failed_count,
+                    "chunk_persistence_failed": chunk_persistence_failed_count,
+                    "current_file_index": processed_so_far,
+                }
+                if job_id and processed_so_far < total_scanned:
+                    try:
+                        from app.services.sync_worker import _set_job_progress
+                        from app.models.sync_job import SyncJobStage
 
-                    _set_job_progress(
-                        job_id,
-                        stage=SyncJobStage.INDEXING.value,
-                        stats={
-                            "files_scanned": total_scanned,
-                            "files_indexed": indexed_count,
-                            "files_skipped": skipped_count,
-                            "current_file_index": idx,
-                        },
-                    )
-                except Exception as prog_exc:
-                    logger.debug("Progress update skipped: %s", prog_exc)
-            await asyncio.sleep(0.01)
+                        await asyncio.to_thread(
+                            _set_job_progress,
+                            job_id,
+                            stage=SyncJobStage.INDEXING.value,
+                            stats=progress_stats,
+                        )
+                    except Exception as prog_exc:
+                        logger.debug("Progress update skipped: %s", prog_exc)
+                if progress_callback is not None:
+                    try:
+                        cb_res = progress_callback({"stage": "INDEXING", **progress_stats})
+                        if inspect.isawaitable(cb_res):
+                            await cb_res
+                    except Exception as cb_exc:
+                        logger.debug("Progress callback skipped: %s", cb_exc)
+                await asyncio.sleep(0)
 
         # Reconcile removed/deleted files (task2.md §1.7, P0.2)
         scanned_rel_paths = {
@@ -853,36 +1289,21 @@ class IncrementalIndexer:
         removed_paths = set(existing_files.keys()) - scanned_rel_paths
         reconciled_removed_count = 0
         if removed_paths:
-            logger.info("Reconciling %d removed files from repo %s", len(removed_paths), repository_id)
-            for rm_path in removed_paths:
-                file_info = existing_files[rm_path]
-                file_id = file_info.get("file_id")
-                if file_id:
-                    await self._execute(
-                        text("DELETE FROM code_chunks WHERE repository_id = :repo_id AND file_id = :file_id"),
-                        {"repo_id": repository_id, "file_id": file_id},
-                        sess=session,
+            with perf.measure("reconcile_removed_ms"):
+                logger.info("Reconciling %d removed files from repo %s", len(removed_paths), repository_id)
+                removed_fids = [
+                    existing_files[rm_path]["file_id"]
+                    for rm_path in removed_paths
+                    if existing_files[rm_path].get("file_id")
+                ]
+                if removed_fids:
+                    await self._delete_files_children(
+                        session=session,
+                        repository_id=repository_id,
+                        file_ids=removed_fids,
+                        delete_repository_files=True,
                     )
-                    await self._execute(
-                        text(
-                            "DELETE FROM symbol_edges WHERE repository_id = :repo_id "
-                            "AND (source_symbol_id IN (SELECT id FROM code_symbols WHERE repository_id = :repo_id AND file_id = :file_id) "
-                            "OR target_symbol_id IN (SELECT id FROM code_symbols WHERE repository_id = :repo_id AND file_id = :file_id))"
-                        ),
-                        {"repo_id": repository_id, "file_id": file_id},
-                        sess=session,
-                    )
-                    await self._execute(
-                        text("DELETE FROM code_symbols WHERE repository_id = :repo_id AND file_id = :file_id"),
-                        {"repo_id": repository_id, "file_id": file_id},
-                        sess=session,
-                    )
-                    await self._execute(
-                        text("DELETE FROM repository_files WHERE id = :file_id"),
-                        {"file_id": file_id},
-                        sess=session,
-                    )
-                    reconciled_removed_count += 1
+                    reconciled_removed_count = len(removed_fids)
 
         persisted_edges_count = 0
         built_edges: list[Any] = []
@@ -891,21 +1312,23 @@ class IncrementalIndexer:
         # Incremental sync: files that did not change still own symbols and call sites. The graph must be
         # rebuilt over the *whole* repository, otherwise edges from unchanged files into a changed file are
         # deleted (their target symbols were re-created) and never restored, and PageRank only sees the delta.
-        if graph_dirty and (skipped_count > 0 or reconciled_removed_count > 0):
-            try:
-                await self._merge_unchanged_graph_inputs(
-                    session=session,
-                    repository_id=repository_id,
-                    root_path=root_path,
-                    symbols=all_extracted_symbols,
-                    file_contents_by_id=file_contents_by_id,
-                    file_id_to_path=file_id_to_path,
-                )
-            except Exception as merge_exc:
-                logger.warning(
-                    "graph_full_rebuild_inputs_unavailable",
-                    extra={"repo_id": str(repository_id), "error": str(merge_exc)},
-                )
+        with perf.measure("graph_ms"):
+            if graph_dirty and (skipped_count > 0 or reconciled_removed_count > 0):
+                try:
+                    await self._merge_unchanged_graph_inputs(
+                        session=session,
+                        repository_id=repository_id,
+                        root_path=root_path,
+                        symbols=all_extracted_symbols,
+                        file_contents_by_id=file_contents_by_id,
+                        file_id_to_path=file_id_to_path,
+                    )
+                except Exception as merge_exc:
+                    logger.warning(
+                        "graph_full_rebuild_inputs_unavailable",
+                        extra={"repo_id": str(repository_id), "error": str(merge_exc)},
+                    )
+        t_graph_edges0 = time.perf_counter()
         if all_extracted_symbols:
             try:
                 from scanner.import_tracker import ImportTracker
@@ -1014,6 +1437,7 @@ class IncrementalIndexer:
                 )
             except Exception as edge_exc:
                 logger.warning("Symbol edge persistence error for repo %s: %s", repository_id, edge_exc)
+        perf.record_stage("graph_ms", (time.perf_counter() - t_graph_edges0) * 1000.0)
 
         # Safeguard (Issue #183): Revalidate repository existence before generating and persisting snapshot
         repo_check_snap = await self._execute(
@@ -1027,11 +1451,63 @@ class IncrementalIndexer:
             await self._rollback(sess=session)
             return {"indexed": 0, "skipped": 0, "reconciled_removed": 0, "graph_edges": 0}
 
+        indexing_failed = (
+            files_failed_count > 0
+            or embedding_failed_count > 0
+            or chunk_persistence_failed_count > 0
+            or chunks_failed_count > 0
+            or (files_chunked_count > 0 and chunks_persisted_count == 0)
+            or (chunks_generated_count > 0 and chunks_persisted_count < chunks_generated_count)
+        )
+
+        # Fail-closed verification (SYNC-004): before marking SYNCED on a non-empty repository,
+        # confirm persisted code_chunks actually exist in DB.
+        if not indexing_failed and (
+            indexable_files_count > 0 or len(existing_files) > reconciled_removed_count
+        ):
+            try:
+                chunk_count_res = await self._execute(
+                    text("SELECT COUNT(*) FROM code_chunks WHERE repository_id = :repo_id"),
+                    {"repo_id": repository_id},
+                    sess=session,
+                )
+                raw_chunk_count = (
+                    chunk_count_res.scalar() if hasattr(chunk_count_res, "scalar") else None
+                )
+                if raw_chunk_count is None and hasattr(chunk_count_res, "first"):
+                    row = chunk_count_res.first()
+                    raw_chunk_count = row[0] if row else None
+                if isinstance(raw_chunk_count, int) and not isinstance(raw_chunk_count, bool):
+                    if raw_chunk_count <= 0:
+                        _record_indexing_failure(
+                            failure_reasons,
+                            "Persisted chunk verification failed: 0 code chunks exist in database",
+                        )
+                        logger.error(
+                            "persisted_chunk_verification_zero_chunks",
+                            extra={
+                                "repo_id": str(repository_id),
+                                "indexable_files": indexable_files_count,
+                                "existing_files": len(existing_files),
+                            },
+                        )
+                        indexing_failed = True
+            except Exception as verify_exc:
+                reason = redact(str(verify_exc)) or type(verify_exc).__name__
+                _record_indexing_failure(
+                    failure_reasons,
+                    f"Persisted chunk verification failed: {type(verify_exc).__name__}: {reason}",
+                )
+                logger.error(
+                    "persisted_chunk_verification_failed",
+                    extra={"repo_id": str(repository_id), "error": reason},
+                )
+                indexing_failed = True
+
         # Build and persist the Repository Intelligence Snapshot (task.md §3, §4, §10).
-        # Skip when nothing changed: rebuilding from an empty symbol list would overwrite the
-        # previous, complete snapshot with an empty graph.
+        # Skip when nothing changed or when indexing had failures so incomplete data is not published.
         try:
-            if not graph_dirty:
+            if not graph_dirty or indexing_failed:
                 raise _SnapshotUnchanged()
             from ai.intelligence.builder import RepositoryIntelligenceBuilder
             from ai.intelligence.snapshot_manager import RepositoryIntelligenceSnapshotManager
@@ -1065,23 +1541,9 @@ class IncrementalIndexer:
             manifest = snapshot_mgr.publish_snapshot(snapshot)
             logger.info("Published persistent intelligence snapshot for repo %s (valid: %s)", repository_id, manifest.is_valid)
         except _SnapshotUnchanged:
-            logger.debug("Repository unchanged; keeping existing intelligence snapshot for %s", repository_id)
+            logger.debug("Repository unchanged or incomplete; keeping existing intelligence snapshot for %s", repository_id)
         except Exception as snap_exc:
             logger.warning("Repository intelligence snapshot generation skipped: %s", snap_exc)
-
-        # R04: Advance active index generation atomically upon successful sync completion
-        prof_tag = getattr(self.embedding_service, "profile_version", "v1")
-        if not isinstance(prof_tag, str):
-            prof_tag = "v1"
-        new_generation = f"gen_{prof_tag}_{int(time.time())}_{uuid.uuid4().hex[:8]}"
-        try:
-            await self._execute(
-                text("UPDATE repositories SET active_index_generation = :gen, sync_status = 'SYNCED', last_synced_at = CURRENT_TIMESTAMP WHERE id = :repo_id"),
-                {"gen": new_generation, "repo_id": repository_id},
-                sess=session,
-            )
-        except Exception as gen_exc:  # noqa: BLE001
-            logger.warning("Active index generation update failed: %s", gen_exc)
 
         # Safeguard (Issue #183): Revalidate repository existence before final transaction commit
         repo_check_commit = await self._execute(
@@ -1101,22 +1563,180 @@ class IncrementalIndexer:
             await self._rollback(sess=session)
             return {"indexed": 0, "skipped": 0, "reconciled_removed": 0, "graph_edges": 0}
 
-        await self._commit(sess=session)
-        logger.info(
-            "Incremental sync finished for repo %s: indexed=%d, skipped=%d, reconciled_removed=%d, edges=%d",
-            repository_id,
-            indexed_count,
-            skipped_count,
-            reconciled_removed_count,
-            persisted_edges_count,
-        )
-        return {
+        stats: dict[str, int] = {
             "indexed": indexed_count,
             "skipped": skipped_count,
             "reconciled_removed": reconciled_removed_count,
             "graph_edges": persisted_edges_count,
+            "files_scanned": total_scanned,
+            "files_indexable": indexable_files_count,
+            "files_skipped": skipped_count,
+            "files_chunked": files_chunked_count,
+            "files_embedded": files_embedded_count,
+            "files_persisted": indexed_count,
+            "files_failed": files_failed_count,
+            "chunks_generated": chunks_generated_count,
+            "chunks_embedded": chunks_embedded_count,
+            "chunks_persisted": chunks_persisted_count,
+            "chunks_failed": chunks_failed_count,
             "embedding_failed": embedding_failed_count,
+            "chunk_persistence_failed": chunk_persistence_failed_count,
         }
+
+        if indexing_failed:
+            detail_part = (
+                "; ".join(failure_reasons[:3])
+                if failure_reasons
+                else "Indexable files failed embedding or chunk persistence"
+            )
+            failure_msg = (
+                f"Indexing incomplete: {files_failed_count} file(s) and {chunks_failed_count} chunk(s) failed "
+                f"(persisted {chunks_persisted_count}/{chunks_generated_count} chunks). {detail_part}"
+            )
+            with perf.measure("db_commit_ms"):
+                await self._update_repository_sync_status(
+                    session=session,
+                    repository_id=repository_id,
+                    sync_status="FAILED",
+                    last_sync_error=failure_msg,
+                )
+                await self._commit(sess=session)
+            self._finalize_metrics(perf, stats)
+            logger.error(
+                "Incremental sync failed for repo %s: %s",
+                repository_id,
+                redact(failure_msg),
+            )
+            raise IndexingError(failure_msg, stats=stats, errors=failure_reasons)
+
+        # R04: Advance active index generation atomically upon successful sync completion
+        prof_tag = getattr(self.embedding_service, "profile_version", "v1")
+        if not isinstance(prof_tag, str):
+            prof_tag = "v1"
+        new_generation = f"gen_{prof_tag}_{int(time.time())}_{uuid.uuid4().hex[:8]}"
+        with perf.measure("db_commit_ms"):
+            await self._update_repository_sync_status(
+                session=session,
+                repository_id=repository_id,
+                sync_status="SYNCED",
+                active_index_generation=new_generation,
+                last_sync_error=None,
+            )
+
+            await self._commit(sess=session)
+        self._finalize_metrics(perf, stats)
+        logger.info(
+            "Incremental sync complete: %d indexed, %d skipped, %d reconciled removed, %d graph edges, %d chunks embedded, %d chunks persisted",
+            indexed_count,
+            skipped_count,
+            reconciled_removed_count,
+            persisted_edges_count,
+            chunks_embedded_count,
+            chunks_persisted_count,
+        )
+        return stats
+
+    async def _delete_files_children(
+        self,
+        *,
+        session: Any,
+        repository_id: UUID,
+        file_ids: list[UUID],
+        delete_repository_files: bool = False,
+        chunk_size: int = 200,
+    ) -> None:
+        """Delete child chunks, symbol edges, symbols (and optionally file rows) using batched IN clauses."""
+        if not file_ids:
+            return
+        chunk_del_stmt = text(
+            "DELETE FROM code_chunks WHERE repository_id = :repo_id AND file_id IN :file_ids"
+        ).bindparams(bindparam("file_ids", expanding=True))
+        edge_del_stmt = text(
+            "DELETE FROM symbol_edges WHERE repository_id = :repo_id "
+            "AND (source_symbol_id IN (SELECT id FROM code_symbols WHERE repository_id = :repo_id AND file_id IN :file_ids) "
+            "OR target_symbol_id IN (SELECT id FROM code_symbols WHERE repository_id = :repo_id AND file_id IN :file_ids))"
+        ).bindparams(bindparam("file_ids", expanding=True))
+        sym_del_stmt = text(
+            "DELETE FROM code_symbols WHERE repository_id = :repo_id AND file_id IN :file_ids"
+        ).bindparams(bindparam("file_ids", expanding=True))
+        file_del_stmt = text(
+            "DELETE FROM repository_files WHERE repository_id = :repo_id AND id IN :file_ids"
+        ).bindparams(bindparam("file_ids", expanding=True))
+
+        for i in range(0, len(file_ids), chunk_size):
+            slice_ids = file_ids[i : i + chunk_size]
+            params = {"repo_id": repository_id, "file_ids": slice_ids}
+            await self._execute(chunk_del_stmt, params, sess=session)
+            await self._execute(edge_del_stmt, params, sess=session)
+            await self._execute(sym_del_stmt, params, sess=session)
+            if delete_repository_files:
+                await self._execute(file_del_stmt, params, sess=session)
+
+    async def _load_reusable_chunk_vectors(
+        self,
+        *,
+        session: Any,
+        repository_id: UUID,
+        file_ids: list[UUID],
+        expected_dim: int,
+        embedding_model_name: str,
+        prof_version: str,
+    ) -> dict[str, list[float]]:
+        """Load persisted valid L2 vectors keyed by index_fingerprint for unchanged chunks on modified files."""
+        reusable: dict[str, list[float]] = {}
+        if not file_ids:
+            return reusable
+        stmt = text(
+            "SELECT embedding, metadata FROM code_chunks "
+            "WHERE repository_id = :repo_id AND file_id IN :file_ids"
+        ).bindparams(bindparam("file_ids", expanding=True))
+        try:
+            res = await self._execute(stmt, {"repo_id": repository_id, "file_ids": file_ids}, sess=session)
+            rows = res.fetchall() if hasattr(res, "fetchall") else []
+        except Exception as exc:
+            logger.debug("Reusable chunk vector lookup skipped: %s", exc)
+            return reusable
+
+        for row in rows:
+            raw_vec = getattr(row, "embedding", None) if hasattr(row, "embedding") else row[0]
+            raw_meta = getattr(row, "metadata", None) if hasattr(row, "metadata") else row[1]
+            if not raw_meta or raw_vec is None:
+                continue
+            try:
+                meta = json.loads(raw_meta) if isinstance(raw_meta, str) else dict(raw_meta)
+                if not isinstance(meta, dict):
+                    continue
+                if meta.get("embedding_profile_version") != prof_version:
+                    continue
+                if meta.get("embedding_model") != embedding_model_name:
+                    continue
+                fp_key = meta.get("index_fingerprint")
+                if not isinstance(fp_key, str) or not fp_key:
+                    continue
+                if isinstance(raw_vec, str):
+                    vec = [float(x) for x in json.loads(raw_vec)]
+                else:
+                    vec = [float(x) for x in raw_vec]
+                if len(vec) != expected_dim or sum(v * v for v in vec) <= 0.0:
+                    continue
+                reusable[fp_key] = vec
+            except (json.JSONDecodeError, TypeError, ValueError) as parse_exc:
+                logger.debug("reusable_chunk_vector_skipped", extra={"error": str(parse_exc)})
+                continue
+        return reusable
+
+    def _finalize_metrics(self, perf: PipelinePerformanceTracker, stats: dict[str, int]) -> None:
+        """Record stage timings and embedding service metrics onto this indexer instance."""
+        for k, v in stats.items():
+            perf.increment(k, int(v))
+        emb_metrics = getattr(self.embedding_service, "metrics", None)
+        resolved_emb = dict(emb_metrics) if isinstance(emb_metrics, dict) else {}
+        if resolved_emb:
+            perf.set_meta("embedding_metrics", resolved_emb)
+        snap = perf.log_summary(event_name="incremental_index_summary", debug_only=False)
+        self.last_timings_ms = dict(snap["timings_ms"])
+        self.last_embedding_metrics = resolved_emb
+        self.last_metrics = snap
 
 
 # ===========================================================================

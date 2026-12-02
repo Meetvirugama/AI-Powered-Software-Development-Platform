@@ -29,8 +29,6 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
-from app.core.database import get_db
-from app.main import app
 from app.models.github_installation import GitHubInstallation
 from app.models.repository import Repository, SyncStatus
 from app.models.sync_job import SyncJob, SyncJobStatus
@@ -45,11 +43,6 @@ from app.services.webhook_handlers import (
     PullRequestEventHandler,
     PushEventHandler,
     RetryableWebhookError,
-    WebhookEventDispatcher,
-)
-from app.services.webhook_worker import (
-    process_single_webhook_event,
-    webhook_worker_run_once,
 )
 
 
@@ -407,18 +400,35 @@ class TestPushEventHandler:
         db_session.add(event)
         db_session.commit()
 
+        enqueued_calls: list[tuple[str, str]] = []
+        fake_redis = MagicMock()
+        fake_redis.rpush.side_effect = lambda q, p: enqueued_calls.append((q, p))
+
         mock_gh = AsyncMock()
-        with patch("app.services.sync_worker.process_sync_job", new_callable=AsyncMock) as mock_sync:
+        with (
+            patch("app.services.webhook_handlers.get_redis", return_value=fake_redis),
+            patch("app.services.sync_worker.process_sync_job", new_callable=AsyncMock) as mock_sync,
+        ):
             result = await handler.handle(event, db_session, github_service=mock_gh)
 
-        assert result["status"] == "push_synced"
+        assert result["status"] == "push_sync_queued"
         assert result["commit_sha"] == new_commit
-        mock_sync.assert_awaited_once()
+        assert "job_id" in result
+        mock_sync.assert_not_awaited()
+
+        assert len(enqueued_calls) == 1
+        assert enqueued_calls[0][0] == "sync_jobs"
+        queued_payload = json.loads(enqueued_calls[0][1])
+        assert queued_payload["job_id"] == result["job_id"]
+        assert queued_payload["target_commit_sha"] == new_commit
+
+        persisted_job = db_session.get(SyncJob, uuid.UUID(result["job_id"]))
+        assert persisted_job is not None
+        assert persisted_job.status == SyncJobStatus.QUEUED
+        assert persisted_job.commit_sha == new_commit
 
         db_session.refresh(test_repo)
-        assert test_repo.last_indexed_commit_sha == new_commit
-        assert test_repo.sync_status == SyncStatus.SYNCED
-        assert test_repo.last_synced_at is not None
+        assert test_repo.sync_status == SyncStatus.SYNCING
 
     @pytest.mark.asyncio
     async def test_push_to_non_default_branch_ignored(self, db_session: Session, test_repo: Repository):

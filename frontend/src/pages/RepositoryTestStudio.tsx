@@ -52,10 +52,14 @@ export function RepositoryTestStudio() {
       setTestResult(data);
       setActiveMobileTab('results');
     },
+    onError: () => {
+      setActiveMobileTab('results');
+    },
   });
 
   const handleRunGenerate = useCallback(() => {
     if (!selectedFile || testMutation.isPending) return;
+    setActiveMobileTab('results');
 
     testMutation.mutate({
       target: activeTarget,
@@ -72,9 +76,9 @@ export function RepositoryTestStudio() {
       files,
       filesLoading,
       filesError,
-      false
+      files.length === filesData?.total
     );
-  }, [testResult, files, filesLoading, filesError]);
+  }, [testResult, files, filesLoading, filesError, filesData?.total]);
 
   return (
     <StudioLayout
@@ -127,7 +131,7 @@ export function RepositoryTestStudio() {
             </button>
           </div>
           {testResult?.result?.quality_report?.quality_score !== undefined && (
-            <div className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 text-[11px] font-mono">
+            <div className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border border-emerald-500/25 text-[11px] font-mono">
               <span>Score: {testResult.result.quality_report.quality_score}/100</span>
             </div>
           )}
@@ -161,6 +165,7 @@ export function RepositoryTestStudio() {
       sourcePanel={
         selectedFile ? (
           <CodeViewer
+            key={selectedFile.id}
             repositoryId={repoId}
             file={selectedFile}
             activeTarget={activeTarget}
@@ -187,7 +192,9 @@ export function RepositoryTestStudio() {
               <div className="h-12 w-12 rounded-full bg-primary/10 border border-primary/20 flex items-center justify-center text-primary animate-pulse">
                 <FlaskConical className="h-6 w-6 animate-spin" />
               </div>
-              <h3 className="text-sm font-semibold text-foreground">Generating framework-aware test suite...</h3>
+              <h3 className="text-sm font-semibold text-foreground" aria-live="polite">
+                {testMutation.stageMessage || 'Generating framework-aware test suite...'}
+              </h3>
               <p className="text-xs text-muted-foreground max-w-sm">
                 Synthesizing happy path, boundary condition, and exception test cases with syntax validation.
               </p>
@@ -201,7 +208,6 @@ export function RepositoryTestStudio() {
               <TestGenerationView
                 result={testResult.result}
                 proposedPathStatus={proposedPathStatus}
-                proposedPathExists={proposedPathStatus === 'EXISTS'}
                 activeSourceReference={activeSourceReference}
                 onSelectSourceReference={(ref) => {
                   setActiveSourceReference(ref);

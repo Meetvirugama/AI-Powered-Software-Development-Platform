@@ -38,6 +38,8 @@ class AgentEvidenceItem(BaseModel):
     tool_name: str | None = None
     is_truncated: bool = False
     redaction_applied: bool = False
+    retrieval_source: str | None = None
+    total_file_lines: int | None = None
 
     def to_code_chunk(self) -> CodeChunk:
         """Convert evidence item into CodeChunk for existing RAG ContextBuilder compatibility."""
@@ -56,6 +58,14 @@ class AgentEvidenceItem(BaseModel):
             if self.file_id and _is_valid_uuid(self.file_id)
             else uuid.uuid5(uuid.NAMESPACE_DNS, f"{self.repository_id}:{self.file_path}")
         )
+        chunk_meta: dict[str, Any] = {}
+        if self.retrieval_source:
+            chunk_meta["retrieval_source"] = self.retrieval_source
+        if self.total_file_lines is not None:
+            chunk_meta["total_file_lines"] = self.total_file_lines
+        if self.tool_name:
+            chunk_meta["tool_name"] = self.tool_name
+
         return CodeChunk(
             id=chunk_uuid,
             repository_id=repo_uuid,
@@ -68,6 +78,7 @@ class AgentEvidenceItem(BaseModel):
             content_hash=uuid.uuid5(uuid.NAMESPACE_DNS, self.content).hex,
             score=self.score if self.score is not None else 0.5,
             file_path=self.file_path,
+            metadata=chunk_meta or None,
         )
 
 
@@ -84,7 +95,7 @@ class AgentToolContext:
     """Execution context provided to tools during agent invocation."""
 
     repository_id: UUID
-    user_id: str | None = None
+    user_id: str | UUID | None = None
     db_session: Any = None
     retriever: Any = None
     request_id: str = Field(default_factory=lambda: uuid.uuid4().hex[:12])
@@ -113,10 +124,12 @@ class AgentToolResult(BaseModel):
     def to_model_content(self) -> str:
         """Serialize result payload for return to the LLM."""
         if self.is_error:
-            return json.dumps({
-                "error": self.error_message or "Tool execution error",
-                "is_error": True,
-            })
+            payload: dict[str, Any] = {}
+            if isinstance(self.result, dict):
+                payload.update(self.result)
+            payload["error"] = self.error_message or "Tool execution error"
+            payload["is_error"] = True
+            return json.dumps(payload, default=str)
         if isinstance(self.result, str):
             return self.result
         try:

@@ -192,7 +192,7 @@ class AgentExecutionLoop:
     ) -> None:
         self.workspace_manager = workspace_manager
         self.max_iterations = max_iterations
-        self.loop_detector = LoopDetector(max_cycle_repetitions=max_cycle_repetitions)
+        self.max_cycle_repetitions = max_cycle_repetitions
         self.tool_router = tool_router
         self.execution_verifier = execution_verifier or ExecutionVerifier()
         self.forbidden_files = list(forbidden_files or [])
@@ -328,22 +328,16 @@ class AgentExecutionLoop:
                 if isinstance(item, PlanStep):
                     raw_steps.append(item)
                 elif isinstance(item, dict):
-                    raw_steps.append(
-                        PlanStep(
-                            step_id=str(item.get("step_id", f"step-{len(raw_steps)+1}")),
-                            title=item.get("title", ""),
-                            description=item.get("description", ""),
-                            action_type=item.get("action_type") or item.get("step_type", "edit"),
-                            expected_files=item.get("expected_files", []),
-                            dependencies=item.get("dependencies", []) or item.get("depends_on", []),
-                            verification=item.get("verification", []),
-                        )
-                    )
+                    raw_steps.append(PlanStep.model_validate({
+                        **item,
+                        "step_id": str(item.get("step_id", f"step-{len(raw_steps)+1}")),
+                        "action_type": item.get("action_type") or item.get("step_type", "edit"),
+                    }))
         else:
             raise ValueError(f"Unsupported plan format: {type(plan)}")
 
         ordered_steps = self._resolve_step_dependencies(raw_steps)
-        self.loop_detector.reset()
+        loop_detector = LoopDetector(max_cycle_repetitions=self.max_cycle_repetitions)
 
         step_records: list[StepExecutionRecord] = []
         payload_map = step_payloads or {}
@@ -376,13 +370,13 @@ class AgentExecutionLoop:
             step_input = dict(payload_map.get(step_id, {}) or {})
 
             # 1. Anti-Cyclic Loop Check
-            fingerprint = self.loop_detector.fingerprint_action(
+            fingerprint = loop_detector.fingerprint_action(
                 step_id=step_id,
                 action_type=action_type,
                 target_files=expected_files,
                 content_or_args=step_input,
             )
-            is_loop, cycle_len = self.loop_detector.record_and_check(fingerprint)
+            is_loop, cycle_len = loop_detector.record_and_check(fingerprint)
             if is_loop:
                 error_msg = (
                     f"Repetitive execution cycle detected (cycle length: {cycle_len}). "
@@ -596,7 +590,6 @@ class AgentExecutionLoop:
                     "write_file",
                 )
                 or any(action_type.startswith(p) for p in ("edit", "create", "write", "modify", "add", "update", "patch", "implement", "refactor", "code"))
-                or (expected_files and action_type not in ("delete", "remove", "rm", "unlink", "inspect", "read", "view", "browse", "check", "examine", "search", "find", "analyze", "explore"))
             ):
                 content = step_input.get("content")
                 if content is not None:
@@ -617,6 +610,8 @@ class AgentExecutionLoop:
                                 create_parents=True,
                             ),
                         )
+                        if hasattr(res, "success") and not res.success:
+                            raise WorkspaceError(getattr(res, "error", None) or f"Failed to write '{target_file}'.")
                         bytes_written = (
                             res.get("bytes_written", len(content))
                             if isinstance(res, dict)
@@ -651,7 +646,7 @@ class AgentExecutionLoop:
             elif action_type in ("delete", "remove", "rm", "unlink", "delete_file", "remove_file"):
                 deleted_files: list[str] = []
                 for target_file in expected_files:
-                    self._run_workspace_tool(
+                    del_res = self._run_workspace_tool(
                         task_id=task_id,
                         tool_name="delete_file",
                         arguments={"file_path": target_file, "safe_check": True},
@@ -660,6 +655,8 @@ class AgentExecutionLoop:
                             task_id=task_id, file_path=tf, safe_check=True
                         ),
                     )
+                    if del_res is False or (hasattr(del_res, "success") and not del_res.success):
+                        raise WorkspaceError(f"No file was deleted at '{target_file}'.")
                     deleted_files.append(target_file)
                 output = {"deleted_files": deleted_files}
 
@@ -784,7 +781,7 @@ class AgentExecutionLoop:
                         passed_count = test_res.get("passed_count", 0) if isinstance(test_res, dict) else test_res.passed_count
                         total_count = test_res.get("total_count", 0) if isinstance(test_res, dict) else test_res.total_count
                         err_msg = test_res.get("error") if isinstance(test_res, dict) else test_res.error
-                        if status_val in (TestOutcomeStatus.PASSED.value, TestOutcomeStatus.NO_TESTS_FOUND.value):
+                        if status_val == TestOutcomeStatus.PASSED.value and passed_count > 0:
                             output = {
                                 "status": "tests_completed",
                                 "test_outcome": status_val,

@@ -14,9 +14,15 @@ import socket
 import sys
 import time
 import uuid
+from collections.abc import Callable
+from contextlib import asynccontextmanager
 from typing import Any
 
+from fastapi import FastAPI, Response, status
+from redis.exceptions import RedisError
+
 from app.core.config import get_settings
+from app.core.http_client import close_shared_http_client
 from app.core.logging import configure_logging
 from app.core.redis import close_redis, close_redis_async, get_redis_async
 from app.integrations.github.service import GitHubService
@@ -49,25 +55,44 @@ async def _worker_heartbeat_loop(
     stop_event: asyncio.Event,
     interval: float = 15.0,
     ttl: int = 45,
+    state_provider: Callable[[], dict[str, Any]] | None = None,
 ) -> None:
     """Publish periodic worker heartbeat to Redis."""
     key = f"worker:heartbeat:{worker_id}"
     started_at = time.time()
     pid = os.getpid()
     hostname = socket.gethostname()
+    settings = get_settings()
+    commit_sha = getattr(settings, "app_commit_sha", None) or "unknown"
+    app_version = getattr(settings, "app_version", "1.0.0")
 
     while not stop_event.is_set():
         try:
-            payload = json.dumps(
-                {
-                    "worker_id": worker_id,
-                    "hostname": hostname,
-                    "pid": pid,
-                    "started_at": started_at,
-                    "last_heartbeat": time.time(),
-                    "ttl_seconds": ttl,
-                }
-            )
+            state_snapshot: dict[str, Any] = {}
+            if state_provider is not None:
+                try:
+                    raw_state = state_provider()
+                    if isinstance(raw_state, dict):
+                        state_snapshot = raw_state
+                except Exception:
+                    state_snapshot = {}
+
+            payload_dict: dict[str, Any] = {
+                "worker_id": worker_id,
+                "hostname": hostname,
+                "pid": pid,
+                "commit_sha": commit_sha,
+                "app_version": app_version,
+                "started_at": started_at,
+                "last_heartbeat": time.time(),
+                "ttl_seconds": ttl,
+                "state": state_snapshot.get("state") or "idle",
+                "current_job_id": state_snapshot.get("current_job_id"),
+                "current_repo_id": state_snapshot.get("current_repo_id"),
+                "stage": state_snapshot.get("stage"),
+                "job_started_at": state_snapshot.get("job_started_at"),
+            }
+            payload = json.dumps(payload_dict)
             if hasattr(redis, "set"):
                 await redis.set(key, payload, ex=ttl)
         except Exception as exc:  # noqa: BLE001
@@ -130,7 +155,7 @@ async def _worker_retention_maintenance_loop(
             continue
 
 
-async def run_worker(worker_id: str | None = None) -> None:
+async def run_worker(worker_id: str | None = None, *, stop_event: asyncio.Event | None = None) -> None:
     settings = get_settings()
     configure_logging(settings.log_level)
     if not worker_id:
@@ -150,17 +175,21 @@ async def run_worker(worker_id: str | None = None) -> None:
         )
 
     loop = asyncio.get_running_loop()
-    stop_event = asyncio.Event()
+    if stop_event is None:
+        stop_event = asyncio.Event()
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            try:
+                loop.add_signal_handler(sig, stop_event.set)
+            except NotImplementedError:
+                pass
 
-    def _handle_signal():
-        logger.info("shutdown_signal_received", extra={"worker_id": worker_id})
-        stop_event.set()
-
-    for sig in (signal.SIGINT, signal.SIGTERM):
-        try:
-            loop.add_signal_handler(sig, _handle_signal)
-        except NotImplementedError:
-            pass
+    worker_state: dict[str, Any] = {
+        "state": "idle",
+        "current_job_id": None,
+        "current_repo_id": None,
+        "stage": None,
+        "job_started_at": None,
+    }
 
     # Start worker heartbeat loop
     heartbeat_task = asyncio.create_task(
@@ -169,7 +198,8 @@ async def run_worker(worker_id: str | None = None) -> None:
             worker_id=worker_id,
             stop_event=stop_event,
             interval=float(settings.sync_worker_heartbeat_interval_seconds),
-            ttl=int(settings.sync_worker_heartbeat_interval_seconds * 3),
+            ttl=int(settings.sync_worker_lease_ttl_seconds),
+            state_provider=lambda: dict(worker_state),
         )
     )
 
@@ -187,6 +217,7 @@ async def run_worker(worker_id: str | None = None) -> None:
             app_or_service=github_service,
             worker_id=worker_id,
             stop_event=stop_event,
+            worker_state=worker_state,
         )
     )
 
@@ -228,12 +259,52 @@ async def run_worker(worker_id: str | None = None) -> None:
             pass
 
     try:
+        await close_shared_http_client()
+    except (OSError, RuntimeError) as exc:
+        logger.debug("Shared HTTP client close notice: %s", exc)
+
+    try:
         close_redis()
         await close_redis_async()
     except (OSError, RuntimeError) as exc:
         logger.debug("Redis close notice: %s", exc)
 
     logger.info("standalone_sync_worker_stopped", extra={"worker_id": worker_id})
+    if not worker_task.cancelled():
+        worker_task.result()
+
+
+@asynccontextmanager
+async def _worker_lifespan(app: FastAPI):
+    stop_event = asyncio.Event()
+    app.state.worker_id = generate_worker_id()
+    app.state.worker = asyncio.create_task(run_worker(app.state.worker_id, stop_event=stop_event))
+    try:
+        yield
+    finally:
+        stop_event.set()
+        try:
+            await app.state.worker
+        except Exception:
+            logger.exception("sync_worker_failed")
+
+
+worker_app = FastAPI(lifespan=_worker_lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+
+
+@worker_app.get("/health")
+async def worker_health(response: Response) -> dict[str, str]:
+    ready = False
+    if not worker_app.state.worker.done():
+        try:
+            async with asyncio.timeout(2):
+                redis = await get_redis_async()
+                ready = bool(await redis.exists(f"worker:heartbeat:{worker_app.state.worker_id}"))
+        except (OSError, TimeoutError, RuntimeError, RedisError):
+            logger.debug("sync_worker_health_check_failed")
+    if not ready:
+        response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+    return {"status": "ready" if ready else "not_ready"}
 
 
 def main():

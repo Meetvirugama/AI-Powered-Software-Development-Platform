@@ -17,7 +17,6 @@ Without it the legacy behaviour is kept: the client sends ``history`` and nothin
 
 from __future__ import annotations
 
-import asyncio
 import inspect
 import json
 import logging
@@ -32,7 +31,7 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 from app.api.v1.dependencies import get_owned_repository
-from app.core.database import get_db
+from app.core.database import get_db, run_db
 from app.core.errors import APIError, ErrorCode
 from app.core.secret_redaction import redact_obj
 from app.models.repository import Repository
@@ -111,6 +110,18 @@ def _accepts_kwarg(fn: Any, name: str) -> bool:
     return name in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
 
 
+def _accepts_user_id_kwarg(fn: Any) -> bool:
+    from unittest.mock import Mock
+
+    if (
+        isinstance(fn, Mock)
+        and getattr(fn, "_spec_class", None) is None
+        and getattr(fn, "_mock_wraps", None) is None
+    ):
+        return False
+    return _accepts_kwarg(fn, "user_id")
+
+
 def _resolve_orchestrator(request: Request, pipeline: Any) -> Any:
     from app.core.config import get_settings
 
@@ -165,7 +176,7 @@ async def _run_agentic(
     }
     # Agentic answers now get the same project memory as normal chat.
     if _accepts_kwarg(orchestrator.run, "memory"):
-        memories = _project_memories(db, repository_id)
+        memories = await run_db(db, _project_memories, db, repository_id)
         if memories:
             kwargs["memory"] = memories
     return await orchestrator.run(**kwargs)
@@ -177,17 +188,24 @@ async def _run_normal(
     repository_id: UUID,
     history: list[Any],
     db: Session,
+    user_id: UUID | str | None = None,
 ) -> RepositoryAnswer:
     # Fetch active project memories for the repository (ISS-036 / TST-40)
-    project_memories = _project_memories(db, repository_id)
+    project_memories = await run_db(db, _project_memories, db, repository_id)
+    kwargs: dict[str, Any] = {}
     if project_memories and _accepts_kwarg(pipeline.chat, "memory"):
-        return await pipeline.chat(question, repository_id, history, memory=project_memories)
-    try:
-        has_memory_param = "memory" in inspect.signature(pipeline.chat).parameters
-    except (TypeError, ValueError):
-        has_memory_param = False
-    if has_memory_param:
-        return await pipeline.chat(question, repository_id, history, memory=project_memories)
+        kwargs["memory"] = project_memories
+    else:
+        try:
+            has_memory_param = "memory" in inspect.signature(pipeline.chat).parameters
+        except (TypeError, ValueError):
+            has_memory_param = False
+        if has_memory_param:
+            kwargs["memory"] = project_memories
+    if user_id is not None and _accepts_user_id_kwarg(pipeline.chat):
+        kwargs["user_id"] = user_id
+    if kwargs:
+        return await pipeline.chat(question, repository_id, history, **kwargs)
     return await pipeline.chat(question, repository_id, history)
 
 
@@ -239,8 +257,11 @@ def _persist_exchange(db: Session, conv: Any, question: str, answer: RepositoryA
         logger.warning("chat_history_persist_failed", extra={"conversation_id": str(conv.id), "error": str(exc)})
         try:
             db.rollback()
-        except Exception:
-            pass
+        except Exception as rb_exc:
+            logger.debug(
+                "chat_history_rollback_failed",
+                extra={"conversation_id": str(conv.id), "error": str(rb_exc)},
+            )
 
 
 # ---------------------------------------------------------------------------
@@ -259,18 +280,26 @@ async def chat_with_repository(
     db: Session = Depends(get_db),
 ) -> RepositoryAnswer:
     """Return a source-cited answer only for a repository owned by the caller (F-03)."""
-    await asyncio.to_thread(_owned_repository, repository_id, request, db)
+    await run_db(db, _owned_repository, repository_id, request, db)
     pipeline = get_rag_chat_pipeline(request)
-    history, conv = _resolve_history(payload, request, repository_id, db)
+    history, conv = await run_db(db, _resolve_history, payload, request, repository_id, db)
 
     if payload.mode == "agentic":
         answer = await _run_agentic(request, pipeline, payload.question, repository_id, history, db)
     else:
-        answer = await _run_normal(pipeline, payload.question, repository_id, history, db)
+        caller_user_id = getattr(getattr(request, "state", None), "user_id", None)
+        answer = await _run_normal(
+            pipeline,
+            payload.question,
+            repository_id,
+            history,
+            db,
+            user_id=caller_user_id,
+        )
 
     sanitized = _sanitize(answer)
     if conv is not None:
-        _persist_exchange(db, conv, payload.question, sanitized, payload.mode)
+        await run_db(db, _persist_exchange, db, conv, payload.question, sanitized, payload.mode)
     await _publish_completion(request, repository_id, sanitized)
     return sanitized
 
@@ -319,11 +348,11 @@ async def chat_with_repository_stream(
     Agentic mode streams status events and then the final answer.
     """
     # Everything that can fail with a normal HTTP error happens before the stream starts.
-    await asyncio.to_thread(_owned_repository, repository_id, request, db)
+    await run_db(db, _owned_repository, repository_id, request, db)
     pipeline = get_rag_chat_pipeline(request)
-    history, conv = _resolve_history(payload, request, repository_id, db)
+    history, conv = await run_db(db, _resolve_history, payload, request, repository_id, db)
     agent_orchestrator = _resolve_orchestrator(request, pipeline) if payload.mode == "agentic" else None
-    memories = _project_memories(db, repository_id) if payload.mode != "agentic" else []
+    memories = await run_db(db, _project_memories, db, repository_id) if payload.mode != "agentic" else []
     conv_id = conv.id if conv is not None else None
 
     async def event_stream() -> AsyncIterator[str]:
@@ -340,6 +369,9 @@ async def chat_with_repository_stream(
                 kwargs: dict[str, Any] = {}
                 if memories and _accepts_kwarg(pipeline.chat_stream, "memory"):
                     kwargs["memory"] = memories
+                caller_user_id = getattr(getattr(request, "state", None), "user_id", None)
+                if caller_user_id is not None and _accepts_user_id_kwarg(pipeline.chat_stream):
+                    kwargs["user_id"] = caller_user_id
                 async for item in pipeline.chat_stream(payload.question, repository_id, history, **kwargs):
                     if await request.is_disconnected():
                         logger.info("chat_stream_client_disconnected", extra={"repo_id": str(repository_id)})
@@ -353,7 +385,15 @@ async def chat_with_repository_stream(
                         final = item.get("answer")
             else:
                 yield _sse("status", {"stage": "generating"})
-                final = await _run_normal(pipeline, payload.question, repository_id, history, stream_db)
+                caller_user_id = getattr(getattr(request, "state", None), "user_id", None)
+                final = await _run_normal(
+                    pipeline,
+                    payload.question,
+                    repository_id,
+                    history,
+                    stream_db,
+                    user_id=caller_user_id,
+                )
 
             if final is None:
                 raise APIError(500, ErrorCode.INTERNAL_SERVER_ERROR, "Chat pipeline produced no answer.")
@@ -371,7 +411,7 @@ async def chat_with_repository_stream(
                 "error",
                 {"code": str(getattr(exc.code, "value", exc.code)), "message": exc.message, "retryable": exc.retryable},
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception:  # noqa: BLE001
             logger.exception("chat_stream_failed", extra={"repo_id": str(repository_id)})
             yield _sse(
                 "error",

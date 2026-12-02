@@ -11,7 +11,10 @@ import {
 } from '../hooks/useRepositories';
 import { getRepositoryFiles, lookupRepositoryFileByPath } from '../services/repositories';
 import { findMatchingRepositoryFile } from '../lib/sourceReference';
-import { LoadingSpinner } from '../components/shared/LoadingSpinner';
+import { StudioLayoutSkeleton } from '../components/shared/Skeletons';
+import { useSseConnectionStatus } from '../hooks/useSseConnectionStatus';
+import { useSyncProgressStore } from '../stores/useSyncProgressStore';
+import { useSelectedFileStore } from '../stores/useSelectedFileStore';
 import { ErrorMessage } from '../components/shared/ErrorMessage';
 import { FileTree } from '../components/explorer/FileTree';
 import { CodeViewer, CodeViewerEmptyState } from '../components/explorer/CodeViewer';
@@ -26,7 +29,7 @@ import { ArrowLeft } from 'lucide-react';
 import type { RepositoryFile } from '../types/api';
 import type { AnalysisTarget, SourceReference } from '../types/analysis';
 
-const SYNC_POLL_INTERVAL_MS = 3000;
+const SYNC_FALLBACK_POLL_INTERVAL_MS = 20_000;
 
 /**
  * Repository overview and code explorer.
@@ -47,12 +50,18 @@ export function RepositoryDetail() {
   const [showModal, setShowModal] = useState(false);
   const [isHistoryDrawerOpen, setIsHistoryDrawerOpen] = useState(false);
   const [isMemoryPanelOpen, setIsMemoryPanelOpen] = useState(false);
+  const [showMetricsSidebar, setShowMetricsSidebar] = useState(false);
   const [customTarget, setCustomTarget] = useState<AnalysisTarget | null>(null);
   const [_reviewTarget, setReviewTarget] = useState<{ type: 'file' | 'commit' | 'pr'; path?: string }>({
     type: 'file',
     path: fileParam ?? undefined,
   });
   const [userHighlightedSource, setUserHighlightedSource] = useState<SourceReference | null>(null);
+
+  const { isConnected: isSseConnected } = useSseConnectionStatus();
+  const liveProgress = useSyncProgressStore((state) => (id ? state.progressByRepo[id] ?? null : null));
+  const storedFilePath = useSelectedFileStore((state) => (id ? state.selectedPathByRepo[id] ?? null : null));
+  const setStoredFilePath = useSelectedFileStore((state) => state.setSelectedFilePath);
 
   // ------------------------------------------------------------------
   // Data Fetching
@@ -64,8 +73,9 @@ export function RepositoryDetail() {
     error: repoErrorData,
   } = useRepository(id, {
     refetchInterval: (query: { state: { data?: { sync_status?: string } } }) => {
+      if (isSseConnected) return false;
       const status = query.state.data?.sync_status;
-      return status === 'SYNCING' ? SYNC_POLL_INTERVAL_MS : false;
+      return status === 'SYNCING' ? SYNC_FALLBACK_POLL_INTERVAL_MS : false;
     },
   });
 
@@ -91,13 +101,17 @@ export function RepositoryDetail() {
     isError: filesError,
   } = useRepositoryFiles(id, 1, 500, { enabled: isReady });
 
-  // Reset extra pages when repository ID changes
-  const [prevId, setPrevId] = useState(id);
-  if (prevId !== id) {
-    setPrevId(id);
+  // Reset extra pages and file selection state when repository ID, branch, or indexed commit changes
+  const repoRevisionKey = `${id ?? ''}:${repo?.default_branch ?? ''}:${repo?.last_indexed_commit_sha ?? ''}`;
+  const [prevRevisionKey, setPrevRevisionKey] = useState(repoRevisionKey);
+  if (prevRevisionKey !== repoRevisionKey) {
+    setPrevRevisionKey(repoRevisionKey);
     setExtraLoadedFiles([]);
     setCurrentPage(1);
     setLookupAttemptedPath(null);
+    setUserSelectedFile(null);
+    setCustomTarget(null);
+    setUserHighlightedSource(null);
   }
 
   // Merge page 1 items with extraLoadedFiles (deduplicated by id)
@@ -134,13 +148,15 @@ export function RepositoryDetail() {
     }
   }
 
+  const effectiveLookupPath = fileParam ?? storedFilePath;
+
   // Derive whether an active async lookup is underway
   const isLookingUpPath = useMemo(() => {
-    if (!id || !fileParam || !isReady || filesLoading) return false;
-    const alreadyLoaded = findMatchingRepositoryFile(loadedFiles, fileParam);
+    if (!id || !effectiveLookupPath || !isReady || filesLoading) return false;
+    const alreadyLoaded = findMatchingRepositoryFile(loadedFiles, effectiveLookupPath);
     if (alreadyLoaded) return false;
-    return lookupAttemptedPath !== fileParam;
-  }, [id, fileParam, isReady, filesLoading, loadedFiles, lookupAttemptedPath]);
+    return lookupAttemptedPath !== effectiveLookupPath;
+  }, [id, effectiveLookupPath, isReady, filesLoading, loadedFiles, lookupAttemptedPath]);
 
   // Check if cited file from query parameters is already loaded or needs direct backend path lookup
   const queryMatchedFile = useMemo(() => {
@@ -148,17 +164,23 @@ export function RepositoryDetail() {
     return findMatchingRepositoryFile(loadedFiles, fileParam);
   }, [fileParam, isReady, loadedFiles]);
 
+  const storedMatchedFile = useMemo(() => {
+    if (!storedFilePath || !isReady) return null;
+    return findMatchingRepositoryFile(loadedFiles, storedFilePath);
+  }, [storedFilePath, isReady, loadedFiles]);
+
   // Effect: perform explicit path lookup if not in initial 500
   useEffect(() => {
-    if (!id || !fileParam || !isReady || filesLoading || queryMatchedFile) return;
-    if (lookupAttemptedPath === fileParam) return;
+    const matchedTarget = fileParam ? queryMatchedFile : storedMatchedFile;
+    if (!id || !effectiveLookupPath || !isReady || filesLoading || matchedTarget) return;
+    if (lookupAttemptedPath === effectiveLookupPath) return;
 
     let cancelled = false;
 
-    lookupRepositoryFileByPath(id, fileParam)
+    lookupRepositoryFileByPath(id, effectiveLookupPath)
       .then((file) => {
         if (!cancelled) {
-          setLookupAttemptedPath(fileParam);
+          setLookupAttemptedPath(effectiveLookupPath);
           if (file) {
             setExtraLoadedFiles((prev) => (prev.some((f) => f.id === file.id) ? prev : [...prev, file]));
           }
@@ -166,25 +188,32 @@ export function RepositoryDetail() {
       })
       .catch((err) => {
         if (!cancelled) {
-          setLookupAttemptedPath(fileParam);
+          setLookupAttemptedPath(effectiveLookupPath);
         }
-        console.debug(`Path lookup for ${fileParam} unsuccessful:`, err);
+        console.debug(`Path lookup for ${effectiveLookupPath} unsuccessful:`, err);
       });
 
     return () => {
       cancelled = true;
     };
-  }, [id, fileParam, isReady, filesLoading, queryMatchedFile, lookupAttemptedPath]);
+  }, [id, fileParam, effectiveLookupPath, isReady, filesLoading, queryMatchedFile, storedMatchedFile, lookupAttemptedPath]);
 
   const citedFileUnavailable = useMemo(() => {
     return fileParam && !filesLoading && !isLookingUpPath && !queryMatchedFile ? fileParam : null;
   }, [fileParam, filesLoading, isLookingUpPath, queryMatchedFile]);
 
   const selectedFile = useMemo(() => {
-    if (userSelectedFile) return userSelectedFile;
+    if (userSelectedFile) {
+      if (loadedFiles.length === 0) return userSelectedFile;
+      const matchingCurrent = loadedFiles.find(
+        (f) => f.id === userSelectedFile.id || f.path === userSelectedFile.path
+      );
+      if (matchingCurrent) return matchingCurrent;
+    }
     if (queryMatchedFile) return queryMatchedFile;
+    if (storedMatchedFile) return storedMatchedFile;
     return loadedFiles.length > 0 ? loadedFiles[0] : null;
-  }, [userSelectedFile, queryMatchedFile, loadedFiles]);
+  }, [userSelectedFile, queryMatchedFile, storedMatchedFile, loadedFiles]);
 
   // Active target range derived from selection or custom range
   const activeTarget: AnalysisTarget = useMemo(() => {
@@ -240,11 +269,7 @@ export function RepositoryDetail() {
   }
 
   if (repoLoading) {
-    return (
-      <div className="flex h-[50vh] flex-col items-center justify-center gap-4">
-        <LoadingSpinner size="lg" label="Loading repository details…" />
-      </div>
-    );
+    return <StudioLayoutSkeleton />;
   }
 
   if (repoError || !repo || !progress) {
@@ -274,6 +299,7 @@ export function RepositoryDetail() {
           progress={progress}
           isSyncActive={isSyncActive}
           errorMessage={latestJob?.error_message ?? repo.last_sync_error ?? null}
+          liveProgress={liveProgress}
           onSync={() => handleSync(isSyncActive)}
         />
       ) : (
@@ -283,23 +309,27 @@ export function RepositoryDetail() {
             repo={repo}
             isDeletePending={isDeletePending}
             onDelete={handleDelete}
+            showMetrics={showMetricsSidebar}
+            onToggleMetrics={() => setShowMetricsSidebar((v) => !v)}
           />
 
-          <div className="flex-1 min-h-0 grid grid-cols-1 md:grid-cols-12 gap-3 md:gap-4 h-full">
-          {/* Left Column: Metrics & Dependencies Explorer */}
-          <div className="md:col-span-4 lg:col-span-3 min-h-0 h-full">
-            <RepositoryMetricsSidebar
-              repo={repo}
-              repositoryId={repo.id}
-              totalFiles={filesData?.total}
-              dependencies={dependencies}
-              depsLoading={depsLoading}
-              depsError={depsError}
-            />
-          </div>
+          <div className="flex-1 min-h-0 flex gap-3 md:gap-4 h-full overflow-hidden">
+          {/* Optional Left Column: Metrics & Dependencies Explorer */}
+          {showMetricsSidebar && (
+            <div className="w-72 shrink-0 min-h-0 h-full">
+              <RepositoryMetricsSidebar
+                repo={repo}
+                repositoryId={repo.id}
+                totalFiles={filesData?.total}
+                dependencies={dependencies}
+                depsLoading={depsLoading}
+                depsError={depsError}
+              />
+            </div>
+          )}
 
-          {/* Right Column: Code Intelligence Workbench */}
-          <div className="md:col-span-8 lg:col-span-9 flex flex-col min-h-0 h-full">
+          {/* Main Column: Code Intelligence Workbench */}
+          <div className="flex-1 flex flex-col min-w-0 min-h-0 h-full">
             <div className="h-full min-h-0 flex flex-col rounded-xl border border-border bg-card shadow-sm overflow-hidden">
               {/* Workbench Header with quick action links */}
               <WorkbenchHeader
@@ -313,7 +343,7 @@ export function RepositoryDetail() {
               {/* Workbench Split Workspace */}
               <div className="flex-1 min-h-0 flex flex-col sm:flex-row overflow-hidden">
                 {/* Sub-pane 1: Interactive File Tree */}
-                <div className="w-full sm:w-56 lg:w-64 border-b sm:border-b-0 sm:border-r border-border flex flex-col shrink-0 min-h-0 bg-muted/10">
+                <div className="w-full max-h-56 sm:max-h-none sm:w-56 lg:w-64 border-b sm:border-b-0 sm:border-r border-border flex flex-col shrink-0 min-h-0 bg-muted/10">
                   <FileTree
                     files={loadedFiles}
                     totalFiles={filesData?.total}
@@ -325,6 +355,9 @@ export function RepositoryDetail() {
                     selectedFile={selectedFile}
                     onSelectFile={(file) => {
                       setUserSelectedFile(file);
+                      if (id) {
+                        setStoredFilePath(id, file.path);
+                      }
                       setUserHighlightedSource(null);
                       setReviewTarget((prev) =>
                         prev.type === 'file' ? { type: 'file', path: file.path } : prev
