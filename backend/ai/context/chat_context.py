@@ -11,7 +11,7 @@ from typing import Any
 
 from ai.retrieval.base import CodeChunk
 from .models import AgentContext, ChatMessage, MemoryEntry, RepositoryFile
-from .renderers import format_chunk, format_history_message, format_memory
+from .renderers import format_chunk, format_history_message, format_memory, render_inventory_section
 from .token_budget import count_tokens, fit_history, fit_items
 
 logger = logging.getLogger(__name__)
@@ -102,6 +102,92 @@ def dedup_memory(entries: Sequence[MemoryEntry]) -> list[MemoryEntry]:
     return sorted(seen.values(), key=lambda e: str(e.created_at or ""), reverse=True)
 
 
+def _norm_rel_path(path: Any) -> str:
+    raw = str(path or "").replace("\\", "/").strip()
+    while raw.startswith("./"):
+        raw = raw[2:]
+    return raw.lstrip("/")
+
+
+def fit_inventory_files(
+    related_files: Sequence[RepositoryFile],
+    chunks_kept: Sequence[Any],
+    *,
+    max_inventory_tokens: int | None,
+    encoding_name: str = "cl100k_base",
+) -> tuple[list[RepositoryFile], int | None, int | None, int]:
+    """Select displayable inventory entries within *max_inventory_tokens*, prioritizing retained code paths.
+
+    Returns:
+        (kept_files, total_related_files_count, total_related_lines, inventory_tokens)
+    """
+    all_files = list(related_files or [])
+    if not all_files:
+        return [], None, None, 0
+
+    total_count = len(all_files)
+    total_lines = sum(int(getattr(f, "line_count", 0) or 0) for f in all_files)
+
+    kept_chunk_paths = {
+        _norm_rel_path(getattr(ch, "file_path", None))
+        for ch in chunks_kept
+        if not isinstance(ch, str) and getattr(ch, "file_path", None)
+    }
+    in_code = [f for f in all_files if _norm_rel_path(getattr(f, "path", None)) in kept_chunk_paths]
+    others = [f for f in all_files if _norm_rel_path(getattr(f, "path", None)) not in kept_chunk_paths]
+    ordered = in_code + others
+
+    def _measure(subset: list[RepositoryFile], *, include_summary_when_empty: bool = True) -> int:
+        probe = AgentContext(
+            code_chunks=list(chunks_kept),
+            related_files=subset,
+            total_related_files_count=total_count if (subset or include_summary_when_empty) else None,
+            total_related_lines=total_lines if (subset or include_summary_when_empty) else None,
+        )
+        rendered = render_inventory_section(probe)
+        return count_tokens(rendered, encoding_name=encoding_name) if rendered else 0
+
+    if max_inventory_tokens is None:
+        capped = ordered[:100]
+        inv_tokens = _measure(capped)
+        return (
+            capped,
+            total_count if total_count > len(capped) else None,
+            total_lines if total_count > len(capped) else None,
+            inv_tokens,
+        )
+
+    if max_inventory_tokens <= 0:
+        return [], None, None, 0
+
+    candidate_limit = min(100, total_count)
+    # Binary search largest prefix of `ordered[:candidate_limit]` whose rendered section fits
+    low = 0
+    high = candidate_limit
+    best_k = -1
+    best_tokens = 0
+    while low <= high:
+        mid = (low + high) // 2
+        toks = _measure(ordered[:mid], include_summary_when_empty=True)
+        if toks <= max_inventory_tokens:
+            best_k = mid
+            best_tokens = toks
+            low = mid + 1
+        else:
+            high = mid - 1
+
+    if best_k < 0:
+        return [], None, None, 0
+
+    kept_subset = ordered[:best_k]
+    return (
+        kept_subset,
+        total_count,
+        total_lines,
+        best_tokens,
+    )
+
+
 def build_chat_context(
     max_tokens: int,
     overhead_tokens: int,
@@ -112,6 +198,7 @@ def build_chat_context(
     *,
     encoding_name: str = "cl100k_base",
     reserved_output_tokens: int = 0,
+    max_inventory_tokens: int | None = None,
 ) -> AgentContext:
     """
     Assemble token-bounded AgentContext for repository chat.
@@ -182,7 +269,24 @@ def build_chat_context(
     chunks_dropped = max(0, len(safe_chunks) - len(chunks_kept))
     budget_exhausted = bool(safe_chunks and not chunks_kept)
 
-    # ---- Step 5: Total token count --------------------------------------
+    if max_inventory_tokens is not None:
+        files_kept, total_files_count, total_lines_count, inventory_tokens = fit_inventory_files(
+            safe_files,
+            chunks_kept,
+            max_inventory_tokens=max_inventory_tokens,
+            encoding_name=encoding_name,
+        )
+    else:
+        files_kept = safe_files
+        total_files_count = None
+        total_lines_count = None
+        if files_kept:
+            probe_ctx = AgentContext(code_chunks=chunks_kept, related_files=files_kept)
+            inventory_tokens = count_tokens(render_inventory_section(probe_ctx), encoding_name=encoding_name)
+        else:
+            inventory_tokens = 0
+
+    # ---- Step 5: Total token count (retained for context accounting compatibility) ----
     total = (
         effective_overhead
         + history_tokens
@@ -193,17 +297,20 @@ def build_chat_context(
     ctx = AgentContext(
         code_chunks=chunks_kept,
         memory_chunks=memory_kept,
-        related_files=safe_files,
+        related_files=files_kept,
         recent_history=history_kept,
         total_tokens=total,
         chunk_tokens=chunk_tokens,
         memory_tokens=memory_tokens,
         history_tokens=history_tokens,
+        inventory_tokens=inventory_tokens,
         overhead_tokens=effective_overhead,
         budget_tokens=max_tokens,
         reserved_output_tokens=max(0, int(reserved_output_tokens)),
         chunks_dropped_for_budget=chunks_dropped,
         budget_exhausted=budget_exhausted,
+        total_related_files_count=total_files_count,
+        total_related_lines=total_lines_count,
     )
 
     if budget_exhausted:

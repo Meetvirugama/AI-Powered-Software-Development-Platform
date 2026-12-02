@@ -34,6 +34,45 @@ def format_history_message(msg: ChatMessage) -> str:
     return f"{role}: {msg.content}"
 
 
+def render_inventory_section(ctx: AgentContext, *, max_display_files: int = 100) -> str:
+    """Render the repository inventory header and file list, preserving true total counts."""
+    total_files_count = (
+        ctx.total_related_files_count
+        if getattr(ctx, "total_related_files_count", None) is not None
+        else len(ctx.related_files)
+    )
+    if not ctx.related_files and not total_files_count:
+        return ""
+
+    parts: list[str] = []
+    if not ctx.code_chunks:
+        parts.append(
+            "SOURCE EVIDENCE STATUS: UNVERIFIED_INVENTORY_ONLY\n"
+            "------------------------------------------------\n"
+            "No verified source code chunks are present. Never claim, infer, or guess "
+            "imports, functions, routes, middleware, models, or dependencies from filenames alone."
+        )
+    total_lines = (
+        ctx.total_related_lines
+        if getattr(ctx, "total_related_lines", None) is not None
+        else sum(f.line_count for f in ctx.related_files)
+    )
+    file_lines = [
+        "REPOSITORY OVERVIEW & FILE INVENTORY:",
+        "-------------------------------------",
+        f"Total files: {total_files_count}",
+        f"Total lines: {total_lines}",
+        "Files in repository:",
+    ]
+    displayed = ctx.related_files[:max_display_files]
+    for f in displayed:
+        file_lines.append(f"- {f.path} ({f.language or 'unknown'}, {f.line_count} lines)")
+    if total_files_count > len(displayed):
+        file_lines.append(f"... and {total_files_count - len(displayed)} more files")
+    parts.append("\n".join(file_lines))
+    return "\n\n".join(parts)
+
+
 def render_repository_data(ctx: AgentContext) -> str:
     """
     Render the REPOSITORY DATA and MEMORY sections as a plain string.
@@ -43,27 +82,9 @@ def render_repository_data(ctx: AgentContext) -> str:
     sections: list[str] = []
 
     # ---- Repository files & structure -----------------------------------
-    if ctx.related_files:
-        if not ctx.code_chunks:
-            sections.append(
-                "SOURCE EVIDENCE STATUS: UNVERIFIED_INVENTORY_ONLY\n"
-                "------------------------------------------------\n"
-                "No verified source code chunks are present. Never claim, infer, or guess "
-                "imports, functions, routes, middleware, models, or dependencies from filenames alone."
-            )
-        total_lines = sum(f.line_count for f in ctx.related_files)
-        file_lines = [
-            "REPOSITORY OVERVIEW & FILE INVENTORY:",
-            "-------------------------------------",
-            f"Total files: {len(ctx.related_files)}",
-            f"Total lines: {total_lines}",
-            "Files in repository:",
-        ]
-        for f in ctx.related_files[:100]:
-            file_lines.append(f"- {f.path} ({f.language or 'unknown'}, {f.line_count} lines)")
-        if len(ctx.related_files) > 100:
-            file_lines.append(f"... and {len(ctx.related_files) - 100} more files")
-        sections.append("\n".join(file_lines))
+    inventory_block = render_inventory_section(ctx)
+    if inventory_block:
+        sections.append(inventory_block)
 
     # ---- Code chunks ----------------------------------------------------
     if ctx.code_chunks:

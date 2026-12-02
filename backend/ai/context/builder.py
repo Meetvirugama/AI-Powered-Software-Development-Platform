@@ -40,6 +40,7 @@ from .renderers import (
     format_memory as _format_memory,
     render_history_section,
     render_intelligence_data,
+    render_inventory_section,
     render_related_files_section,
     render_repository_data,
 )
@@ -48,6 +49,7 @@ from .token_budget import (
     MODEL_ENCODINGS,
     PROVIDER_ENCODINGS,
     PROVIDER_SAFETY_FACTORS,
+    RequestTokenEstimate,
     TokenCalibrationSample,
     TokenCalibrationTracker,
     _ENCODING_NAME,
@@ -55,14 +57,17 @@ from .token_budget import (
     _get_encoder,
     calculate_calibration_ratio,
     calculate_effective_budget,
+    compute_input_token_cap,
     count_tokens,
     estimate_messages_tokens,
+    estimate_request_tokens,
     estimate_tokens,
     fit_history as _fit_history_budget,
     fit_items as _fit_items_budget,
     get_calibration_tracker,
     get_encoding_for_model,
     get_safety_factor,
+    get_tokenizer_mode,
 )
 
 logger = logging.getLogger(__name__)
@@ -83,6 +88,7 @@ __all__ = [
     "PROVIDER_ENCODINGS",
     "PROVIDER_SAFETY_FACTORS",
     "RepositoryFile",
+    "RequestTokenEstimate",
     "SymbolContext",
     "TargetSnippet",
     "TokenCalibrationSample",
@@ -95,14 +101,18 @@ __all__ = [
     "_get_encoder",
     "calculate_calibration_ratio",
     "calculate_effective_budget",
+    "compute_input_token_cap",
     "count_tokens",
     "estimate_messages_tokens",
+    "estimate_request_tokens",
     "estimate_tokens",
     "get_calibration_tracker",
     "get_encoding_for_model",
     "get_safety_factor",
+    "get_tokenizer_mode",
     "render_history_section",
     "render_intelligence_data",
+    "render_inventory_section",
     "render_related_files_section",
     "render_repository_data",
 ]
@@ -191,6 +201,8 @@ class ContextBuilder:
         memory: Sequence[MemoryEntry] | None = None,
         history: Sequence[ChatMessage | Mapping[str, Any] | Any] | None = None,
         related_files: Sequence[RepositoryFile] | None = None,
+        *,
+        max_inventory_tokens: int | None = None,
     ) -> AgentContext:
         """Assemble token-bounded context for an LLM call using the effective token budget."""
         import os
@@ -218,6 +230,7 @@ class ContextBuilder:
             related_files=related_files,
             encoding_name=self._encoding_name,
             reserved_output_tokens=self._reserved_output_tokens,
+            max_inventory_tokens=max_inventory_tokens,
         )
 
     def render_repository_data(self, ctx: AgentContext) -> str:

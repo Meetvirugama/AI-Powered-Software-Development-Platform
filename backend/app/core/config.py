@@ -112,7 +112,10 @@ class Settings(BaseSettings):
     ai_max_retries: int = 3
     ai_max_output_tokens: int = 2048
     ai_temperature_default: float = 0.2
+    # Configured application window ceiling (W_app); output tokens are reserved inside this ceiling.
     ai_max_context_tokens: int = 100_000
+    # Verified per-(provider:model) context window limits (W_model). Deployment must supply entries; never invented.
+    ai_model_context_limits: dict[str, int] = {}
     ai_max_repair_attempts: int = 2
     ai_max_concurrent_calls: int = 10
 
@@ -241,6 +244,77 @@ class Settings(BaseSettings):
             return "openai/gpt-oss-120b"
         cleaned = v.strip()
         return _GROQ_DEPRECATED_MODEL_MAP.get(cleaned, cleaned)
+
+    @field_validator("ai_model_context_limits", mode="before")
+    @classmethod
+    def validate_model_context_limits(cls, v: Any) -> dict[str, int]:
+        """Validate canonical 'provider:model' -> positive integer window limit mapping."""
+        import json
+        import math
+        from collections.abc import Mapping
+
+        if v is None or v == "":
+            return {}
+        raw = v
+        if isinstance(raw, str):
+            try:
+                raw = json.loads(raw)
+            except Exception as exc:
+                raise ValueError(f"AI_MODEL_CONTEXT_LIMITS must be a valid JSON object: {exc}") from exc
+        if not isinstance(raw, Mapping):
+            raise ValueError("AI_MODEL_CONTEXT_LIMITS must map 'provider:model' strings to positive integers.")
+
+        cleaned: dict[str, int] = {}
+        for raw_key, raw_limit in raw.items():
+            if not isinstance(raw_key, str) or ":" not in raw_key:
+                raise ValueError(
+                    f"Invalid AI_MODEL_CONTEXT_LIMITS key {raw_key!r}; expected canonical 'provider:model'."
+                )
+            prov_part, model_part = raw_key.split(":", 1)
+            prov_norm = prov_part.strip().lower()
+            model_norm = model_part.strip().removeprefix("models/")
+            if not prov_norm or not model_norm:
+                raise ValueError(
+                    f"Invalid AI_MODEL_CONTEXT_LIMITS key {raw_key!r}; provider and model must be non-empty."
+                )
+            if isinstance(raw_limit, bool):
+                raise ValueError(f"Invalid context window limit for '{raw_key}': boolean values are not allowed.")
+            if isinstance(raw_limit, (int, float)):
+                if not math.isfinite(float(raw_limit)) or float(raw_limit) <= 0 or float(raw_limit) != int(raw_limit):
+                    raise ValueError(
+                        f"Context window limit for '{raw_key}' must be a finite positive integer, got {raw_limit!r}."
+                    )
+                limit_val = int(raw_limit)
+            elif isinstance(raw_limit, str) and raw_limit.strip().isdigit():
+                limit_val = int(raw_limit.strip())
+                if limit_val <= 0:
+                    raise ValueError(
+                        f"Context window limit for '{raw_key}' must be positive, got {raw_limit!r}."
+                    )
+            else:
+                raise ValueError(
+                    f"Context window limit for '{raw_key}' must be a positive integer, got {raw_limit!r}."
+                )
+            cleaned[f"{prov_norm}:{model_norm}"] = limit_val
+        return cleaned
+
+    def get_model_context_limit(self, provider: str | None, model: str | None) -> int | None:
+        """Look up the configured context window limit for a provider and model without inventing defaults."""
+        if not provider or not model:
+            return None
+        prov_norm = str(provider).strip().lower()
+        model_norm = str(model).strip().removeprefix("models/")
+        if not prov_norm or not model_norm:
+            return None
+        canonical = f"{prov_norm}:{model_norm}"
+        limits = self.ai_model_context_limits or {}
+        if canonical in limits:
+            return int(limits[canonical])
+        lower_target = canonical.lower()
+        for k, val in limits.items():
+            if str(k).strip().lower() == lower_target:
+                return int(val)
+        return None
 
     @field_validator("ai_embedding_provider")
     @classmethod
