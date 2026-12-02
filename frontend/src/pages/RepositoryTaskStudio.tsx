@@ -548,8 +548,10 @@ export function RepositoryTaskStudio() {
     setActionBusy('reject');
     setErrorBanner(null);
     try {
+      // Include the active plan_version so optimistic version locking works consistently.
       await rejectTaskPlan(taskDetail.task_id, {
         reason: rejectionReason.trim() || 'Plan rejected by user.',
+        plan_version: latestPlan?.plan_version,
       });
       setRejectionReason('');
       setShowRejectionInput(false);

@@ -5,7 +5,7 @@
  * Owner: Dhramraj — Week 3 Day 1 Deliverable (Docs/daily_tasks.md & Docs/week3.md §6 F31)
  */
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   AlertCircle,
@@ -100,6 +100,15 @@ export function CreateIssueModal({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [createdResult, setCreatedResult] = useState<IssueImportResponse | null>(null);
+
+  // Reset form fields whenever the modal opens or switches to a different finding.
+  useEffect(() => {
+    setTitle(defaultTitle);
+    setBody(defaultBody);
+    setLabelsInput(defaultLabels);
+    setErrorMessage(null);
+    setCreatedResult(null);
+  }, [isOpen, finding?.id, defaultTitle, defaultBody, defaultLabels]);
 
   if (!isOpen || !finding) return null;
 

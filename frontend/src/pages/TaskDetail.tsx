@@ -322,6 +322,9 @@ export function TaskDetail() {
                   {task.status === TaskStatus.EXECUTING && 'Task Execution Active'}
                   {task.status === TaskStatus.TESTING && 'Test Execution in Progress'}
                   {task.status === TaskStatus.REPAIRING && 'Bounded Self-Repair Active'}
+                  {/* Show explicit headings for VERIFYING and PUBLISHING instead of an empty span */}
+                  {task.status === TaskStatus.VERIFYING && 'Independent Verification in Progress'}
+                  {task.status === TaskStatus.PUBLISHING && 'Pull Request Publication in Progress'}
                 </span>
                 <p className="text-[11px] text-sky-300/80">
                   Task execution is actively in progress. Task status and event timeline refresh automatically.

@@ -3492,6 +3492,25 @@ export const taskHandlers = [
   }),
 
   // --------------------------------------------------------------------------
+  // 16b. POST /api/v1/tasks/:taskId/authorize-publication — Exact-SHA Gate
+  // --------------------------------------------------------------------------
+  http.post('*/api/v1/tasks/:taskId/authorize-publication', async ({ params }) => {
+    const taskId = String(params.taskId);
+    const task = getTaskFromStore(taskId);
+    if (!task) {
+      return HttpResponse.json(
+        { error: { code: 'TASK_NOT_FOUND', message: 'Task not found' } },
+        { status: 404 }
+      );
+    }
+    return HttpResponse.json({
+      task_id: taskId,
+      status: TaskStatus.PUBLISHING,
+      authorized: true,
+    });
+  }),
+
+  // --------------------------------------------------------------------------
   // 17. POST /api/v1/tasks/:taskId/publish (and /create-pr) — Authorized Draft PR Publication
   // --------------------------------------------------------------------------
   http.post('*/api/v1/tasks/:taskId/publish', async ({ params, request }) => {

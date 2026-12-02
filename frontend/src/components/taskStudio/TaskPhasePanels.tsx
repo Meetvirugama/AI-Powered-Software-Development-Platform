@@ -589,12 +589,35 @@ export const RepositoryTaskPlanTab: React.FC<RepositoryTaskPlanTabProps> = memo(
           </div>
           <div className="space-y-1 text-xs text-muted-foreground">
             <p>Strictly shielded from modification:</p>
-            <div className="flex items-center gap-1.5 font-mono text-[11px] text-rose-300 pt-1">
-              <span className="px-2 py-0.5 rounded bg-rose-500/10 border border-rose-500/30">.env</span>
-              <span className="px-2 py-0.5 rounded bg-rose-500/10 border border-rose-500/30">
-                .github/workflows/deploy.yml
-              </span>
-            </div>
+            {(() => {
+              // Read forbidden files dynamically from the task's constraints instead of hardcoding paths.
+              const forbiddenFiles = Array.from(
+                new Set(
+                  (taskDetail?.constraints ?? []).flatMap((c: any) =>
+                    Array.isArray(c?.forbidden_files) ? c.forbidden_files : []
+                  )
+                )
+              ).filter(Boolean) as string[];
+              if (forbiddenFiles.length === 0) {
+                return (
+                  <p className="text-[11px] italic text-muted-foreground pt-1">
+                    No custom forbidden files listed on this task (default system protections still apply).
+                  </p>
+                );
+              }
+              return (
+                <div className="flex items-center flex-wrap gap-1.5 font-mono text-[11px] text-rose-300 pt-1">
+                  {forbiddenFiles.map((file) => (
+                    <span
+                      key={file}
+                      className="px-2 py-0.5 rounded bg-rose-500/10 border border-rose-500/30"
+                    >
+                      {file}
+                    </span>
+                  ))}
+                </div>
+              );
+            })()}
           </div>
         </div>
       </div>
@@ -745,17 +768,27 @@ export const RepositoryTaskWorkspaceTab: React.FC<RepositoryTaskWorkspaceTabProp
               </div>
               <div className="space-y-1.5">
                 {latestPlan?.steps?.map((s: PlanStep, i: number) => {
+                  // Use real step status if provided by the backend; otherwise infer honestly from overall taskStatus
+                  // instead of fabricating step 0 as IN_PROGRESS while leaving the rest PENDING.
+                  const backendStepStatus = (s as any)?.status as string | undefined;
                   let stepStatus: 'COMPLETED' | 'IN_PROGRESS' | 'FAILED' | 'PENDING' = 'PENDING';
                   if (
+                    backendStepStatus === 'COMPLETED' ||
+                    backendStepStatus === 'IN_PROGRESS' ||
+                    backendStepStatus === 'FAILED' ||
+                    backendStepStatus === 'PENDING'
+                  ) {
+                    stepStatus = backendStepStatus;
+                  } else if (
                     ['READY_FOR_PUBLICATION', 'DRAFT_PR_CREATED', 'COMPLETED', 'VERIFYING', 'TESTING'].includes(
                       taskStatus || ''
                     )
                   ) {
                     stepStatus = 'COMPLETED';
                   } else if (taskStatus === 'EXECUTING') {
-                    stepStatus = i === 0 ? 'IN_PROGRESS' : 'PENDING';
+                    stepStatus = 'IN_PROGRESS';
                   } else if (isFailedOrRecover) {
-                    stepStatus = i === 0 ? 'FAILED' : 'PENDING';
+                    stepStatus = 'FAILED';
                   }
 
                   return (
