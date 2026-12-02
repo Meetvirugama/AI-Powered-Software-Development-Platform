@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
-import { ShieldAlert, Check, X, Loader2 } from 'lucide-react';
-import { useApproveTool, useRejectTool } from '../../hooks/useTasks';
+import { ShieldAlert, Check, X, Loader2, ExternalLink } from 'lucide-react';
+import { useApproveTool, useRejectTool, useRespondMCPElicitation } from '../../hooks/useTasks';
 import type { LiveToolApprovalItem } from '../../hooks/useRealtimeTasks';
 
 export interface ToolApprovalModalProps {
@@ -39,6 +39,21 @@ interface ToolApprovalModalBodyProps {
   onDismiss?: (approvalId: string) => void;
 }
 
+function buildInitialFormData(properties?: Record<string, any>): Record<string, unknown> {
+  if (!properties) return {};
+  const init: Record<string, unknown> = {};
+  for (const [key, prop] of Object.entries(properties)) {
+    if (prop?.default !== undefined) {
+      init[key] = prop.default;
+    } else if (prop?.type === 'boolean') {
+      init[key] = false;
+    } else {
+      init[key] = '';
+    }
+  }
+  return init;
+}
+
 function ToolApprovalModalBody({
   taskId,
   approval,
@@ -48,10 +63,23 @@ function ToolApprovalModalBody({
 }: ToolApprovalModalBodyProps) {
   const approveMutation = useApproveTool(taskId);
   const rejectMutation = useRejectTool(taskId);
+  const elicitationMutation = useRespondMCPElicitation(taskId);
+
+  const isElicitation = approval.approval_type === 'mcp_elicitation';
+  const elicitationType = approval.elicitation_type || (approval.elicitation_payload?.url ? 'url' : 'form');
+  const schemaObj = (approval.elicitation_payload?.requestedSchema || {}) as {
+    properties?: Record<string, { type?: string; title?: string; description?: string; default?: unknown }>;
+    required?: string[];
+  };
+  const schemaProps = schemaObj.properties || {};
+  const requiredFields = new Set(schemaObj.required || []);
+  const elicitationUrl = typeof approval.elicitation_payload?.url === 'string' ? approval.elicitation_payload.url : '';
+
   const [notes, setNotes] = useState('');
+  const [formData, setFormData] = useState<Record<string, unknown>>(() => buildInitialFormData(schemaProps));
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const isBusy = approveMutation.isPending || rejectMutation.isPending;
+  const isBusy = approveMutation.isPending || rejectMutation.isPending || elicitationMutation.isPending;
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -66,26 +94,48 @@ function ToolApprovalModalBody({
   async function handleApprove() {
     setErrorMsg(null);
     try {
-      await approveMutation.mutateAsync({
-        approvalId: approval.approval_id,
-        feedback: notes.trim() || undefined,
-      });
+      if (isElicitation) {
+        const data =
+          elicitationType === 'url'
+            ? { confirmed: true, url: elicitationUrl }
+            : formData;
+        await elicitationMutation.mutateAsync({
+          elicitationId: approval.approval_id,
+          sessionId: approval.session_id || 'default-session',
+          action: 'accept',
+          data,
+        });
+      } else {
+        await approveMutation.mutateAsync({
+          approvalId: approval.approval_id,
+          feedback: notes.trim() || undefined,
+        });
+      }
       onResolved?.(approval.approval_id);
     } catch (err: any) {
-      setErrorMsg(err?.message || 'Failed to approve tool execution.');
+      setErrorMsg(err?.message || 'Failed to approve action.');
     }
   }
 
   async function handleReject() {
     setErrorMsg(null);
     try {
-      await rejectMutation.mutateAsync({
-        approvalId: approval.approval_id,
-        reason: notes.trim() || 'Denied by human operator.',
-      });
+      if (isElicitation) {
+        await elicitationMutation.mutateAsync({
+          elicitationId: approval.approval_id,
+          sessionId: approval.session_id || 'default-session',
+          action: 'decline',
+          data: notes.trim() ? { reason: notes.trim() } : undefined,
+        });
+      } else {
+        await rejectMutation.mutateAsync({
+          approvalId: approval.approval_id,
+          reason: notes.trim() || 'Denied by human operator.',
+        });
+      }
       onResolved?.(approval.approval_id);
     } catch (err: any) {
-      setErrorMsg(err?.message || 'Failed to reject tool execution.');
+      setErrorMsg(err?.message || 'Failed to reject action.');
     }
   }
 
@@ -138,9 +188,58 @@ function ToolApprovalModalBody({
           {approval.reason && (
             <p className="text-muted-foreground text-[11px]">{approval.reason}</p>
           )}
-          <pre className="max-h-40 overflow-auto rounded bg-muted/40 p-2 font-mono text-[11px] text-foreground whitespace-pre-wrap break-all">
-            {JSON.stringify(approval.arguments_preview ?? {}, null, 2)}
-          </pre>
+          {isElicitation && elicitationType === 'url' && elicitationUrl ? (
+            <div className="rounded border border-amber-500/30 bg-amber-500/10 p-2.5 space-y-1">
+              <div className="text-[11px] font-semibold text-amber-800 dark:text-amber-200 flex items-center gap-1.5">
+                <ExternalLink className="h-3.5 w-3.5 shrink-0" />
+                <span>External Origin Confirmation Required</span>
+              </div>
+              <div className="font-mono text-[11px] break-all text-foreground">{elicitationUrl}</div>
+            </div>
+          ) : isElicitation && Object.keys(schemaProps).length > 0 ? (
+            <div className="space-y-2.5 pt-1">
+              {Object.entries(schemaProps).map(([fieldKey, prop]) => {
+                const inputId = `mcp-elicit-${fieldKey}`;
+                const labelText = prop?.title || prop?.description || fieldKey;
+                const isBool = prop?.type === 'boolean';
+                const isNum = prop?.type === 'number' || prop?.type === 'integer';
+                return (
+                  <div key={fieldKey} className="space-y-1">
+                    <label htmlFor={inputId} className="text-[11px] font-medium text-foreground block">
+                      {labelText} ({fieldKey})
+                      {requiredFields.has(fieldKey) && <span className="text-rose-600 ml-0.5">*</span>}
+                    </label>
+                    {isBool ? (
+                      <input
+                        id={inputId}
+                        type="checkbox"
+                        checked={Boolean(formData[fieldKey])}
+                        onChange={(e) => setFormData((prev) => ({ ...prev, [fieldKey]: e.target.checked }))}
+                        className="h-4 w-4 rounded border-border"
+                      />
+                    ) : (
+                      <input
+                        id={inputId}
+                        type={isNum ? 'number' : 'text'}
+                        value={String(formData[fieldKey] ?? '')}
+                        onChange={(e) =>
+                          setFormData((prev) => ({
+                            ...prev,
+                            [fieldKey]: isNum ? Number(e.target.value) : e.target.value,
+                          }))
+                        }
+                        className="w-full px-2.5 py-1.5 text-xs rounded border border-border bg-background text-foreground"
+                      />
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <pre className="max-h-40 overflow-auto rounded bg-muted/40 p-2 font-mono text-[11px] text-foreground whitespace-pre-wrap break-all">
+              {JSON.stringify(approval.arguments_preview ?? approval.elicitation_payload ?? {}, null, 2)}
+            </pre>
+          )}
         </div>
 
         <div className="space-y-1.5">
@@ -171,7 +270,7 @@ function ToolApprovalModalBody({
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300 text-xs font-semibold hover:bg-rose-500/20 cursor-pointer disabled:opacity-50"
           >
             {rejectMutation.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <X className="h-3.5 w-3.5" />}
-            <span>Deny</span>
+            <span>{isElicitation ? 'Decline' : 'Deny'}</span>
           </button>
           <button
             type="button"
@@ -179,8 +278,18 @@ function ToolApprovalModalBody({
             onClick={handleApprove}
             className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
           >
-            {approveMutation.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />}
-            <span>Approve Tool</span>
+            {approveMutation.isPending || elicitationMutation.isPending ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Check className="h-3.5 w-3.5" />
+            )}
+            <span>
+              {isElicitation
+                ? elicitationType === 'url'
+                  ? 'Confirm URL'
+                  : 'Submit Response'
+                : 'Approve Tool'}
+            </span>
           </button>
         </div>
       </div>

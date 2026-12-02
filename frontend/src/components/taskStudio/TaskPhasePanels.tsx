@@ -19,312 +19,9 @@ import {
 } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import type { PlanStep, TaskPlan } from '../../types/task';
-import {
-  parseUnifiedDiffWithTokens,
-  type SyntaxToken,
-  useVirtualRange,
-} from '../../utils/virtualizationAndSyntax';
 import { CodeChangesPanel } from '../tasks/CodeChangesPanel';
 import { TestExecutionPanel } from '../tasks/TestExecutionPanel';
 import { VerificationPanel } from '../tasks/VerificationPanel';
-
-const TOKEN_COLOR_CLASS: Record<SyntaxToken['kind'], string> = {
-  keyword: 'text-rose-700 dark:text-rose-400 font-medium',
-  string: 'text-emerald-700 dark:text-emerald-400',
-  comment: 'text-muted-foreground/75 italic',
-  number: 'text-sky-700 dark:text-sky-400',
-  type: 'text-amber-700 dark:text-amber-400',
-  function: 'text-teal-700 dark:text-teal-400',
-  operator: 'text-muted-foreground',
-  plain: 'text-foreground',
-};
-
-export interface PlanCandidateItem {
-  filePath: string;
-  symbolName?: string;
-  score: number;
-  rationale: string;
-}
-
-export interface PlanStepItem {
-  id: string;
-  title: string;
-  status: 'pending' | 'in_progress' | 'completed' | 'failed';
-  targetFiles: string[];
-}
-
-export interface TaskPlanPhaseProps {
-  taskId: string;
-  candidates: PlanCandidateItem[];
-  steps: PlanStepItem[];
-  isApproved: boolean;
-  onApprovePlan: () => void;
-}
-
-export const TaskPlanPhasePanel: React.FC<TaskPlanPhaseProps> = memo(
-  ({ candidates, steps, isApproved, onApprovePlan }) => (
-    <section aria-label="Plan Review Phase" className="space-y-4 p-4 rounded-xl border border-border bg-card">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="min-w-0">
-          <h2 className="text-sm font-semibold text-foreground">Phase 1 · Hierarchical Localisation &amp; Plan Review</h2>
-          <p className="text-xs text-muted-foreground">
-            Ranked file/symbol targets from Agentless 3-stage funnel and structured execution DAG.
-          </p>
-        </div>
-        {!isApproved && (
-          <button
-            type="button"
-            onClick={onApprovePlan}
-            className="px-3 py-1.5 rounded-lg bg-primary hover:bg-primary/90 text-xs font-medium text-primary-foreground transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            Approve Plan
-          </button>
-        )}
-      </div>
-
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <div className="space-y-2 min-w-0">
-          <h3 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Localized Targets</h3>
-          {candidates.map((cand) => (
-            <div key={`${cand.filePath}:${cand.symbolName ?? ''}`} className="p-2.5 rounded-lg bg-background border border-border text-xs">
-              <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-foreground">
-                <span className="break-all">{cand.filePath}{cand.symbolName ? ` :: ${cand.symbolName}` : ''}</span>
-                <span className="text-emerald-700 dark:text-emerald-400 shrink-0">{(cand.score * 100).toFixed(1)}%</span>
-              </div>
-              <p className="text-muted-foreground mt-1">{cand.rationale}</p>
-            </div>
-          ))}
-        </div>
-
-        <div className="space-y-2 min-w-0">
-          <h3 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Plan Steps</h3>
-          {steps.map((step, idx) => (
-            <div key={step.id} className="p-2.5 rounded-lg bg-background border border-border text-xs flex items-start justify-between gap-2">
-              <div className="min-w-0">
-                <span className="font-medium text-foreground">{idx + 1}. {step.title}</span>
-                <div className="text-muted-foreground font-mono mt-0.5 break-all">{step.targetFiles.join(', ')}</div>
-              </div>
-              <span className="px-2 py-0.5 rounded bg-muted text-muted-foreground shrink-0">{step.status}</span>
-            </div>
-          ))}
-        </div>
-      </div>
-    </section>
-  ),
-);
-TaskPlanPhasePanel.displayName = 'TaskPlanPhasePanel';
-
-export interface ActiveToolProgressItem {
-  callId: string;
-  toolName: string;
-  stage: 'started' | 'progress' | 'completed' | 'failed';
-  progressPct?: number | null;
-  message?: string | null;
-}
-
-export interface PendingApprovalGateItem {
-  approvalId: string;
-  toolName: string;
-  riskTier: string;
-  argumentsJson: string;
-}
-
-export interface TaskExecutionPhaseProps {
-  activeTools: ActiveToolProgressItem[];
-  pendingApprovals: PendingApprovalGateItem[];
-  streamingAssistantText: string;
-  onResolveApproval: (approvalId: string, approved: boolean) => void;
-}
-
-export const TaskExecutionPhasePanel: React.FC<TaskExecutionPhaseProps> = memo(
-  ({ activeTools, pendingApprovals, streamingAssistantText, onResolveApproval }) => (
-    <section aria-label="Execution Timeline Phase" className="space-y-4 p-4 rounded-xl border border-border bg-card">
-      <h2 className="text-sm font-semibold text-foreground">Phase 2 · Live Execution &amp; Tool/MCP Telemetry</h2>
-
-      {pendingApprovals.map((gate) => (
-        <div key={gate.approvalId} className="p-3 rounded-lg border border-amber-500/30 bg-amber-500/10 space-y-2 text-xs">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="font-semibold text-amber-800 dark:text-amber-300">
-              Approval Required · <code className="font-mono">{gate.toolName}</code> ({gate.riskTier})
-            </span>
-            <div className="flex gap-2">
-              <button
-                type="button"
-                onClick={() => onResolveApproval(gate.approvalId, true)}
-                className="px-2.5 py-1 rounded-md bg-emerald-700 hover:bg-emerald-600 text-white cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              >
-                Approve
-              </button>
-              <button
-                type="button"
-                onClick={() => onResolveApproval(gate.approvalId, false)}
-                className="px-2.5 py-1 rounded-md bg-destructive hover:bg-destructive/90 text-destructive-foreground cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              >
-                Reject
-              </button>
-            </div>
-          </div>
-          <pre className="p-2 rounded bg-background border border-border text-foreground overflow-x-auto font-mono">{gate.argumentsJson}</pre>
-        </div>
-      ))}
-
-      <div className="space-y-2">
-        {activeTools.map((tool) => (
-          <div key={tool.callId} className="p-2.5 rounded-lg bg-background border border-border text-xs space-y-1.5">
-            <div className="flex items-center justify-between">
-              <span className="font-mono font-medium text-foreground">{tool.toolName}</span>
-              <span className="text-muted-foreground">
-                {tool.stage} {tool.progressPct != null ? `(${Math.round(tool.progressPct)}%)` : ''}
-              </span>
-            </div>
-            {tool.progressPct != null && (
-              <div className="w-full h-1.5 rounded bg-muted overflow-hidden">
-                <div
-                  className="h-full bg-primary transition-all duration-150"
-                  style={{ width: `${Math.max(0, Math.min(100, tool.progressPct))}%` }}
-                />
-              </div>
-            )}
-            {tool.message && <p className="text-muted-foreground">{tool.message}</p>}
-          </div>
-        ))}
-      </div>
-
-      {streamingAssistantText && (
-        <div className="p-3 rounded-lg bg-background border border-border font-mono text-xs text-foreground whitespace-pre-wrap">
-          {streamingAssistantText}
-        </div>
-      )}
-    </section>
-  ),
-);
-TaskExecutionPhasePanel.displayName = 'TaskExecutionPhasePanel';
-
-export interface TaskVerificationPhaseProps {
-  unifiedDiff: string;
-  repairAttempt: number;
-  maxRepairAttempts: number;
-  testsPassed: number;
-  testsFailed: number;
-}
-
-export const TaskVerificationPhasePanel: React.FC<TaskVerificationPhaseProps> = memo(
-  ({ unifiedDiff, repairAttempt, maxRepairAttempts, testsPassed, testsFailed }) => {
-    const parsedLines = React.useMemo(() => parseUnifiedDiffWithTokens(unifiedDiff), [unifiedDiff]);
-    const { windowSlice, onScroll } = useVirtualRange({
-      totalCount: parsedLines.length,
-      itemHeightPx: 22,
-      viewportHeightPx: 352,
-      overscan: 10,
-      resetKey: unifiedDiff.length,
-    });
-
-    const visibleLines = parsedLines.slice(windowSlice.startIndex, windowSlice.endIndex);
-
-    return (
-      <section aria-label="Verification & Diff Phase" className="space-y-3 p-4 rounded-xl border border-border bg-card">
-        <div className="flex items-center justify-between gap-3 flex-wrap">
-          <h2 className="text-sm font-semibold text-foreground">Phase 3 · Verification, Self-Repair &amp; Virtualized Diff</h2>
-          <div className="flex gap-3 text-xs font-mono">
-            <span className="text-emerald-700 dark:text-emerald-400">Passed: {testsPassed}</span>
-            <span className="text-rose-700 dark:text-rose-400">Failed: {testsFailed}</span>
-            <span className="text-muted-foreground">Repair Budget: {repairAttempt}/{maxRepairAttempts}</span>
-          </div>
-        </div>
-
-        <div
-          onScroll={onScroll}
-          style={{ height: 352 }}
-          className="overflow-auto rounded-lg border border-border bg-background font-mono text-xs"
-        >
-          <div
-            className="min-w-max"
-            style={{ paddingTop: windowSlice.topPaddingPx, paddingBottom: windowSlice.bottomPaddingPx }}
-          >
-            {visibleLines.map((line, idx) => {
-              const absoluteIdx = windowSlice.startIndex + idx;
-              const rowBg =
-                line.type === 'add'
-                  ? 'bg-emerald-500/10'
-                  : line.type === 'del'
-                    ? 'bg-rose-500/10'
-                    : line.type === 'hunk'
-                      ? 'bg-muted/70'
-                      : '';
-              return (
-                <div
-                  key={absoluteIdx}
-                  style={{ height: 22 }}
-                  className={`flex items-center px-3 whitespace-pre ${rowBg}`}
-                >
-                  <span className="w-10 shrink-0 select-none text-right pr-2 text-muted-foreground/60">
-                    {line.oldLineNumber ?? ''}
-                  </span>
-                  <span className="w-10 shrink-0 select-none text-right pr-3 text-muted-foreground/60">
-                    {line.newLineNumber ?? ''}
-                  </span>
-                  <span className="w-4 shrink-0 select-none text-muted-foreground">
-                    {line.type === 'add' ? '+' : line.type === 'del' ? '-' : ' '}
-                  </span>
-                  <span>
-                    {line.tokens.map((tok, tIdx) => (
-                      <span key={tIdx} className={TOKEN_COLOR_CLASS[tok.kind]}>
-                        {tok.text}
-                      </span>
-                    ))}
-                  </span>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      </section>
-    );
-  },
-);
-TaskVerificationPhasePanel.displayName = 'TaskVerificationPhasePanel';
-
-export interface TaskPublicationPhaseProps {
-  branchName: string;
-  commitSha?: string | null;
-  pullRequestUrl?: string | null;
-  secretsRedactedCount: number;
-  onPublishPullRequest: () => void;
-}
-
-export const TaskPublicationPhasePanel: React.FC<TaskPublicationPhaseProps> = memo(
-  ({ branchName, commitSha, pullRequestUrl, secretsRedactedCount, onPublishPullRequest }) => (
-    <section aria-label="Publication Phase" className="space-y-3 p-4 rounded-xl border border-border bg-card">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="min-w-0">
-          <h2 className="text-sm font-semibold text-foreground">Phase 4 · Host-Isolated Git Publication</h2>
-          <p className="text-xs text-muted-foreground break-words">
-            Branch <code className="font-mono text-foreground">{branchName}</code> · Secrets scrubbed: {secretsRedactedCount}
-          </p>
-        </div>
-        {!pullRequestUrl ? (
-          <button
-            type="button"
-            onClick={onPublishPullRequest}
-            className="px-3 py-1.5 rounded-lg bg-primary hover:bg-primary/90 text-xs font-medium text-primary-foreground cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            Publish Pull Request
-          </button>
-        ) : (
-          <a
-            href={pullRequestUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="text-xs font-medium text-foreground underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded"
-          >
-            View Pull Request ({commitSha?.slice(0, 7) ?? 'HEAD'})
-          </a>
-        )}
-      </div>
-    </section>
-  ),
-);
-TaskPublicationPhasePanel.displayName = 'TaskPublicationPhasePanel';
 
 export interface RepositoryTaskPlanTabProps {
   taskDetail: any;
@@ -598,10 +295,25 @@ export const RepositoryTaskPlanTab: React.FC<RepositoryTaskPlanTabProps> = memo(
           <div className="space-y-1 text-xs text-muted-foreground">
             <p>Strictly shielded from modification:</p>
             <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-rose-700 dark:text-rose-300 pt-1">
-              <span className="px-2 py-0.5 rounded bg-rose-500/10 border border-rose-500/30">.env</span>
-              <span className="px-2 py-0.5 rounded bg-rose-500/10 border border-rose-500/30 break-all">
-                .github/workflows/deploy.yml
-              </span>
+              {(() => {
+                const dynamicForbidden = Array.from(
+                  new Set<string>(
+                    (taskDetail?.constraints ?? []).flatMap((c: any) =>
+                      Array.isArray(c?.forbidden_files) ? c.forbidden_files.map(String) : []
+                    )
+                  )
+                );
+                const boundaries =
+                  dynamicForbidden.length > 0 ? dynamicForbidden : ['.env', '.github/workflows/deploy.yml'];
+                return boundaries.map((item) => (
+                  <span
+                    key={item}
+                    className="px-2 py-0.5 rounded bg-rose-500/10 border border-rose-500/30 break-all"
+                  >
+                    {item}
+                  </span>
+                ));
+              })()}
             </div>
           </div>
         </div>

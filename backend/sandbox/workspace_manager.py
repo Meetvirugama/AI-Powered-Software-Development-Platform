@@ -1070,6 +1070,60 @@ class WorkspaceManager:
             return True
         return False
 
+    def revert_file(self, task_id: str, file_path: str) -> bool:
+        """Revert a single file inside the workspace back to base_revision (or delete if newly created)."""
+        root = self.get_workspace_path(task_id)
+        resolved = WorkspacePathGuard.resolve_within_workspace(root, file_path)
+        rel_path = resolved.relative_to(root).as_posix()
+
+        with self.get_task_lock(task_id):
+            meta = self.get_workspace(task_id)
+            base_rev = (meta.base_revision if meta else None) or "HEAD"
+            if (root / ".git").exists():
+                in_base = subprocess.run(
+                    ["git", "-c", "core.fsmonitor=false", "-C", str(root), "cat-file", "-e", f"{base_rev}:{rel_path}"],
+                    capture_output=True,
+                    check=False,
+                    timeout=10,
+                )
+                subprocess.run(
+                    ["git", "-c", "core.fsmonitor=false", "-C", str(root), "reset", "-q", "HEAD", "--", rel_path],
+                    capture_output=True,
+                    check=False,
+                    timeout=10,
+                )
+                if in_base.returncode == 0:
+                    subprocess.run(
+                        ["git", "-c", "core.fsmonitor=false", "-C", str(root), "checkout", "-q", base_rev, "--", rel_path],
+                        capture_output=True,
+                        check=True,
+                        timeout=10,
+                    )
+                else:
+                    subprocess.run(
+                        ["git", "-c", "core.fsmonitor=false", "-C", str(root), "rm", "-q", "-f", "--ignore-unmatch", "--", rel_path],
+                        capture_output=True,
+                        check=False,
+                        timeout=10,
+                    )
+                    if resolved.exists() and resolved.is_file():
+                        resolved.unlink()
+            elif resolved.exists() and resolved.is_file():
+                resolved.unlink()
+
+            if meta is not None:
+                meta.verification_diff_hash = None
+                meta.updated_at = datetime.now(UTC).isoformat()
+                self._save_metadata_file(meta)
+
+            self.record_timeline_event(
+                task_id=task_id,
+                event_type=WorkspaceExecutionEventType.DIFF_VALIDATED,
+                message=f"Reverted workspace file '{rel_path}' to base revision.",
+                payload={"file_path": rel_path, "reverted": True},
+            )
+        return True
+
     def list_files(self, task_id: str, subpath: str = "") -> list[str]:
         """List repository-relative files within the workspace."""
         root = self.get_workspace_path(task_id)

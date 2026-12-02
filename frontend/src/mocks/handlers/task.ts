@@ -1831,6 +1831,30 @@ export const taskHandlers = [
       }
     }
 
+    const requestedFindingId =
+      typeof payload.source?.finding_id === 'string' && payload.source.finding_id.trim()
+        ? payload.source.finding_id.trim()
+        : null;
+    const requestedRepoId = payload.repository_id || DEFAULT_REPO_ID;
+    if (requestedFindingId) {
+      for (const existingTask of db.tasks.values()) {
+        if (
+          existingTask.repository_id === requestedRepoId &&
+          existingTask.source?.finding_id === requestedFindingId &&
+          existingTask.status !== TaskStatus.CANCELLED &&
+          existingTask.status !== TaskStatus.REJECTED
+        ) {
+          return HttpResponse.json(
+            {
+              ...existingTask,
+              duplicate_reused: true,
+            },
+            { status: 200 }
+          );
+        }
+      }
+    }
+
     const taskId = nextTaskId();
     const now = new Date().toISOString();
 
@@ -2936,6 +2960,80 @@ export const taskHandlers = [
   }),
 
   // --------------------------------------------------------------------------
+  // 8D-2. POST /api/v1/tasks/:taskId/workspace/revert-file — Per-file Rollback
+  // --------------------------------------------------------------------------
+  http.post('*/api/v1/tasks/:taskId/workspace/revert-file', async ({ params, request }) => {
+    const taskId = String(params.taskId);
+    const task = getTaskFromStore(taskId);
+    if (!task) {
+      return HttpResponse.json(
+        { error: { code: 'TASK_NOT_FOUND', message: `Task '${taskId}' not found.`, retryable: false } },
+        { status: 404 }
+      );
+    }
+
+    const body = (await request.json().catch(() => ({}))) as { file_path?: string };
+    const cleanPath = String(body.file_path || '').trim().replace(/^.\//, '');
+    if (!cleanPath) {
+      return HttpResponse.json(
+        { error: { code: 'INVALID_REQUEST', message: 'file_path is required.', retryable: false } },
+        { status: 400 }
+      );
+    }
+
+    const existingDiff = db.diffs.get(taskId);
+    if (existingDiff) {
+      const remaining = existingDiff.files.filter((f) => f.file_path !== cleanPath);
+      db.diffs.set(taskId, {
+        ...existingDiff,
+        files: remaining,
+        total_files_changed: remaining.length,
+        total_additions: remaining.reduce((acc, f) => acc + (f.additions || 0), 0),
+        total_deletions: remaining.reduce((acc, f) => acc + (f.deletions || 0), 0),
+      });
+    }
+
+    const existingVer = db.verifications.get(taskId);
+    const verificationInvalidated = Boolean(
+      existingVer ||
+        task.status === TaskStatus.READY_FOR_PUBLICATION ||
+        task.status === TaskStatus.VERIFYING ||
+        task.status === 'PUBLISHING'
+    );
+    if (existingVer) {
+      db.verifications.set(taskId, {
+        ...existingVer,
+        status: 'FAIL',
+        pr_summary: `[INVALIDATED BY FILE ROLLBACK: ${cleanPath}] ${existingVer.pr_summary || ''}`,
+      });
+    }
+
+    let nextStatus = task.status;
+    if (
+      task.status === TaskStatus.READY_FOR_PUBLICATION ||
+      task.status === TaskStatus.VERIFYING ||
+      task.status === 'PUBLISHING'
+    ) {
+      nextStatus = TaskStatus.RECOVERY_REQUIRED;
+    }
+    db.tasks.set(taskId, { ...task, status: nextStatus, updated_at: new Date().toISOString() });
+
+    return HttpResponse.json(
+      {
+        task_id: taskId,
+        file_path: cleanPath,
+        reverted: true,
+        verification_invalidated: verificationInvalidated,
+        status: nextStatus,
+        message: verificationInvalidated
+          ? `Reverted '${cleanPath}' to base revision and invalidated prior verification.`
+          : `Reverted '${cleanPath}' to base revision.`,
+      },
+      { status: 200 }
+    );
+  }),
+
+  // --------------------------------------------------------------------------
   // 8E. GET /api/v1/tasks/:taskId/repair-budget — Repair Budget Status
   // --------------------------------------------------------------------------
   http.get('*/api/v1/tasks/:taskId/repair-budget', ({ params }) => {
@@ -3323,6 +3421,33 @@ export const taskHandlers = [
     const workspace = db.workspaces.get(taskId);
     const targetRevision = workspace?.base_revision || task.base_revision || 'a1b2c3d4e5f6';
 
+    const isInconclusiveRequested =
+      payload.verification_types?.includes('inconclusive') ||
+      taskId === 'task-inconclusive-verify';
+
+    if (isInconclusiveRequested) {
+      const inconclusiveResult: VerificationResult = {
+        task_id: taskId,
+        verified_revision: targetRevision,
+        status: 'INCONCLUSIVE',
+        checks: [
+          {
+            name: 'test_suite',
+            status: 'UNAVAILABLE',
+            duration_ms: 50,
+            message: 'Required verification telemetry was unavailable.',
+            findings_count: 0,
+          },
+        ],
+        blocking_findings: [],
+        warnings: [],
+        pr_summary: 'Verification inconclusive due to unavailable check evidence.',
+        created_at: now,
+      };
+      db.verifications.set(taskId, inconclusiveResult);
+      return HttpResponse.json(inconclusiveResult, { status: 200 });
+    }
+
     const isFailureRequested =
       payload.verification_types?.includes('fail') ||
       task.title.includes('[fail-verify]') ||
@@ -3511,6 +3636,19 @@ export const taskHandlers = [
     }
 
     const payload = (await request.json().catch(() => ({}))) as { head_sha?: string; notes?: string };
+    const ver = db.verifications.get(taskId);
+    if (ver && (ver.status === 'FAIL' || (payload.head_sha && ver.verified_revision && payload.head_sha !== ver.verified_revision))) {
+      return HttpResponse.json(
+        {
+          error: {
+            code: 'VERIFICATION_FAILED',
+            message: 'Publication authorization requires passing verification for the current commit SHA.',
+            retryable: false,
+          },
+        },
+        { status: 409 }
+      );
+    }
     if (task) {
       const updatedTask: TaskDetailResponse = {
         ...task,
@@ -3525,6 +3663,34 @@ export const taskHandlers = [
         status: 'PUBLISHING',
         head_sha: payload.head_sha || '',
         authorized: true,
+      },
+      { status: 200 }
+    );
+  }),
+
+  // --------------------------------------------------------------------------
+  // 16c. POST /api/v1/tasks/:taskId/commit — Workspace Commit
+  // --------------------------------------------------------------------------
+  http.post('*/api/v1/tasks/:taskId/commit', async ({ params, request }) => {
+    const taskId = String(params.taskId);
+    const task = getTaskFromStore(taskId);
+    if (!task) {
+      return HttpResponse.json(
+        { error: { code: 'TASK_NOT_FOUND', message: `Task '${taskId}' not found.`, retryable: false } },
+        { status: 404 }
+      );
+    }
+    const payload = (await request.json().catch(() => ({}))) as { commit_message?: string };
+    const ws = db.workspaces.get(taskId);
+    const sha = ws?.base_revision || task.base_revision || 'a'.repeat(40);
+    const diff = db.diffs.get(taskId);
+    return HttpResponse.json(
+      {
+        task_id: taskId,
+        commit_sha: sha,
+        branch: ws?.branch_name || `agent/task-${taskId.slice(0, 8)}`,
+        message: payload.commit_message || `chore(task): apply verified changes`,
+        committed_files: diff ? diff.files.map((f) => f.file_path) : [],
       },
       { status: 200 }
     );

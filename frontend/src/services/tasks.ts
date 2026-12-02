@@ -19,6 +19,7 @@ import type {
   PlanGenerateRequest,
   PlanRejectionRequest,
   PublishTaskRequest,
+  RevertWorkspaceFileResponse,
   StaleRevisionCheckResult,
   TaskApproval,
   TaskCheckpointResponse,
@@ -362,6 +363,21 @@ export async function getTaskDiff(
     }
   }
   const response = await apiClient.get<TaskDiffRanges>(`/tasks/${taskId}/diff`);
+  return response.data;
+}
+
+/**
+ * Revert a single modified or newly created workspace file back to the base revision.
+ * POST /api/v1/tasks/:taskId/workspace/revert-file
+ */
+export async function revertTaskWorkspaceFile(
+  taskId: string,
+  filePath: string
+): Promise<RevertWorkspaceFileResponse> {
+  const response = await apiClient.post<RevertWorkspaceFileResponse>(
+    `/tasks/${taskId}/workspace/revert-file`,
+    { file_path: filePath }
+  );
   return response.data;
 }
 

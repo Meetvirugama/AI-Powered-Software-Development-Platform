@@ -1594,6 +1594,33 @@ def get_task_diff(
         }
 
 
+class RevertWorkspaceFileRequest(BaseModel):
+    file_path: str = Field(..., min_length=1, max_length=512, description="Repository-relative file path to revert.")
+
+
+@router.post(
+    "/{task_id}/workspace/revert-file",
+    summary="Revert a single modified or newly created workspace file back to base revision",
+)
+def revert_task_workspace_file(
+    task_id: UUID,
+    payload: RevertWorkspaceFileRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    task, user_id = _owned_task(task_id, request, db, min_role=UserRole.DEVELOPER)
+    task_repo = TaskRepository(db)
+    orchestrator = get_task_execution_orchestrator(request.app.state)
+    return redact_obj(
+        orchestrator.revert_workspace_file(
+            task=task,
+            task_repo=task_repo,
+            file_path=payload.file_path,
+            actor_id=user_id,
+        )
+    )
+
+
 @router.post(
     "/{task_id}/tools/{tool_name}",
     summary="Execute a policy-guarded workspace tool via ToolRouter",

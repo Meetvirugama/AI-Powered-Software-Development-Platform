@@ -644,6 +644,15 @@ export interface TaskDiffRanges {
   total_deletions: number;
 }
 
+export interface RevertWorkspaceFileResponse {
+  task_id: string;
+  file_path: string;
+  reverted: boolean;
+  verification_invalidated: boolean;
+  status: string;
+  message: string;
+}
+
 // ============================================================================
 // 11. Test Runner & Bounded Self-Repair (VERIFIED: backend/sandbox/test_runner.py & schemas/workspace.py)
 // ============================================================================
