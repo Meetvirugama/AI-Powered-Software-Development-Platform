@@ -446,6 +446,7 @@ class RAGPipeline:
                     data = json.loads(self._clean_json_content(raw_text))
                     if isinstance(data, dict):
                         data["agent_metadata"] = None
+                        data["status"] = "completed"
                     raw_answer = RepositoryAnswer(**data)
                 except (json.JSONDecodeError, ValueError, TypeError) as parse_err:
                     logger.warning("rag_stream_json_invalid_falling_back", extra={"error_type": type(parse_err).__name__})
@@ -669,14 +670,40 @@ class RAGPipeline:
             "retrieval_metrics": retrieval_metrics,
         }
 
+    async def _apply_fail_closed_if_needed(
+        self,
+        *,
+        raw_answer: RepositoryAnswer,
+        validated: RepositoryAnswer,
+        repo_uuid: UUID,
+        related_files: list[Any],
+        agent_metadata: dict[str, Any] | None = None,
+    ) -> RepositoryAnswer:
+        """Fail closed when a completed model answer has no surviving grounded citations."""
+        if getattr(raw_answer, "status", "completed") == "completed" and (
+            not validated.sources or getattr(validated, "status", "completed") != "completed"
+        ):
+            return await self._build_no_evidence_answer(
+                repo_uuid=repo_uuid,
+                related_files=related_files,
+                agent_metadata=agent_metadata,
+            )
+        return validated
+
     async def _ground_and_redact(self, raw_answer: RepositoryAnswer, prepared: "_PreparedChat") -> RepositoryAnswer:
-        """Step 6: drop hallucinated citations and redact secrets."""
+        """Step 6: drop hallucinated citations, fail closed if unsupported, and redact secrets."""
         try:
             validated = await self.grounding_validator.validate_sources(
                 raw_answer, prepared.repo_uuid, retrieved_chunks=prepared.ctx.code_chunks
             )
         except TypeError:
             validated = await self.grounding_validator.validate_sources(raw_answer, prepared.repo_uuid)
+        validated = await self._apply_fail_closed_if_needed(
+            raw_answer=raw_answer,
+            validated=validated,
+            repo_uuid=prepared.repo_uuid,
+            related_files=prepared.ctx.related_files,
+        )
         return validated.model_copy(update={"answer": redact(validated.answer), "agent_metadata": None})
 
     def _log_completion(
@@ -785,6 +812,11 @@ class RAGPipeline:
                 agent_metadata=agent_metadata,
             )
 
+        normalized_evidence = [
+            ch.to_code_chunk() if hasattr(ch, "to_code_chunk") and callable(ch.to_code_chunk) else ch
+            for ch in evidence_chunks
+        ]
+
         active_builder: Any = self.context_builder
         resolved_out_tokens = (
             max(1, int(max_output_tokens))
@@ -813,13 +845,13 @@ class RAGPipeline:
         # Context assembly
         t_ctx0 = time.perf_counter()
         ctx: AgentContext = active_builder.build(
-            chunks=evidence_chunks,
+            chunks=normalized_evidence,
             memory=memory,
             history=chat_history,
             related_files=related_files,
         )
         context_build_ms = (time.perf_counter() - t_ctx0) * 1000.0
-        if isinstance(evidence_chunks, (list, tuple)) and len(evidence_chunks) > 0 and not ctx.code_chunks:
+        if len(normalized_evidence) > 0 and not ctx.code_chunks:
             return await self._build_no_evidence_answer(
                 repo_uuid=repo_uuid,
                 related_files=related_files,
@@ -864,7 +896,7 @@ class RAGPipeline:
         total_latency_ms = (time.monotonic() - start_time) * 1000.0
         context_metrics = self._build_context_metrics(
             ctx=ctx,
-            chunks_input=len(evidence_chunks),
+            chunks_input=len(normalized_evidence),
             retrieval_latency_ms=0.0,
             context_build_ms=context_build_ms,
             prompt_build_ms=prompt_build_ms,
@@ -888,6 +920,16 @@ class RAGPipeline:
             )
             updated_meta["timings_ms"] = timings_existing
             updated_meta["context_metrics"] = context_metrics
+
+        validated = await self._apply_fail_closed_if_needed(
+            raw_answer=raw_answer,
+            validated=validated,
+            repo_uuid=repo_uuid,
+            related_files=related_files,
+            agent_metadata=updated_meta,
+        )
+        if validated.agent_metadata is not None:
+            updated_meta = validated.agent_metadata
 
         validated = validated.model_copy(
             update={
@@ -1309,6 +1351,7 @@ class RAGPipeline:
                     data = json.loads(content)
                     if isinstance(data, dict):
                         data["agent_metadata"] = None
+                        data["status"] = "completed"
                     return RepositoryAnswer(**data)
 
                 except (json.JSONDecodeError, ValueError, TypeError) as parse_err:

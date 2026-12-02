@@ -304,7 +304,7 @@ async def run_get_symbol(
                 source_type="symbol",
                 file_path=file_path,
                 start_line=sym.start_line,
-                end_line=sym.end_line,
+                end_line=max(int(sym.start_line), sym_end),
                 symbol_name=sym.name,
                 content=excerpt,
                 file_id=str(sym.file_id),
