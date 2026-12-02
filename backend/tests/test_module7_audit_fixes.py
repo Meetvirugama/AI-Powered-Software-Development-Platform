@@ -54,7 +54,7 @@ async def _captured_request(level: str):
     gateway.generate = AsyncMock(
         return_value=LLMResponse(
             content=json.dumps(VALID_CODE_EXPLANATION_DICT),
-            model="gemini-flash-lite-latest",
+            model="openai/gpt-oss-120b",
             usage={"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
         )
     )
@@ -150,7 +150,7 @@ def test_record_analysis_run_stores_active_model(monkeypatch: pytest.MonkeyPatch
     from app.services import explanation_orchestrator as orch
 
     settings = types.SimpleNamespace(
-        active_chat_model="gemini-2.5-flash", groq_chat_model="openai/gpt-oss-120b"
+        active_chat_model="openai/gpt-oss-120b", groq_chat_model="openai/gpt-oss-120b"
     )
     monkeypatch.setattr(config, "get_settings", lambda: settings)
 
@@ -169,4 +169,4 @@ def test_record_analysis_run_stores_active_model(monkeypatch: pytest.MonkeyPatch
         result_payload={"purpose": "x"},
     )
     record = app_state._analysis_run_history[run_id]
-    assert record["result_payload"]["model"] == "gemini-2.5-flash"
+    assert record["result_payload"]["model"] == "openai/gpt-oss-120b"

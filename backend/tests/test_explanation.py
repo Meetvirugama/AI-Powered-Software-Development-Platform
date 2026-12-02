@@ -87,7 +87,7 @@ async def test_code_explanation_service_all_6_sections(
     """Verifies that the service returns all 6 required explanation sections."""
     mock_llm_gateway.generate.return_value = LLMResponse(
         content=json.dumps(VALID_CODE_EXPLANATION_DICT),
-        model="gemini-flash-lite-latest",
+        model="openai/gpt-oss-120b",
         usage={"prompt_tokens": 100, "completion_tokens": 80, "total_tokens": 180},
     )
 
@@ -132,7 +132,7 @@ async def test_code_explanation_service_repairs_malformed_fences(
     fenced_raw = f"```json\n{json.dumps(VALID_CODE_EXPLANATION_DICT)}\n```"
     mock_llm_gateway.generate.return_value = LLMResponse(
         content=fenced_raw,
-        model="gemini-flash-lite-latest",
+        model="openai/gpt-oss-120b",
     )
 
     service = CodeExplanationService(llm_gateway=mock_llm_gateway)
@@ -149,8 +149,8 @@ async def test_code_explanation_service_repair_loop_succeeds_on_second_attempt(
 ) -> None:
     """Verifies that if attempt 1 returns invalid JSON, attempt 2 repair succeeds."""
     mock_llm_gateway.generate.side_effect = [
-        LLMResponse(content="not a valid json object", model="gemini-flash-lite-latest"),
-        LLMResponse(content=json.dumps(VALID_CODE_EXPLANATION_DICT), model="gemini-flash-lite-latest"),
+        LLMResponse(content="not a valid json object", model="openai/gpt-oss-120b"),
+        LLMResponse(content=json.dumps(VALID_CODE_EXPLANATION_DICT), model="openai/gpt-oss-120b"),
     ]
 
     service = CodeExplanationService(llm_gateway=mock_llm_gateway)
@@ -168,7 +168,7 @@ async def test_code_explanation_service_repair_exhaustion_raises(
     """Acceptance: Invalid output after 2 attempts raises LLMValidationError (no silent empty output)."""
     mock_llm_gateway.generate.return_value = LLMResponse(
         content='{"invalid": "schema"}',
-        model="gemini-flash-lite-latest",
+        model="openai/gpt-oss-120b",
     )
 
     service = CodeExplanationService(llm_gateway=mock_llm_gateway)
@@ -486,7 +486,7 @@ async def test_llm_code_explanation_service_repairs_malformed_json_and_fences_un
         if len(calls) == 1:
             return LLMResponse(
                 content="```json\n{bad json\n```",
-                model="gemini-flash-lite-latest",
+                model="openai/gpt-oss-120b",
                 input_tokens=50,
                 output_tokens=10,
                 latency_ms=12.0,
@@ -504,7 +504,7 @@ async def test_llm_code_explanation_service_repairs_malformed_json_and_fences_un
         }
         return LLMResponse(
             content=json.dumps(valid_payload),
-            model="gemini-flash-lite-latest",
+            model="openai/gpt-oss-120b",
             input_tokens=60,
             output_tokens=40,
             latency_ms=15.0,
@@ -531,7 +531,7 @@ async def test_llm_code_explanation_service_repairs_malformed_json_and_fences_un
 def mock_gateway():
     gw = MagicMock()
     gw.generate = AsyncMock()
-    gw.provider = MagicMock(provider_name="gemini")
+    gw.provider = MagicMock(provider_name="groq")
     return gw
 
 
@@ -544,7 +544,7 @@ async def test_explanation_qa_grounded_output_and_sections(mock_gateway):
     ]
     mock_gateway.generate.return_value = LLMResponse(
         content=json.dumps(explanation_dict),
-        model="gemini-flash-latest",
+        model="openai/gpt-oss-120b",
         usage={"total_tokens": 120},
     )
 
@@ -568,7 +568,7 @@ async def test_explanation_qa_adversarial_prompt_injection(mock_gateway):
     """Verify adversarial comments inside code remain bounded inside REPOSITORY DATA."""
     mock_gateway.generate.return_value = LLMResponse(
         content=json.dumps(VALID_CODE_EXPLANATION_DICT),
-        model="gemini-flash-latest",
+        model="openai/gpt-oss-120b",
     )
 
     svc = LLMCodeExplanationService(mock_gateway)
@@ -599,7 +599,7 @@ async def test_explanation_qa_repair_loop_exhaustion(mock_gateway):
     """Verify malformed JSON after repair attempts raises LLMValidationError."""
     mock_gateway.generate.return_value = LLMResponse(
         content="This is not valid JSON at all",
-        model="gemini-flash-latest",
+        model="openai/gpt-oss-120b",
     )
     svc = LLMCodeExplanationService(mock_gateway)
     req = ExplainCodeRequest(target=AnalysisTarget(type="file", path="test.py"))
@@ -972,11 +972,11 @@ def test_store_failure_status_separately(db_session: Session) -> None:
         start_line=1,
         end_line=20,
         source_revision="feat-branch-1",
-        error_message="AI provider timeout: Gemini 1.5 Flash did not respond within 30s.",
+        error_message="AI provider timeout: Groq LLM did not respond within 30s.",
     )
 
     assert fail_run.status == "FAILED"
-    assert fail_run.error_message == "AI provider timeout: Gemini 1.5 Flash did not respond within 30s."
+    assert fail_run.error_message == "AI provider timeout: Groq LLM did not respond within 30s."
     assert fail_run.feature_type == "explain"
     assert fail_run.completed_at is not None
     assert fail_run.findings_count == 0

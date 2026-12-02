@@ -133,7 +133,7 @@ class _ScriptedAgentGateway:
     def __init__(self, tool_rounds: list[list[LLMToolCall]], final_payload: dict[str, Any]) -> None:
         self._tool_rounds = list(tool_rounds)
         self._final_payload = final_payload
-        self.provider_name = "gemini"
+        self.provider_name = "groq"
 
     async def generate_with_tools(self, request: Any) -> LLMToolResponse:
         idx = getattr(self, "_round_idx", 0)
@@ -142,28 +142,28 @@ class _ScriptedAgentGateway:
             return LLMToolResponse(
                 content="",
                 tool_calls=self._tool_rounds[idx],
-                model="gemini-3.8-flash",
+                model="openai/gpt-oss-120b",
                 input_tokens=100,
                 output_tokens=20,
-                provider="gemini",
+                provider="groq",
             )
         return LLMToolResponse(
             content="Investigation complete.",
             tool_calls=[],
-            model="gemini-3.8-flash",
+            model="openai/gpt-oss-120b",
             input_tokens=120,
             output_tokens=25,
-            provider="gemini",
+            provider="groq",
         )
 
     async def generate(self, request: Any) -> LLMResponse:
         return LLMResponse(
             content=json.dumps(self._final_payload),
-            model="gemini-3.8-flash",
+            model="openai/gpt-oss-120b",
             input_tokens=150,
             output_tokens=40,
             latency_ms=5.0,
-            provider="gemini",
+            provider="groq",
         )
 
 
@@ -199,7 +199,7 @@ def test_normal_chat_http_endpoint_rejects_in_file_span_spoof_and_fails_closed(
     mock_retriever = AsyncMock()
     mock_retriever.retrieve.return_value = retrieved
     mock_llm = AsyncMock()
-    mock_llm.provider_name = "gemini"
+    mock_llm.provider_name = "groq"
     mock_llm.generate.return_value = LLMResponse(
         content=json.dumps(
             {
@@ -208,11 +208,11 @@ def test_normal_chat_http_endpoint_rejects_in_file_span_spoof_and_fails_closed(
                 "confidence": "high",
             }
         ),
-        model="gemini-3.8-flash",
+        model="openai/gpt-oss-120b",
         input_tokens=100,
         output_tokens=30,
         latency_ms=4.0,
-        provider="gemini",
+        provider="groq",
     )
 
     pipeline = RAGPipeline(
@@ -263,7 +263,7 @@ async def test_normal_chat_mixed_citations_keeps_only_span_grounded_citations(db
     mock_retriever = AsyncMock()
     mock_retriever.retrieve.return_value = retrieved
     mock_llm = AsyncMock()
-    mock_llm.provider_name = "gemini"
+    mock_llm.provider_name = "groq"
     mock_llm.generate.return_value = LLMResponse(
         content=json.dumps(
             {
@@ -275,11 +275,11 @@ async def test_normal_chat_mixed_citations_keeps_only_span_grounded_citations(db
                 "confidence": "high",
             }
         ),
-        model="gemini-3.8-flash",
+        model="openai/gpt-oss-120b",
         input_tokens=100,
         output_tokens=30,
         latency_ms=4.0,
-        provider="gemini",
+        provider="groq",
     )
 
     pipeline = RAGPipeline(

@@ -40,7 +40,6 @@ from app.observability.telemetry import (
     shutdown_telemetry,
 )
 from ai.llm.client import LLMGateway
-from ai.llm.gemini_provider import GeminiProvider
 from ai.llm.groq_provider import GroqProvider
 from ai.llm.schemas import LLMRequest, LLMResponse, Message, LLMUnavailableError
 
@@ -174,27 +173,27 @@ def test_build_llm_span_attributes():
 async def test_llm_gateway_creates_genai_span():
     mgr = setup_telemetry(use_in_memory_exporter=True)
 
-    provider = GeminiProvider(api_keys=["test-key"])
+    provider = GroqProvider(api_keys=["gsk_test_key"])
     gateway = LLMGateway(provider=provider)
 
     mock_resp = {
-        "candidates": [
+        "choices": [
             {
-                "content": {"parts": [{"text": "Hello, world!"}]},
-                "finishReason": "STOP",
+                "message": {"role": "assistant", "content": "Hello, world!"},
+                "finish_reason": "stop",
             }
         ],
-        "usageMetadata": {
-            "promptTokenCount": 20,
-            "candidatesTokenCount": 10,
+        "usage": {
+            "prompt_tokens": 20,
+            "completion_tokens": 10,
         },
     }
-    respx.post("https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-lite-latest:generateContent").mock(
+    respx.post("https://api.groq.com/openai/v1/chat/completions").mock(
         return_value=httpx.Response(200, json=mock_resp)
     )
 
     req = LLMRequest.create(
-        model="gemini-flash-lite-latest",
+        model="openai/gpt-oss-120b",
         messages=[{"role": "user", "content": "hello"}],
     )
     resp = await gateway.generate(req)
@@ -203,8 +202,8 @@ async def test_llm_gateway_creates_genai_span():
     spans = mgr.in_memory_exporter.get_finished_spans()
     assert any(s.name == "gen_ai.generate" for s in spans)
     gen_span = next(s for s in spans if s.name == "gen_ai.generate")
-    assert gen_span.attributes[GEN_AI_SYSTEM] == "gemini"
-    assert gen_span.attributes[GEN_AI_REQUEST_MODEL] == "gemini-flash-lite-latest"
+    assert gen_span.attributes[GEN_AI_SYSTEM] == "groq"
+    assert gen_span.attributes[GEN_AI_REQUEST_MODEL] == "openai/gpt-oss-120b"
     assert gen_span.attributes[GEN_AI_USAGE_INPUT_TOKENS] == 20
     assert gen_span.attributes[GEN_AI_USAGE_OUTPUT_TOKENS] == 10
     assert gen_span.status.status_code == StatusCode.OK
@@ -217,24 +216,31 @@ async def test_llm_gateway_creates_genai_span():
 async def test_llm_gateway_span_records_fallback():
     mgr = setup_telemetry(use_in_memory_exporter=True)
 
-    primary = GeminiProvider(api_keys=["test-key"])
-    secondary = GroqProvider(api_keys=["groq-key"])
+    primary = GroqProvider(api_keys=["gsk_primary_key"])
+    secondary = GroqProvider(api_keys=["gsk_backup_key"])
     gateway = LLMGateway(primary=primary, secondary=secondary)
 
-    # Primary returns 503
-    respx.post("https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-lite-latest:generateContent").mock(
-        return_value=httpx.Response(503, text="Service Unavailable")
-    )
-    # Secondary succeeds
-    respx.post("https://api.groq.com/openai/v1/chat/completions").mock(
-        return_value=httpx.Response(200, json={
-            "choices": [{"message": {"role": "assistant", "content": "Fallback success"}, "finish_reason": "stop"}],
-            "usage": {"prompt_tokens": 15, "completion_tokens": 5},
-        })
-    )
+    route = respx.post("https://api.groq.com/openai/v1/chat/completions")
+    route.side_effect = [
+        httpx.Response(503, text="Service Unavailable"),
+        httpx.Response(503, text="Service Unavailable"),
+        httpx.Response(503, text="Service Unavailable"),
+        httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {"role": "assistant", "content": "Fallback success"},
+                        "finish_reason": "stop",
+                    }
+                ],
+                "usage": {"prompt_tokens": 15, "completion_tokens": 5},
+            },
+        ),
+    ]
 
     req = LLMRequest.create(
-        model="gemini-flash-lite-latest",
+        model="openai/gpt-oss-120b",
         messages=[{"role": "user", "content": "hi"}],
     )
     resp = await gateway.generate(req)
@@ -243,7 +249,7 @@ async def test_llm_gateway_span_records_fallback():
     spans = mgr.in_memory_exporter.get_finished_spans()
     gen_span = next(s for s in spans if s.name == "gen_ai.generate")
     assert gen_span.attributes[GEN_AI_FALLBACK_ATTEMPTED] is True
-    assert gen_span.attributes["gen_ai.fallback.initial_provider"] == "gemini"
+    assert gen_span.attributes["gen_ai.fallback.initial_provider"] == "groq"
     assert gen_span.attributes["gen_ai.fallback.target_provider"] == "groq"
 
     shutdown_telemetry()

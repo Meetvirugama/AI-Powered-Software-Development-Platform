@@ -1,9 +1,9 @@
 {
   "interactions": [
     {
-      "fingerprint": "62ba4e977f5e371403ee2fac48a176661a6501db30f9876c1b1969967c342aa9",
-      "model": "gemini-flash-lite-latest",
-      "provider": "gemini",
+      "fingerprint": "6079a0809619d19df9f210ee56fe36d58dd62a3b84dd2d7e3727c2010af6f442",
+      "model": "openai/gpt-oss-120b",
+      "provider": "groq",
       "request": {
         "messages": [
           {
@@ -20,9 +20,9 @@
         "finish_reason": "STOP",
         "input_tokens": 24,
         "latency_ms": 0.4,
-        "model": "gemini-flash-lite-latest",
+        "model": "openai/gpt-oss-120b",
         "output_tokens": 16,
-        "provider": "gemini"
+        "provider": "groq"
       },
       "stream_chunks": [
         "events.py streams ",

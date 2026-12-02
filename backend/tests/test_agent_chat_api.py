@@ -142,8 +142,8 @@ def test_api_agentic_mode_dispatches_to_orchestrator(monkeypatch) -> None:
                 status="completed",
                 agent_metadata={
                     "mode": "agentic",
-                    "provider": "gemini",
-                    "model": "gemini-flash-lite-latest",
+                    "provider": "groq",
+                    "model": "openai/gpt-oss-120b",
                     "tool_calls": 2,
                     "model_calls": 3,
                     "stop_reason": "final_answer",

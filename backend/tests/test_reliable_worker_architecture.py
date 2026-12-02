@@ -101,6 +101,8 @@ async def test_lifespan_suppresses_embedded_sync_worker_when_disabled(monkeypatc
         jwt_secret="abcdefghijklmnopqrstuvwxyz012345",
         cookie_secure=True,
         cors_allowed_origins="https://app.example.com",
+        groq_api_key="gsk_test_worker_architecture_key",
+        jina_api_key="jina_test_worker_architecture_key",
         disable_embedded_sync_worker=True,
     )
     monkeypatch.setattr("app.core.lifespan.settings", custom_settings)
@@ -595,7 +597,7 @@ async def test_distributed_rate_limiter_exceeds_max_wait_raises_error():
 async def test_embedding_service_invokes_rate_limiter():
     """Verify EmbeddingService queries rate limiter before issuing provider requests."""
     mock_provider = MagicMock(spec=EmbeddingProvider)
-    mock_provider.provider_name = "test_gemini"
+    mock_provider.provider_name = "test_jina"
     mock_provider.embedding_dimensions = 4
     mock_provider.embed_batch = AsyncMock(return_value=[[0.1, 0.2, 0.3, 0.4]])
 
@@ -611,4 +613,4 @@ async def test_embedding_service_invokes_rate_limiter():
 
     res = await service.embed_batch(["sample code"])
     assert len(res) == 1
-    mock_limiter.acquire.assert_awaited_with("test_gemini")
+    mock_limiter.acquire.assert_awaited_with("test_jina")

@@ -304,22 +304,27 @@ def test_analysis_feature_type_aliases_normalize_bugs_and_tests() -> None:
     assert normalize_analysis_feature_type("explain") == "explain"
 
 
-def test_gemini_provider_redacts_api_key_in_url_and_normalizes_gpt_model() -> None:
-    """CWE-532 & model mismatch: GeminiProvider must redact ?key= in URLs and normalize gpt-* models."""
-    from ai.llm.gemini_provider import GeminiProvider, _redact_key
-    from ai.llm.schemas import LLMRequest, Message
+def test_groq_and_jina_providers_redact_keys_and_reject_prohibited_models() -> None:
+    """CWE-532 & model mismatch: Groq/Jina providers must redact keys and reject Gemini/GPT-4 models."""
+    from ai.embeddings.jina_provider import _redact_secrets as _redact_jina_secrets
+    from ai.llm.groq_provider import GroqProvider, _redact_key as _redact_groq_secrets
+    from ai.llm.schemas import LLMValidationError
 
-    secret = "AIza" + "SySecretKey12345678901234567890123"
-    raw_err = f"Client error '400 Bad Request' for url 'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={secret}'"
-    redacted = _redact_key(raw_err, secret)
+    secret = "gsk_SecretKey12345678901234567890123"
+    raw_err = f"Client error '401 Unauthorized' Authorization: Bearer {secret} key={secret}"
+    redacted = _redact_groq_secrets(raw_err, [secret], secret)
     assert secret not in redacted
-    assert "key=[REDACTED]" in redacted
+    assert "[REDACTED]" in redacted
 
-    provider = GeminiProvider(api_keys=["test-key"], default_model="gemini-2.5-flash")
-    _, model_name = provider._build_payload(
-        LLMRequest(messages=[Message(role="user", content="hi")], model="gpt-4o")
-    )
-    assert model_name == "gemini-2.5-flash"
+    jina_secret = "jina_SecretKey12345678901234567890123"
+    jina_redacted = _redact_jina_secrets(f"Bearer {jina_secret}", [jina_secret], jina_secret)
+    assert jina_secret not in jina_redacted
+
+    provider = GroqProvider(api_keys=["gsk_test_key"], model="openai/gpt-oss-120b")
+    with pytest.raises(LLMValidationError, match="Unsupported non-Groq model"):
+        provider._resolve_model("gpt-4o")
+    with pytest.raises(LLMValidationError, match="Unsupported non-Groq model"):
+        provider._resolve_model("gemini-2.5-flash")
 
 
 def test_symbol_extractor_extracts_js_ts_class_method_definitions() -> None:

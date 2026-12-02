@@ -14,6 +14,7 @@ CassetteMode = Literal["replay", "record", "auto"]
 
 _SECRET_PATTERNS = [
     re.compile(r"(AIza[0-9A-Za-z\-_]{20,})"),
+    re.compile(r"(jina_[0-9A-Za-z\-_]{20,})"),
     re.compile(r"(gsk_[0-9A-Za-z]{20,})"),
     re.compile(r"(gh[pousr]_[0-9A-Za-z]{20,})"),
     re.compile(r"(sk-[0-9A-Za-z\-_]{20,})"),

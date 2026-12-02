@@ -28,7 +28,7 @@ def test_stage_execution_timer_stages_and_tokens():
     with timer.measure("llm_inference"):
         time.sleep(0.01)
 
-    timer.set_model_info(provider="gemini", model="gemini-2.0-flash")
+    timer.set_model_info(provider="groq", model="openai/gpt-oss-120b")
     timer.record_tokens(prompt_tokens=1500, completion_tokens=300, context_utilized=1500)
 
     metrics = timer.finish()
@@ -45,8 +45,8 @@ def test_stage_execution_timer_stages_and_tokens():
     assert metrics_dict["total_tokens"] == 1800
     assert metrics_dict["context_budget_tokens"] == 12_000
     assert metrics_dict["context_utilized_tokens"] == 1500
-    assert metrics_dict["provider"] == "gemini"
-    assert metrics_dict["model"] == "gemini-2.0-flash"
+    assert metrics_dict["provider"] == "groq"
+    assert metrics_dict["model"] == "openai/gpt-oss-120b"
     assert metrics_dict["estimated_cost_usd"] > 0.0
 
 
@@ -59,8 +59,8 @@ def test_stage_metrics_schema_serialization():
         "total_tokens": 1000,
         "context_budget_tokens": 10000,
         "context_utilized_tokens": 800,
-        "provider": "gemini",
-        "model": "gemini-2.0-flash",
+        "provider": "groq",
+        "model": "openai/gpt-oss-120b",
         "estimated_cost_usd": 0.00012,
         "total_latency_ms": 57.3,
     }
@@ -122,7 +122,7 @@ def test_stage_metrics_schema_serialization():
         stage_metrics=sample_metrics,
     )
     dumped_test = test_resp.model_dump(mode="json")
-    assert dumped_test["stage_metrics"]["provider"] == "gemini"
+    assert dumped_test["stage_metrics"]["provider"] == "groq"
 
     # 4. ReviewReportResponse
     review_resp = ReviewReportResponse(
