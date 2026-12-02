@@ -558,7 +558,7 @@ class RAGPipeline:
                 extra={"repo_id": str(repo_uuid)},
             )
             return RepositoryAnswer(
-                answer="Code retrieval is currently unavailable because no retriever is configured. Please verify Jina API key configuration.",
+                answer="Code retrieval is currently unavailable because no retriever is configured. Please verify JINA_API_KEY configuration.",
                 sources=[],
                 confidence="low",
                 status="retrieval_degraded",

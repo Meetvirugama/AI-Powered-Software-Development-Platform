@@ -1817,7 +1817,11 @@ def enforce_gateway_provider_policy(gateway: Any) -> None:
     if gateway is None:
         return
     provider = getattr(gateway, "provider", None)
-    provider_name = getattr(provider, "provider_name", None) or getattr(provider, "name", None)
+    provider_name = (
+        getattr(provider, "provider_name", None)
+        or getattr(provider, "name", None)
+        or getattr(gateway, "provider_name", None)
+    )
     if isinstance(provider_name, str):
         normalized = provider_name.strip().lower()
         if normalized not in ("groq", "mock", "test"):
