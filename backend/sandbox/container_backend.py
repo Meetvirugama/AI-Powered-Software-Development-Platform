@@ -67,7 +67,9 @@ class ContainerBackend(SandboxBackend):
             if base_workspaces_dir is not None
             else (PROJECT_ROOT / DEFAULT_WORKSPACE_SUBDIR).resolve()
         )
-        self._default_image = default_image or getattr(settings, "sandbox_python_image", "python:3.12-slim")
+        self._default_image = default_image or getattr(
+            settings, "sandbox_python_image", "python:3.12-slim"
+        )
         self._use_gvisor = (
             use_gvisor if use_gvisor is not None else getattr(settings, "sandbox_use_gvisor", True)
         )
@@ -220,8 +222,14 @@ class ContainerBackend(SandboxBackend):
         # Ensure task workspace is registered to cwd if supplied from WorkspaceManager
         if cwd is not None and clean_id not in self._workspaces:
             resolved_cwd = Path(cwd).resolve()
-            if resolved_cwd.is_dir() and (resolved_cwd.name == clean_id or resolved_cwd.is_relative_to(self._base_dir)):
-                self._workspaces[clean_id] = resolved_cwd if resolved_cwd.name == clean_id else (self._base_dir / clean_id).resolve()
+            if resolved_cwd.is_dir() and (
+                resolved_cwd.name == clean_id or resolved_cwd.is_relative_to(self._base_dir)
+            ):
+                self._workspaces[clean_id] = (
+                    resolved_cwd
+                    if resolved_cwd.name == clean_id
+                    else (self._base_dir / clean_id).resolve()
+                )
 
         ws_path = self._resolve_task_root(task_id)
         if not ws_path.exists() or not ws_path.is_dir():
@@ -250,7 +258,9 @@ class ContainerBackend(SandboxBackend):
                 container_workdir = "/workspace"
             elif resolved_cwd.is_relative_to(ws_resolved):
                 rel = resolved_cwd.relative_to(ws_resolved)
-                container_workdir = f"/workspace/{rel.as_posix()}" if str(rel) != "." else "/workspace"
+                container_workdir = (
+                    f"/workspace/{rel.as_posix()}" if str(rel) != "." else "/workspace"
+                )
             else:
                 raise SandboxSecurityError(
                     f"Execution working directory '{resolved_cwd}' escapes workspace root '{ws_resolved}'."
@@ -362,8 +372,12 @@ class ContainerBackend(SandboxBackend):
                     except Exception as exc:
                         logger.debug("Pipe closing encountered error: %s", exc)
 
-            t_out = threading.Thread(target=drain_pipe, args=(proc.stdout, stdout_data), daemon=True)
-            t_err = threading.Thread(target=drain_pipe, args=(proc.stderr, stderr_data), daemon=True)
+            t_out = threading.Thread(
+                target=drain_pipe, args=(proc.stdout, stdout_data), daemon=True
+            )
+            t_err = threading.Thread(
+                target=drain_pipe, args=(proc.stderr, stderr_data), daemon=True
+            )
             t_out.start()
             t_err.start()
 

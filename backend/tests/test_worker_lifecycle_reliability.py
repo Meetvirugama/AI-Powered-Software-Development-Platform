@@ -464,7 +464,7 @@ async def test_retryable_failure_resets_job_to_queued_so_attempt_2_succeeds(
             sync_worker_retry_base_delay_seconds=0.01,
             sync_worker_heartbeat_interval_seconds=1,
             sync_worker_lease_ttl_seconds=10,
-            gemini_api_key="test-key-1",
+            jina_api_key="test-key-1",
         )
         monkeypatch.setattr(sync_worker, "get_settings", lambda: retry_settings)
 
@@ -644,7 +644,7 @@ async def test_idempotency_skip_queries_live_chunk_count_and_m1_config_is_wired(
         cfg = Settings(
             _env_file=None,
             app_env="testing",
-            gemini_api_key="test-key-m1",
+            jina_api_key="test-key-m1",
             embedding_max_retries=5,
             embedding_max_retry_delay_seconds=22.0,
             embedding_circuit_failure_threshold=7,
@@ -661,7 +661,7 @@ async def test_idempotency_skip_queries_live_chunk_count_and_m1_config_is_wired(
             async def aclose(self):
                 pass
 
-        monkeypatch.setattr(sync_worker, "GeminiEmbeddingProvider", _FakeProvider)
+        monkeypatch.setattr(sync_worker, "JinaEmbeddingProvider", _FakeProvider)
         mock_emb_svc = MagicMock()
         mock_emb_svc.aclose = AsyncMock()
         monkeypatch.setattr(sync_worker, "CachedEmbeddingService", lambda **kw: mock_emb_svc)

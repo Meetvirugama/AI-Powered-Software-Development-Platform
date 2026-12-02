@@ -137,20 +137,23 @@ Set these in **Azure Portal → App Service → Configuration → Application Se
 
 | Setting | Value |
 |---|---|
-| `AI_PRIMARY_PROVIDER` | `gemini` |
-| `AI_FALLBACK_PROVIDER` | `groq` |
-| `GEMINI_API_KEY` | `REPLACE_ME` |
-| `GEMINI_API_KEYS` | `REPLACE_ME` (comma-separated for rotation) |
-| `GEMINI_CHAT_MODEL` | `gemini-3.8-flash` _(verified active Gemini model ID on 2026-11-25)_ |
-| `AGENT_MODEL` | `gemini-3.8-flash` _(verified active Gemini model ID on 2026-11-25)_ |
-| `AI_EMBEDDING_PROVIDER` | `gemini` |
-| `GEMINI_EMBEDDING_MODEL` | `gemini-embedding-001` |
-| `EMBEDDING_DIMENSIONS` | `768` |
-| `EMBEDDING_MAX_REQUESTS_PER_MINUTE` | `1500`–`3000` (match your Gemini tier quota and key count) |
-| `ALLOW_LOCAL_EMBEDDINGS` | `false` |
+| `AI_PRIMARY_PROVIDER` | `groq` |
+| `AI_FALLBACK_PROVIDER` | _(empty / unset)_ |
 | `GROQ_API_KEY` | `REPLACE_ME` |
-| `GROQ_API_KEYS` | `REPLACE_ME` |
+| `GROQ_API_KEYS` | `REPLACE_ME` _(optional comma-separated for rotation)_ |
 | `GROQ_CHAT_MODEL` | `openai/gpt-oss-120b` |
+| `AGENT_PRIMARY_PROVIDER` | `groq` |
+| `AGENT_MODEL` | `openai/gpt-oss-120b` |
+| `AGENT_FALLBACK_ENABLED` | `false` |
+| `AI_EMBEDDING_PROVIDER` | `jina` |
+| `JINA_API_KEY` | `REPLACE_ME` |
+| `JINA_API_KEYS` | `REPLACE_ME` _(optional comma-separated for rotation)_ |
+| `JINA_EMBEDDING_MODEL` | `jina-embeddings-v2-base-code` |
+| `EMBEDDING_DIMENSIONS` | `768` |
+| `EMBEDDING_PROFILE_VERSION` | `jina-code-v1` |
+| `EMBEDDING_DOCUMENT_TASK_TYPE` | `retrieval.passage` |
+| `EMBEDDING_QUERY_TASK_TYPE` | `retrieval.query` |
+| `EMBEDDING_MAX_REQUESTS_PER_MINUTE` | `120` _(match your Jina tier quota)_ |
 
 ### Secure Sandbox & Runner
 

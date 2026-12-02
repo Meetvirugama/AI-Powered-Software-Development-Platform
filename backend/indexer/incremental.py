@@ -11,7 +11,7 @@ Responsibilities:
 - Splits modified files using `SymbolChunker` (cAST recursive split + greedy small-sibling merge).
 - Redacts secrets (`[REDACTED]`) from both displayed `chunk.content` and contextual `chunk.embedding_text`.
 - Keeps synthetic contextual headers strictly out of stored `code_chunks.content`.
-- Embeds all generated code chunks via `EmbeddingService` (`RETRIEVAL_DOCUMENT` in v2) and L2-normalizes vectors on write.
+- Embeds all generated code chunks via `EmbeddingService` (`retrieval.passage` in `jina-code-v1`) and L2-normalizes vectors on write.
 - Provides `ReembeddingMigrationManager` for staged blue/green v1 -> v2 re-embedding with progress tracking,
   retry/resume, validation, atomic activation, and rollback.
 """
@@ -30,7 +30,7 @@ import uuid
 from typing import Any
 from uuid import UUID
 
-from ai.embeddings.client import EmbeddingError, GeminiTaskType, l2_normalize_vector
+from ai.embeddings.client import EmbeddingError, JinaTaskType, l2_normalize_vector
 from ai.retrieval.code_tokenizer import generate_code_search_text
 from app.core.secret_redaction import redact
 from app.core.stage_metrics import PipelinePerformanceTracker
@@ -138,11 +138,11 @@ def _vec_to_pg_literal(vector: list[float]) -> str:
 
 
 def _should_use_embed_documents(embedding_service: Any) -> bool:
-    """Return True when `embedding_service` supports v2 `embed_documents`."""
+    """Return True when `embedding_service` supports asymmetric `embed_documents`."""
     if embedding_service is None:
         return False
     prof_ver = getattr(embedding_service, "profile_version", None)
-    if prof_ver != "v2":
+    if not isinstance(prof_ver, str) or not prof_ver.strip() or prof_ver == "v1":
         return False
     fn = getattr(embedding_service, "embed_documents", None)
     if fn is None or not callable(fn):
@@ -249,7 +249,11 @@ class IncrementalIndexer:
         self._graph_is_complete = True
         logger.info(
             "graph_full_rebuild_inputs_loaded",
-            extra={"repo_id": str(repository_id), "unchanged_symbols": len(loaded), "files": len(unchanged_paths)},
+            extra={
+                "repo_id": str(repository_id),
+                "unchanged_symbols": len(loaded),
+                "files": len(unchanged_paths),
+            },
         )
 
     def _is_sqlite(self, sess: Any = None) -> bool:
@@ -474,7 +478,9 @@ class IncrementalIndexer:
             or any(v is None or len(v) == 0 for v in vectors)
         ):
             got_count = len(vectors) if vectors is not None else 0
-            reason = f"Embedding vector count/shape mismatch (expected {len(texts)}, got {got_count})"
+            reason = (
+                f"Embedding vector count/shape mismatch (expected {len(texts)}, got {got_count})"
+            )
             logger.warning("Batch embedding validation failed: %s", reason)
             return [], False, reason
 
@@ -522,12 +528,18 @@ class IncrementalIndexer:
                 "UPDATE repositories SET active_index_generation = :gen, sync_status = 'SYNCED', "
                 "last_synced_at = CURRENT_TIMESTAMP, last_sync_error = NULL WHERE id = :repo_id"
             )
-            primary_params: dict[str, Any] = {"gen": active_index_generation, "repo_id": repository_id}
+            primary_params: dict[str, Any] = {
+                "gen": active_index_generation,
+                "repo_id": repository_id,
+            }
             fallback_sql = text(
                 "UPDATE repositories SET active_index_generation = :gen, sync_status = 'SYNCED', "
                 "last_synced_at = CURRENT_TIMESTAMP WHERE id = :repo_id"
             )
-            fallback_params: dict[str, Any] = {"gen": active_index_generation, "repo_id": repository_id}
+            fallback_params: dict[str, Any] = {
+                "gen": active_index_generation,
+                "repo_id": repository_id,
+            }
         else:
             safe_err = redact(last_sync_error or "")[:512] or "Repository indexing failed"
             primary_sql = text(
@@ -565,7 +577,11 @@ class IncrementalIndexer:
         """Internal worker executing cross-file batched indexing and deletion reconciliation."""
         perf = PipelinePerformanceTracker(
             "incremental_index",
-            slow_thresholds_ms={"embed_ms": 15_000.0, "db_persist_ms": 5_000.0, "total_ms": 30_000.0},
+            slow_thresholds_ms={
+                "embed_ms": 15_000.0,
+                "db_persist_ms": 5_000.0,
+                "total_ms": 30_000.0,
+            },
         )
         t_load_state0 = time.perf_counter()
 
@@ -577,7 +593,9 @@ class IncrementalIndexer:
         )
         repo_exists = (repo_check.first() is not None) if hasattr(repo_check, "first") else True
         if not repo_exists:
-            logger.warning("indexing_aborted_repository_deleted", extra={"repo_id": str(repository_id)})
+            logger.warning(
+                "indexing_aborted_repository_deleted", extra={"repo_id": str(repository_id)}
+            )
             return {"indexed": 0, "skipped": 0, "reconciled_removed": 0, "graph_edges": 0}
 
         # 1. Fetch existing hashes from DB
@@ -609,7 +627,9 @@ class IncrementalIndexer:
         if existing_files:
             try:
                 chunk_meta_res = await self._execute(
-                    text("SELECT file_id, metadata FROM code_chunks WHERE repository_id = :repo_id"),
+                    text(
+                        "SELECT file_id, metadata FROM code_chunks WHERE repository_id = :repo_id"
+                    ),
                     {"repo_id": repository_id},
                     sess=session,
                 )
@@ -618,8 +638,12 @@ class IncrementalIndexer:
                 )
                 chunk_inspection_succeeded = True
                 for c_row in chunk_meta_rows:
-                    raw_fid = getattr(c_row, "file_id", None) or (c_row[0] if len(c_row) > 0 else None)
-                    raw_meta = getattr(c_row, "metadata", None) or (c_row[1] if len(c_row) > 1 else None)
+                    raw_fid = getattr(c_row, "file_id", None) or (
+                        c_row[0] if len(c_row) > 0 else None
+                    )
+                    raw_meta = getattr(c_row, "metadata", None) or (
+                        c_row[1] if len(c_row) > 1 else None
+                    )
                     if not raw_fid:
                         continue
                     fid_uuid = UUID(str(raw_fid)) if not isinstance(raw_fid, UUID) else raw_fid
@@ -627,7 +651,9 @@ class IncrementalIndexer:
                     if not raw_meta or fid_uuid in existing_profile_by_file_id:
                         continue
                     try:
-                        meta_obj = json.loads(raw_meta) if isinstance(raw_meta, str) else dict(raw_meta)
+                        meta_obj = (
+                            json.loads(raw_meta) if isinstance(raw_meta, str) else dict(raw_meta)
+                        )
                         if isinstance(meta_obj, dict):
                             existing_profile_by_file_id[fid_uuid] = str(
                                 meta_obj.get("embedding_profile_version", "v1")
@@ -712,11 +738,12 @@ class IncrementalIndexer:
         if not isinstance(prof_version, str):
             prof_version = "v1"
         service_profile = getattr(self.embedding_service, "profile", None)
-        doc_task_type = (
-            getattr(service_profile, "document_task_type", None)
-            or (GeminiTaskType.RETRIEVAL_DOCUMENT.value if prof_version == "v2" else None)
+        doc_task_type = getattr(service_profile, "document_task_type", None) or (
+            JinaTaskType.RETRIEVAL_PASSAGE.value if prof_version and prof_version != "v1" else None
         )
-        embedding_model_name = getattr(self.embedding_service, "model_name", "models/gemini-embedding-001")
+        embedding_model_name = getattr(
+            self.embedding_service, "model_name", "jina-embeddings-v2-base-code"
+        )
 
         symbol_insert_query = text(
             """
@@ -785,7 +812,9 @@ class IncrementalIndexer:
                 file_data = existing_files.get(file_rel_path, {})
                 old_hash = file_data.get("hash")
                 existing_fid = file_data.get("file_id")
-                existing_prof_ver = existing_profile_by_file_id.get(existing_fid) if existing_fid else None
+                existing_prof_ver = (
+                    existing_profile_by_file_id.get(existing_fid) if existing_fid else None
+                )
                 has_persisted_chunks = (
                     (existing_chunk_counts.get(existing_fid, 0) > 0)
                     if (existing_fid is not None and chunk_inspection_succeeded)
@@ -857,7 +886,9 @@ class IncrementalIndexer:
                             failure_reasons,
                             f"{file_rel_path}: chunker produced 0 chunks for indexable file",
                         )
-                        logger.warning("Chunker produced 0 chunks for indexable file %s", file_rel_path)
+                        logger.warning(
+                            "Chunker produced 0 chunks for indexable file %s", file_rel_path
+                        )
                         continue
 
                     files_chunked_count += 1
@@ -904,7 +935,9 @@ class IncrementalIndexer:
                             session=session,
                             repository_id=repository_id,
                             file_ids=mod_fids,
-                            expected_dim=int(getattr(self.embedding_service, "dimensions", 768) or 768),
+                            expected_dim=int(
+                                getattr(self.embedding_service, "dimensions", 768) or 768
+                            ),
                             embedding_model_name=embedding_model_name,
                             prof_version=prof_version,
                         )
@@ -919,7 +952,9 @@ class IncrementalIndexer:
                             chunk_meta = dict(chunk.metadata or {})
                             fp_key = compute_chunk_index_fingerprint(
                                 chunk.content_hash,
-                                chunker_version=str(chunk_meta.get("chunker_version", CHUNKER_VERSION)),
+                                chunker_version=str(
+                                    chunk_meta.get("chunker_version", CHUNKER_VERSION)
+                                ),
                                 profile_version=prof_version,
                                 contextual_header=str(chunk_meta.get("contextual_header", "")),
                             )
@@ -931,7 +966,9 @@ class IncrementalIndexer:
                                 missing_texts.append(pf["chunk_texts"][idx_c])
 
                     reused_files_only = [
-                        pf for pf in prepared_files if pf["chunks"] and all(v is not None for v in pf["vectors"])
+                        pf
+                        for pf in prepared_files
+                        if pf["chunks"] and all(v is not None for v in pf["vectors"])
                     ]
                     for pf in reused_files_only:
                         pf["embed_ok"] = True
@@ -945,9 +982,11 @@ class IncrementalIndexer:
 
                 if self.embedding_service is not None and missing_texts:
                     with perf.measure("embed_ms"):
-                        batch_vectors, batch_ok, batch_err = await self._embed_and_normalize_texts_detailed(
-                            missing_texts
-                        )
+                        (
+                            batch_vectors,
+                            batch_ok,
+                            batch_err,
+                        ) = await self._embed_and_normalize_texts_detailed(missing_texts)
                         if batch_ok:
                             for (pf, idx_c), vec in zip(missing_slots, batch_vectors):
                                 pf["vectors"][idx_c] = vec
@@ -961,11 +1000,17 @@ class IncrementalIndexer:
                             for pf in prepared_files:
                                 if pf in reused_files_only or not pf["chunk_texts"]:
                                     continue
-                                pf_missing_idx = [idx_c for idx_c, v in enumerate(pf["vectors"]) if v is None]
-                                pf_missing_texts = [pf["chunk_texts"][idx_c] for idx_c in pf_missing_idx]
-                                f_vecs, f_ok, f_err = await self._embed_and_normalize_texts_detailed(
-                                    pf_missing_texts
-                                )
+                                pf_missing_idx = [
+                                    idx_c for idx_c, v in enumerate(pf["vectors"]) if v is None
+                                ]
+                                pf_missing_texts = [
+                                    pf["chunk_texts"][idx_c] for idx_c in pf_missing_idx
+                                ]
+                                (
+                                    f_vecs,
+                                    f_ok,
+                                    f_err,
+                                ) = await self._embed_and_normalize_texts_detailed(pf_missing_texts)
                                 pf["embed_ok"] = f_ok
                                 if f_ok:
                                     for idx_c, vec in zip(pf_missing_idx, f_vecs):
@@ -1057,7 +1102,9 @@ class IncrementalIndexer:
                         for sym in symbols:
                             sym_uuid = sym.id if isinstance(sym.id, UUID) else uuid.uuid4()
                             sym.id = sym_uuid
-                            parent_uuid = sym.parent_id if sym.parent_id in persisted_symbol_ids else None
+                            parent_uuid = (
+                                sym.parent_id if sym.parent_id in persisted_symbol_ids else None
+                            )
                             batch_symbols_data.append(
                                 {
                                     "id": sym_uuid,
@@ -1106,12 +1153,21 @@ class IncrementalIndexer:
                                     dim = 768
                                 vec = [0.0] * dim
                             vec_literal = _vec_to_pg_literal(vec)
-                            safe_symbol_id = chunk.symbol_id if chunk.symbol_id in persisted_symbol_ids else None
+                            safe_symbol_id = (
+                                chunk.symbol_id if chunk.symbol_id in persisted_symbol_ids else None
+                            )
 
                             sym_name = ""
                             sym_kind = ""
                             if safe_symbol_id:
-                                matching_sym = next((s for s in symbols if getattr(s, "id", None) == safe_symbol_id), None)
+                                matching_sym = next(
+                                    (
+                                        s
+                                        for s in symbols
+                                        if getattr(s, "id", None) == safe_symbol_id
+                                    ),
+                                    None,
+                                )
                                 if matching_sym:
                                     sym_name = getattr(matching_sym, "name", "")
                                     sym_kind = getattr(matching_sym, "kind", "")
@@ -1136,7 +1192,9 @@ class IncrementalIndexer:
                                 "l2_normalized": bool(vectors),
                                 "index_fingerprint": compute_chunk_index_fingerprint(
                                     chunk.content_hash,
-                                    chunker_version=str(chunk_meta.get("chunker_version", CHUNKER_VERSION)),
+                                    chunker_version=str(
+                                        chunk_meta.get("chunker_version", CHUNKER_VERSION)
+                                    ),
                                     profile_version=prof_version,
                                     contextual_header=header_str,
                                 ),
@@ -1168,19 +1226,30 @@ class IncrementalIndexer:
                             )
 
                         if update_file_rows:
-                            await self._execute_batch(file_update_query, update_file_rows, sess=session, batch_size=250)
+                            await self._execute_batch(
+                                file_update_query, update_file_rows, sess=session, batch_size=250
+                            )
                         if insert_file_rows:
-                            await self._execute_batch(file_insert_query, insert_file_rows, sess=session, batch_size=250)
+                            await self._execute_batch(
+                                file_insert_query, insert_file_rows, sess=session, batch_size=250
+                            )
                         if batch_symbols_data:
                             try:
                                 await self._run_in_optional_savepoint(
                                     session,
                                     lambda: self._execute_batch(
-                                        symbol_insert_query, batch_symbols_data, sess=session, batch_size=250
+                                        symbol_insert_query,
+                                        batch_symbols_data,
+                                        sess=session,
+                                        batch_size=250,
                                     ),
                                 )
                             except Exception as sym_exc:
-                                logger.debug("Symbol batch persistence failed in batch %d: %s", batch_idx, sym_exc)
+                                logger.debug(
+                                    "Symbol batch persistence failed in batch %d: %s",
+                                    batch_idx,
+                                    sym_exc,
+                                )
                                 # Clear symbol_id on chunks in this batch so chunk inserts do not hit FK violations
                                 for chunk_row in batch_chunks_data:
                                     chunk_row["symbol_id"] = None
@@ -1282,15 +1351,14 @@ class IncrementalIndexer:
                 await asyncio.sleep(0)
 
         # Reconcile removed/deleted files (task2.md §1.7, P0.2)
-        scanned_rel_paths = {
-            getattr(f, "path", str(f)).replace("\\", "/")
-            for f in scanned_files
-        }
+        scanned_rel_paths = {getattr(f, "path", str(f)).replace("\\", "/") for f in scanned_files}
         removed_paths = set(existing_files.keys()) - scanned_rel_paths
         reconciled_removed_count = 0
         if removed_paths:
             with perf.measure("reconcile_removed_ms"):
-                logger.info("Reconciling %d removed files from repo %s", len(removed_paths), repository_id)
+                logger.info(
+                    "Reconciling %d removed files from repo %s", len(removed_paths), repository_id
+                )
                 removed_fids = [
                     existing_files[rm_path]["file_id"]
                     for rm_path in removed_paths
@@ -1348,7 +1416,12 @@ class IncrementalIndexer:
                         f_info = type(
                             "FInfo",
                             (),
-                            {"path": fpath, "size_bytes": len(fcontent), "language": f_lang, "is_binary": False},
+                            {
+                                "path": fpath,
+                                "size_bytes": len(fcontent),
+                                "language": f_lang,
+                                "is_binary": False,
+                            },
                         )()
                         import_maps[fpath] = tracker.parse_imports(
                             f_info, fcontent, known_files=known_rel_paths
@@ -1395,7 +1468,10 @@ class IncrementalIndexer:
                         text(
                             "DELETE FROM symbol_edges WHERE repository_id = :repo_id AND source_symbol_id = :source_id"
                         ),
-                        [{"repo_id": repository_id, "source_id": sym.id} for sym in all_extracted_symbols],
+                        [
+                            {"repo_id": repository_id, "source_id": sym.id}
+                            for sym in all_extracted_symbols
+                        ],
                         sess=session,
                         batch_size=250,
                     )
@@ -1417,7 +1493,8 @@ class IncrementalIndexer:
                         "target_name": getattr(edge, "target_name", None),
                         "edge_type": edge.edge_type,
                         "provenance": getattr(edge, "provenance", "tree_sitter") or "tree_sitter",
-                        "resolution_status": getattr(edge, "resolution_status", "resolved") or "resolved",
+                        "resolution_status": getattr(edge, "resolution_status", "resolved")
+                        or "resolved",
                         "confidence": float(getattr(edge, "confidence", 1.0) or 1.0),
                         "weight": float(getattr(edge, "weight", 1.0) or 1.0),
                     }
@@ -1436,7 +1513,9 @@ class IncrementalIndexer:
                     repository_id,
                 )
             except Exception as edge_exc:
-                logger.warning("Symbol edge persistence error for repo %s: %s", repository_id, edge_exc)
+                logger.warning(
+                    "Symbol edge persistence error for repo %s: %s", repository_id, edge_exc
+                )
         perf.record_stage("graph_ms", (time.perf_counter() - t_graph_edges0) * 1000.0)
 
         # Safeguard (Issue #183): Revalidate repository existence before generating and persisting snapshot
@@ -1445,9 +1524,14 @@ class IncrementalIndexer:
             {"repo_id": repository_id},
             sess=session,
         )
-        repo_exists_snap = (repo_check_snap.first() is not None) if hasattr(repo_check_snap, "first") else True
+        repo_exists_snap = (
+            (repo_check_snap.first() is not None) if hasattr(repo_check_snap, "first") else True
+        )
         if not repo_exists_snap:
-            logger.warning("indexing_snapshot_aborted_repository_deleted", extra={"repo_id": str(repository_id)})
+            logger.warning(
+                "indexing_snapshot_aborted_repository_deleted",
+                extra={"repo_id": str(repository_id)},
+            )
             await self._rollback(sess=session)
             return {"indexed": 0, "skipped": 0, "reconciled_removed": 0, "graph_edges": 0}
 
@@ -1513,20 +1597,26 @@ class IncrementalIndexer:
             from ai.intelligence.snapshot_manager import RepositoryIntelligenceSnapshotManager
 
             files_res = await self._execute(
-                text("SELECT id, path, language, content_hash, line_count, size_bytes FROM repository_files WHERE repository_id = :repo_id"),
+                text(
+                    "SELECT id, path, language, content_hash, line_count, size_bytes FROM repository_files WHERE repository_id = :repo_id"
+                ),
                 {"repo_id": repository_id},
                 sess=session,
             )
             raw_files = files_res.fetchall() if hasattr(files_res, "fetchall") else []
             file_objs = [
-                type("FileRecord", (), {
-                    "id": str(r[0]),
-                    "path": str(r[1]),
-                    "language": str(r[2] or "text"),
-                    "content_hash": str(r[3] or ""),
-                    "line_count": int(r[4] or 0),
-                    "size_bytes": int(r[5] or 0),
-                })()
+                type(
+                    "FileRecord",
+                    (),
+                    {
+                        "id": str(r[0]),
+                        "path": str(r[1]),
+                        "language": str(r[2] or "text"),
+                        "content_hash": str(r[3] or ""),
+                        "line_count": int(r[4] or 0),
+                        "size_bytes": int(r[5] or 0),
+                    },
+                )()
                 for r in raw_files
             ]
 
@@ -1535,13 +1625,22 @@ class IncrementalIndexer:
                 files=file_objs,
                 symbols=all_extracted_symbols,
                 edges=built_edges,
-                file_contents={file_id_to_path.get(fid, ""): c for fid, c in file_contents_by_id.items()},
+                file_contents={
+                    file_id_to_path.get(fid, ""): c for fid, c in file_contents_by_id.items()
+                },
             )
             snapshot_mgr = RepositoryIntelligenceSnapshotManager()
             manifest = snapshot_mgr.publish_snapshot(snapshot)
-            logger.info("Published persistent intelligence snapshot for repo %s (valid: %s)", repository_id, manifest.is_valid)
+            logger.info(
+                "Published persistent intelligence snapshot for repo %s (valid: %s)",
+                repository_id,
+                manifest.is_valid,
+            )
         except _SnapshotUnchanged:
-            logger.debug("Repository unchanged or incomplete; keeping existing intelligence snapshot for %s", repository_id)
+            logger.debug(
+                "Repository unchanged or incomplete; keeping existing intelligence snapshot for %s",
+                repository_id,
+            )
         except Exception as snap_exc:
             logger.warning("Repository intelligence snapshot generation skipped: %s", snap_exc)
 
@@ -1551,14 +1650,24 @@ class IncrementalIndexer:
             {"repo_id": repository_id},
             sess=session,
         )
-        repo_exists_commit = (repo_check_commit.first() is not None) if hasattr(repo_check_commit, "first") else True
+        repo_exists_commit = (
+            (repo_check_commit.first() is not None) if hasattr(repo_check_commit, "first") else True
+        )
         if not repo_exists_commit:
-            logger.warning("indexing_commit_aborted_repository_deleted", extra={"repo_id": str(repository_id)})
+            logger.warning(
+                "indexing_commit_aborted_repository_deleted", extra={"repo_id": str(repository_id)}
+            )
             try:
-                from app.repositories.repository_repository import cleanup_repository_filesystem_resources
+                from app.repositories.repository_repository import (
+                    cleanup_repository_filesystem_resources,
+                )
+
                 cleanup_repository_filesystem_resources(repository_id)
             except Exception as clean_exc:
-                logger.warning("indexing_abort_cleanup_failed", extra={"error": str(clean_exc), "repo_id": str(repository_id)})
+                logger.warning(
+                    "indexing_abort_cleanup_failed",
+                    extra={"error": str(clean_exc), "repo_id": str(repository_id)},
+                )
 
             await self._rollback(sess=session)
             return {"indexed": 0, "skipped": 0, "reconciled_removed": 0, "graph_edges": 0}
@@ -1751,10 +1860,10 @@ class IncrementalIndexer:
 
 @dataclass
 class ReembeddingProgress:
-    """Tracks progress, retry/resume state, and validation status for v1 -> v2 migration."""
+    """Tracks progress, retry/resume state, and validation status for staged re-embedding migration."""
 
     repository_id: UUID
-    target_profile_version: str = "v2"
+    target_profile_version: str = "jina-code-v1"
     status: str = "IDLE"
     total_files: int = 0
     processed_files: int = 0
@@ -1841,11 +1950,26 @@ class ReembeddingMigrationManager:
         if not resume or repository_id not in self._staged_chunks_by_repo:
             self._staged_chunks_by_repo[repository_id] = {}
 
+        raw_target_prof = getattr(self.embedding_service, "profile_version", None)
+        target_prof_ver = (
+            raw_target_prof.strip()
+            if isinstance(raw_target_prof, str) and raw_target_prof.strip()
+            else "jina-code-v1"
+        )
+        emb_model_name = getattr(self.embedding_service, "model_name", None)
+        if not isinstance(emb_model_name, str) or not emb_model_name.strip():
+            emb_model_name = "jina-embeddings-v2-base-code"
+        service_profile = getattr(self.embedding_service, "profile", None)
+        doc_task_type = (
+            getattr(service_profile, "document_task_type", None)
+            or JinaTaskType.RETRIEVAL_PASSAGE.value
+        )
+
         staged_for_repo = self._staged_chunks_by_repo[repository_id]
         progress = self._progress_by_repo.get(repository_id) or ReembeddingProgress(
             repository_id=repository_id,
-            target_profile_version="v2",
-            staged_generation=f"gen_v2_{int(time.time())}_{uuid.uuid4().hex[:8]}",
+            target_profile_version=target_prof_ver,
+            staged_generation=f"gen_{target_prof_ver}_{int(time.time())}_{uuid.uuid4().hex[:8]}",
         )
         progress.status = "IN_PROGRESS"
         progress.total_files = len(scanned_files)
@@ -1858,8 +1982,7 @@ class ReembeddingMigrationManager:
         )
         file_rows = file_rows_res.fetchall() if hasattr(file_rows_res, "fetchall") else []
         file_id_by_path: dict[str, UUID] = {
-            r[0]: (UUID(str(r[1])) if not isinstance(r[1], UUID) else r[1])
-            for r in file_rows
+            r[0]: (UUID(str(r[1])) if not isinstance(r[1], UUID) else r[1]) for r in file_rows
         }
 
         sym_rows_res = await self._indexer._execute(
@@ -1868,8 +1991,7 @@ class ReembeddingMigrationManager:
         )
         sym_rows = sym_rows_res.fetchall() if hasattr(sym_rows_res, "fetchall") else []
         persisted_sym_ids: set[UUID] = {
-            UUID(str(r[0])) if not isinstance(r[0], UUID) else r[0]
-            for r in sym_rows
+            UUID(str(r[0])) if not isinstance(r[0], UUID) else r[0] for r in sym_rows
         }
 
         expected_dim = getattr(self.embedding_service, "dimensions", 768)
@@ -1924,9 +2046,7 @@ class ReembeddingMigrationManager:
                     raise EmbeddingError(
                         f"Expected {len(chunks)} vectors for {rel_path}, got {len(raw_vecs)}."
                     )
-                norm_vecs = [
-                    l2_normalize_vector(v, expected_dim=expected_dim) for v in raw_vecs
-                ]
+                norm_vecs = [l2_normalize_vector(v, expected_dim=expected_dim) for v in raw_vecs]
             except Exception as exc:
                 logger.warning("Staged v2 embedding failed for %s: %s", rel_path, exc)
                 progress.failed_files.append(rel_path)
@@ -1958,17 +2078,15 @@ class ReembeddingMigrationManager:
                     "file_path": rel_path,
                     "language": language,
                     "chunk_type": chunk.chunk_type,
-                    "embedding_model": getattr(
-                        self.embedding_service, "model_name", "models/gemini-embedding-001"
-                    ),
+                    "embedding_model": emb_model_name,
                     "embedding_dim": len(vec),
-                    "embedding_profile_version": "v2",
-                    "task_type": GeminiTaskType.RETRIEVAL_DOCUMENT.value,
+                    "embedding_profile_version": target_prof_ver,
+                    "task_type": doc_task_type,
                     "l2_normalized": True,
                     "index_fingerprint": compute_chunk_index_fingerprint(
                         chunk.content_hash,
                         chunker_version=str(chunk_meta.get("chunker_version", CHUNKER_VERSION)),
-                        profile_version="v2",
+                        profile_version=target_prof_ver,
                         contextual_header=header_str,
                     ),
                 }

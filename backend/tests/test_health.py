@@ -151,7 +151,7 @@ def test_modular_initialization_isolation(monkeypatch: pytest.MonkeyPatch) -> No
     test_app.state.service_readiness = {}
 
     # Force keys to empty
-    monkeypatch.setattr("app.core.config.Settings.all_gemini_keys", property(lambda self: []))
+    monkeypatch.setattr("app.core.config.Settings.all_jina_keys", property(lambda self: []))
     monkeypatch.setattr("app.core.config.Settings.all_groq_keys", property(lambda self: []))
 
     # LLM Gateway skips gracefully
@@ -167,8 +167,8 @@ def test_modular_initialization_isolation(monkeypatch: pytest.MonkeyPatch) -> No
     assert test_app.state.explanation_history_service is not None
 
 
-def test_health_ready_no_gemini_key_degraded(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
-    """F-01: Health readiness reports degraded when retriever has no Gemini key."""
+def test_health_ready_no_jina_key_degraded(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    """F-01: Health readiness reports degraded when retriever has no Jina key."""
     from app.main import app
 
     app.state.service_readiness = {"database": True, "redis": True, "rag_pipeline": False}

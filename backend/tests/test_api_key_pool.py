@@ -170,121 +170,6 @@ class TestRedisAPIKeyPoolCore:
         assert parse_retry_after(MagicMock(), default=60.0) == 60.0
 
 
-class TestGeminiProviderKeyPool:
-    @pytest.mark.asyncio
-    async def test_429_rotates_immediately_with_zero_sleep(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        from unittest.mock import AsyncMock
-        import httpx
-        from ai.llm.gemini_provider import GeminiProvider
-        from ai.llm.schemas import LLMRequest, Message
-
-        sleep_mock = AsyncMock()
-        monkeypatch.setattr("ai.llm.gemini_provider.asyncio.sleep", sleep_mock)
-
-        resp_429 = MagicMock(spec=httpx.Response)
-        resp_429.status_code = 429
-        resp_429.headers = {}
-        resp_429.text = "rate limit"
-
-        resp_200 = MagicMock(spec=httpx.Response)
-        resp_200.status_code = 200
-        resp_200.json.return_value = {
-            "candidates": [{"content": {"parts": [{"text": "ok"}]}, "finishReason": "STOP"}],
-            "usageMetadata": {"promptTokenCount": 5, "candidatesTokenCount": 2},
-        }
-
-        used_keys: list[str] = []
-
-        async def _post(url: str, json: Any = None, headers: dict[str, str] | None = None) -> Any:
-            used_keys.append((headers or {}).get("x-goog-api-key", ""))
-            return resp_429 if len(used_keys) == 1 else resp_200
-
-        mock_client = AsyncMock()
-        mock_client.post.side_effect = _post
-
-        redis = FakeAsyncRedis()
-        provider = GeminiProvider(api_keys=["key-1", "key-2"], client=mock_client, redis=redis)
-        res = await provider.generate(LLMRequest(model="gemini-3.8-flash", messages=[Message(role="user", content="hi")]))
-
-        assert res.content == "ok"
-        assert used_keys == ["key-1", "key-2"]
-        assert sleep_mock.await_count == 0
-        assert f"keypool:gemini:cooldown:{key_id_for('key-1')}" in redis.values
-
-    @pytest.mark.asyncio
-    async def test_401_skips_dead_key_and_succeeds_with_healthy_key(self) -> None:
-        from unittest.mock import AsyncMock
-        import httpx
-        from ai.llm.gemini_provider import GeminiProvider
-        from ai.llm.schemas import LLMRequest, Message
-
-        resp_401 = MagicMock(spec=httpx.Response)
-        resp_401.status_code = 401
-        resp_401.text = "invalid key"
-
-        resp_200 = MagicMock(spec=httpx.Response)
-        resp_200.status_code = 200
-        resp_200.json.return_value = {
-            "candidates": [{"content": {"parts": [{"text": "recovered"}]}, "finishReason": "STOP"}],
-            "usageMetadata": {"promptTokenCount": 3, "candidatesTokenCount": 1},
-        }
-
-        mock_client = AsyncMock()
-        mock_client.post.side_effect = [resp_401, resp_200]
-        redis = FakeAsyncRedis()
-        provider = GeminiProvider(api_keys=["bad-key", "good-key"], client=mock_client, redis=redis)
-
-        res = await provider.generate(LLMRequest(model="gemini-3.8-flash", messages=[Message(role="user", content="hi")]))
-        assert res.content == "recovered"
-        assert f"keypool:gemini:dead:{key_id_for('bad-key')}" in redis.values
-
-    @pytest.mark.asyncio
-    async def test_all_401_raises_authentication_error(self) -> None:
-        from unittest.mock import AsyncMock
-        import httpx
-        from ai.llm.gemini_provider import GeminiProvider
-        from ai.llm.schemas import LLMAuthenticationError, LLMRequest, Message
-
-        resp_401 = MagicMock(spec=httpx.Response)
-        resp_401.status_code = 401
-        resp_401.text = "bad"
-
-        mock_client = AsyncMock()
-        mock_client.post.return_value = resp_401
-        provider = GeminiProvider(api_keys=["k1", "k2"], client=mock_client)
-
-        with pytest.raises(LLMAuthenticationError):
-            await provider.generate(LLMRequest(model="gemini-3.8-flash", messages=[Message(role="user", content="hi")]))
-        assert mock_client.post.call_count == 2
-
-    @pytest.mark.asyncio
-    async def test_scales_attempts_past_default_3_for_5_keys(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        from unittest.mock import AsyncMock
-        import httpx
-        from ai.llm.gemini_provider import GeminiProvider
-        from ai.llm.schemas import LLMRequest, Message
-
-        monkeypatch.setattr("ai.llm.gemini_provider.asyncio.sleep", AsyncMock())
-        resp_429 = MagicMock(spec=httpx.Response)
-        resp_429.status_code = 429
-        resp_429.headers = {}
-        resp_429.text = "429"
-        resp_200 = MagicMock(spec=httpx.Response)
-        resp_200.status_code = 200
-        resp_200.json.return_value = {
-            "candidates": [{"content": {"parts": [{"text": "fifth-ok"}]}, "finishReason": "STOP"}],
-            "usageMetadata": {},
-        }
-
-        mock_client = AsyncMock()
-        mock_client.post.side_effect = [resp_429, resp_429, resp_429, resp_429, resp_200]
-        provider = GeminiProvider(api_keys=["k1", "k2", "k3", "k4", "k5"], client=mock_client)
-
-        res = await provider.generate(LLMRequest(model="gemini-3.8-flash", messages=[Message(role="user", content="hi")]))
-        assert res.content == "fifth-ok"
-        assert mock_client.post.call_count == 5
-
-
 class TestGroqProviderKeyPool:
     @pytest.mark.asyncio
     async def test_429_rotates_with_zero_sleep_while_healthy_keys_remain(
@@ -420,17 +305,17 @@ class TestGroqProviderKeyPool:
         assert mock_client.post.call_count == 5
 
 
-class TestGeminiEmbeddingProviderKeyPool:
+class TestJinaEmbeddingProviderKeyPool:
     @pytest.mark.asyncio
     async def test_429_rotates_with_zero_sleep_while_healthy_keys_remain(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         from unittest.mock import AsyncMock
         import httpx
-        from ai.embeddings.gemini_provider import GeminiEmbeddingProvider
+        from ai.embeddings.jina_provider import JinaEmbeddingProvider
 
         sleep_mock = AsyncMock()
-        monkeypatch.setattr("ai.embeddings.gemini_provider.asyncio.sleep", sleep_mock)
+        monkeypatch.setattr("ai.embeddings.jina_provider.asyncio.sleep", sleep_mock)
 
         resp_429 = MagicMock(spec=httpx.Response)
         resp_429.status_code = 429
@@ -439,52 +324,53 @@ class TestGeminiEmbeddingProviderKeyPool:
 
         resp_200 = MagicMock(spec=httpx.Response)
         resp_200.status_code = 200
-        resp_200.json.return_value = {"embeddings": [{"values": [0.1] * 768}]}
+        resp_200.json.return_value = {"data": [{"index": 0, "embedding": [0.1] * 768}]}
 
         used_keys: list[str] = []
 
         async def _post(url: str, json: Any = None, headers: dict[str, str] | None = None) -> Any:
-            used_keys.append((headers or {}).get("x-goog-api-key", ""))
+            auth = (headers or {}).get("Authorization", "")
+            used_keys.append(auth.removeprefix("Bearer "))
             return resp_429 if len(used_keys) == 1 else resp_200
 
         mock_client = AsyncMock()
         mock_client.post.side_effect = _post
 
         redis = FakeAsyncRedis()
-        provider = GeminiEmbeddingProvider(api_keys=["ek-1", "ek-2"], client=mock_client, redis=redis)
+        provider = JinaEmbeddingProvider(api_keys=["ek-1", "ek-2"], client=mock_client, redis=redis)
         vecs = await provider.embed_documents(["hello"])
 
         assert len(vecs) == 1
         assert used_keys == ["ek-1", "ek-2"]
         assert sleep_mock.await_count == 0
-        assert f"keypool:gemini_embeddings:cooldown:{key_id_for('ek-1')}" in redis.values
+        assert f"keypool:jina_embeddings:cooldown:{key_id_for('ek-1')}" in redis.values
 
     @pytest.mark.asyncio
     async def test_401_skips_dead_key_and_all_401_raises(self) -> None:
         from unittest.mock import AsyncMock
         import httpx
         from ai.embeddings.client import AuthenticationError
-        from ai.embeddings.gemini_provider import GeminiEmbeddingProvider
+        from ai.embeddings.jina_provider import JinaEmbeddingProvider
 
         resp_401 = MagicMock(spec=httpx.Response)
         resp_401.status_code = 401
         resp_401.text = "bad"
         resp_200 = MagicMock(spec=httpx.Response)
         resp_200.status_code = 200
-        resp_200.json.return_value = {"embeddings": [{"values": [0.2] * 768}]}
+        resp_200.json.return_value = {"data": [{"index": 0, "embedding": [0.2] * 768}]}
 
         mock_client = AsyncMock()
         mock_client.post.side_effect = [resp_401, resp_200]
         redis = FakeAsyncRedis()
-        provider = GeminiEmbeddingProvider(api_keys=["bad-ek", "good-ek"], client=mock_client, redis=redis)
+        provider = JinaEmbeddingProvider(api_keys=["bad-ek", "good-ek"], client=mock_client, redis=redis)
 
         vecs = await provider.embed_documents(["hello"])
         assert len(vecs) == 1
-        assert f"keypool:gemini_embeddings:dead:{key_id_for('bad-ek')}" in redis.values
+        assert f"keypool:jina_embeddings:dead:{key_id_for('bad-ek')}" in redis.values
 
         mock_client2 = AsyncMock()
         mock_client2.post.return_value = resp_401
-        provider2 = GeminiEmbeddingProvider(api_keys=["b1", "b2"], client=mock_client2)
+        provider2 = JinaEmbeddingProvider(api_keys=["b1", "b2"], client=mock_client2)
         with pytest.raises(AuthenticationError):
             await provider2.embed_documents(["hello"])
         assert mock_client2.post.call_count == 2
@@ -495,20 +381,20 @@ class TestGeminiEmbeddingProviderKeyPool:
     ) -> None:
         from unittest.mock import AsyncMock
         import httpx
-        from ai.embeddings.gemini_provider import GeminiEmbeddingProvider
+        from ai.embeddings.jina_provider import JinaEmbeddingProvider
 
-        monkeypatch.setattr("ai.embeddings.gemini_provider.asyncio.sleep", AsyncMock())
+        monkeypatch.setattr("ai.embeddings.jina_provider.asyncio.sleep", AsyncMock())
         resp_429 = MagicMock(spec=httpx.Response)
         resp_429.status_code = 429
         resp_429.headers = {}
         resp_429.text = "429"
         resp_200 = MagicMock(spec=httpx.Response)
         resp_200.status_code = 200
-        resp_200.json.return_value = {"embeddings": [{"values": [0.3] * 768}]}
+        resp_200.json.return_value = {"data": [{"index": 0, "embedding": [0.3] * 768}]}
 
         mock_client = AsyncMock()
         mock_client.post.side_effect = [resp_429, resp_429, resp_429, resp_429, resp_200]
-        provider = GeminiEmbeddingProvider.v2(api_keys=["e1", "e2", "e3", "e4", "e5"], client=mock_client)
+        provider = JinaEmbeddingProvider(api_keys=["e1", "e2", "e3", "e4", "e5"], client=mock_client)
 
         vecs = await provider.embed_documents(["hello"])
         assert len(vecs) == 1
@@ -524,9 +410,6 @@ class TestLifespanAndSyncWorkerKeyPoolWiring:
 
         fake_redis = FakeAsyncRedis()
         monkeypatch.setattr("app.core.redis.get_async_redis_client", lambda: fake_redis)
-        monkeypatch.setattr(lifespan_mod.settings, "ai_primary_provider", "gemini", raising=False)
-        monkeypatch.setattr(lifespan_mod.settings, "ai_fallback_provider", "groq", raising=False)
-        monkeypatch.setattr(type(lifespan_mod.settings), "all_gemini_keys", property(lambda _self: ["g1", "g2"]))
         monkeypatch.setattr(type(lifespan_mod.settings), "all_groq_keys", property(lambda _self: ["q1", "q2"]))
 
         app = FastAPI()
@@ -534,7 +417,6 @@ class TestLifespanAndSyncWorkerKeyPoolWiring:
         ok = lifespan_mod.init_llm_gateway(app)
         assert ok is True
         assert app.state.llm_gateway.provider._key_pool._redis is fake_redis
-        assert app.state.llm_gateway.fallback_provider._key_pool._redis is fake_redis
 
     def test_lifespan_init_rag_pipeline_passes_async_redis_to_embedding_provider(
         self, monkeypatch: pytest.MonkeyPatch
@@ -544,7 +426,7 @@ class TestLifespanAndSyncWorkerKeyPoolWiring:
 
         fake_redis = FakeAsyncRedis()
         monkeypatch.setattr("app.core.redis.get_async_redis_client", lambda: fake_redis)
-        monkeypatch.setattr(type(lifespan_mod.settings), "all_gemini_keys", property(lambda _self: ["e1", "e2"]))
+        monkeypatch.setattr(type(lifespan_mod.settings), "all_jina_keys", property(lambda _self: ["e1", "e2"]))
         monkeypatch.setattr(lifespan_mod.settings, "embedding_dimensions", 768, raising=False)
         monkeypatch.setattr(lifespan_mod.settings, "app_env", "development", raising=False)
         monkeypatch.setattr(lifespan_mod.settings, "retrieval_cache_enabled", False, raising=False)
@@ -596,7 +478,7 @@ class TestLifespanAndSyncWorkerKeyPoolWiring:
         fake_redis = FakeAsyncRedis()
         monkeypatch.setattr(sw, "get_redis_async", AsyncMock(return_value=fake_redis))
         real_settings = sw.get_settings()
-        monkeypatch.setattr(type(real_settings), "all_gemini_keys", property(lambda _self: ["k1", "k2", "k3"]))
+        monkeypatch.setattr(type(real_settings), "all_jina_keys", property(lambda _self: ["k1", "k2", "k3"]))
         monkeypatch.setattr(real_settings, "embedding_max_requests_per_minute", 120, raising=False)
 
         captured_provider_kwargs: dict[str, Any] = {}
@@ -612,7 +494,7 @@ class TestLifespanAndSyncWorkerKeyPoolWiring:
 
         mock_emb_service = MagicMock()
         mock_emb_service.aclose = AsyncMock()
-        monkeypatch.setattr(sw, "GeminiEmbeddingProvider", SpyEmbeddingProvider)
+        monkeypatch.setattr(sw, "JinaEmbeddingProvider", SpyEmbeddingProvider)
         monkeypatch.setattr(sw, "DistributedEmbeddingRateLimiter", SpyRateLimiter)
         monkeypatch.setattr(sw, "CachedEmbeddingService", lambda **kw: mock_emb_service)
         mock_indexer = MagicMock()

@@ -3,7 +3,7 @@ Comprehensive Unit and Integration Test Suite for Issue #189:
 Provider-Aware Token Budget Calibration and Safety Factors.
 
 Tests:
-1. Token estimation across providers and models (OpenAI, Gemini, Groq, fallbacks, multilingual).
+1. Token estimation across providers and models (OpenAI, Groq, fallbacks, multilingual).
 2. Provider-aware safety factor application and effective budget calculations.
 3. Observational calibration telemetry (ratio calculation, zero/missing handling, LLMGateway recording).
 4. Feature context builders regression (Chat, Explain, Bug, Test, Review, Task).
@@ -81,19 +81,18 @@ class TestTokenEstimation:
         assert get_encoding_for_model("gpt-4o-mini", provider="openai") == "o200k_base"
         assert get_encoding_for_model("o1", provider="openai") == "o200k_base"
 
-    def test_gemini_approximate_estimation(self):
-        """Gemini models use cl100k_base as base approximation with 1.15 safety factor."""
-        assert get_encoding_for_model("gemini-flash-latest", provider="gemini") == "cl100k_base"
-        assert get_encoding_for_model("gemini-1.5-flash", provider="gemini") == "cl100k_base"
-        assert get_encoding_for_model("gemini-1.5-pro", provider="gemini") == "cl100k_base"
+    def test_groq_approximate_estimation(self):
+        """Groq models use cl100k_base as base approximation with 1.05 safety factor."""
+        assert get_encoding_for_model("openai/gpt-oss-120b", provider="groq") == "cl100k_base"
+        assert get_encoding_for_model("openai/gpt-oss-20b", provider="groq") == "cl100k_base"
+        assert get_encoding_for_model("llama-3.3-70b-versatile", provider="groq") == "cl100k_base"
 
         sample_code = "def authenticate_user(username: str, token: str) -> bool:\n    return True\n"
         raw_count = count_tokens(sample_code)
-        gemini_estimated = estimate_tokens(sample_code, provider="gemini")
-        # Gemini estimate should be scaled by 1.15
-        expected_gemini = int(raw_count * 1.15) if (raw_count * 1.15).is_integer() else int(raw_count * 1.15) + 1
-        assert gemini_estimated == expected_gemini
-        assert gemini_estimated >= raw_count
+        groq_estimated = estimate_tokens(sample_code, provider="groq")
+        expected_groq = int(raw_count * 1.05) if (raw_count * 1.05).is_integer() else int(raw_count * 1.05) + 1
+        assert groq_estimated == expected_groq
+        assert groq_estimated >= raw_count
 
     def test_groq_gpt_oss_encoding_selection(self):
         """Groq models (gpt-oss, Llama 3.3) select cl100k_base."""
@@ -108,7 +107,7 @@ class TestTokenEstimation:
     def test_empty_prompt_returns_zero(self):
         """Empty string returns 0 for count and estimate."""
         assert count_tokens("") == 0
-        assert estimate_tokens("", provider="gemini") == 0
+        assert estimate_tokens("", provider="groq") == 0
         assert estimate_tokens("", provider="openai") == 0
 
     def test_large_prompt(self):
@@ -116,15 +115,15 @@ class TestTokenEstimation:
         large_code = "x = 1\n" * 5000
         raw = count_tokens(large_code)
         assert raw > 5000
-        gemini_est = estimate_tokens(large_code, provider="gemini")
-        assert gemini_est > raw
+        groq_est = estimate_tokens(large_code, provider="groq")
+        assert groq_est > raw
 
     def test_unicode_and_multilingual_content(self):
         """Multilingual and Unicode content is handled deterministically without errors."""
         text = "Hello 世界 🚀 안녕하세요 привет café résumé"
         raw = count_tokens(text)
         assert raw > 0
-        est = estimate_tokens(text, provider="gemini")
+        est = estimate_tokens(text, provider="groq")
         assert est >= raw
 
     def test_special_tokens_safety(self):
@@ -132,7 +131,7 @@ class TestTokenEstimation:
         text = "Snippet containing <|endoftext|> and <|fim_prefix|> markers"
         raw = count_tokens(text)
         assert raw > 0
-        est = estimate_tokens(text, provider="gemini")
+        est = estimate_tokens(text, provider="groq")
         assert est >= raw
 
 
@@ -148,18 +147,16 @@ class TestSafetyFactor:
         """Default safety factor is 1.15."""
         assert DEFAULT_SAFETY_FACTOR == 1.15
         assert get_safety_factor() == 1.15
-        assert get_safety_factor(provider="gemini") == 1.15
         assert get_safety_factor(provider="unknown") == 1.15
 
     def test_provider_specific_overrides(self):
-        """OpenAI uses 1.0 (exact), Groq uses 1.05, Gemini uses 1.15."""
+        """OpenAI uses 1.0 (exact), Groq uses 1.05."""
         assert get_safety_factor(provider="openai") == 1.0
         assert get_safety_factor(provider="groq") == 1.05
-        assert get_safety_factor(provider="gemini") == 1.15
 
     def test_custom_configured_factor(self):
         """Explicit custom factor takes precedence over provider defaults."""
-        assert get_safety_factor(provider="gemini", custom_factor=1.25) == 1.25
+        assert get_safety_factor(provider="groq", custom_factor=1.25) == 1.25
         assert get_safety_factor(provider="openai", custom_factor=1.10) == 1.10
 
     def test_invalid_safety_factor_rejected(self):
@@ -178,21 +175,21 @@ class TestSafetyFactor:
     def test_env_var_safety_factor_override(self, monkeypatch):
         """AI_TOKEN_SAFETY_FACTOR environment variable overrides defaults, rejecting non-finite/non-positive values."""
         monkeypatch.setenv("AI_TOKEN_SAFETY_FACTOR", "1.30")
-        assert get_safety_factor(provider="gemini") == 1.30
+        assert get_safety_factor(provider="groq") == 1.30
         assert get_safety_factor(provider="unknown") == 1.30
 
         # Non-numeric, non-finite, or non-positive values should be ignored with fallback to provider defaults
         monkeypatch.setenv("AI_TOKEN_SAFETY_FACTOR", "nan")
-        assert get_safety_factor(provider="gemini") == 1.15
+        assert get_safety_factor(provider="groq") == 1.05
 
         monkeypatch.setenv("AI_TOKEN_SAFETY_FACTOR", "inf")
-        assert get_safety_factor(provider="gemini") == 1.15
+        assert get_safety_factor(provider="groq") == 1.05
 
         monkeypatch.setenv("AI_TOKEN_SAFETY_FACTOR", "-1.2")
-        assert get_safety_factor(provider="gemini") == 1.15
+        assert get_safety_factor(provider="groq") == 1.05
 
         monkeypatch.setenv("AI_TOKEN_SAFETY_FACTOR", "invalid_string")
-        assert get_safety_factor(provider="gemini") == 1.15
+        assert get_safety_factor(provider="groq") == 1.05
 
     def test_calculate_effective_budget(self):
         """calculate_effective_budget scales down configured budget by safety factor."""
@@ -224,8 +221,8 @@ class TestSafetyFactor:
         limits_openai = ContextLimits(max_tokens=10_000, provider="openai")
         assert limits_openai.effective_max_tokens == 10_000
 
-        limits_gemini = ContextLimits(max_tokens=10_000, provider="gemini")
-        assert limits_gemini.effective_max_tokens == 8695
+        limits_groq = ContextLimits(max_tokens=10_000, provider="groq")
+        assert limits_groq.effective_max_tokens == 9523
 
 
 # ---------------------------------------------------------------------------
@@ -260,15 +257,15 @@ class TestCalibrationTelemetry:
         tracker.clear()
 
         s1 = tracker.record_sample(
-            provider="gemini",
-            model="gemini-1.5-flash",
+            provider="custom",
+            model="custom-model",
             estimated_tokens=115,
             actual_input_tokens=100,
             feature="chat",
         )
         assert s1 is not None
         assert s1.ratio == 1.15
-        assert s1.provider == "gemini"
+        assert s1.provider == "custom"
 
         s2 = tracker.record_sample(
             provider="groq",
@@ -282,9 +279,9 @@ class TestCalibrationTelemetry:
         samples = tracker.get_samples()
         assert len(samples) == 2
 
-        gemini_samples = tracker.get_samples(provider="gemini")
-        assert len(gemini_samples) == 1
-        assert gemini_samples[0].provider == "gemini"
+        groq_samples = tracker.get_samples(provider="groq")
+        assert len(groq_samples) == 1
+        assert groq_samples[0].provider == "groq"
 
         summary = tracker.get_summary()
         assert summary["total_samples"] == 2
@@ -296,8 +293,8 @@ class TestCalibrationTelemetry:
         tracker.clear()
 
         sample = tracker.record_sample(
-            provider="gemini",
-            model="gemini-flash",
+            provider="groq",
+            model="openai/gpt-oss-120b",
             estimated_tokens=100,
             actual_input_tokens=None,
         )
@@ -308,12 +305,12 @@ class TestCalibrationTelemetry:
     async def test_llm_gateway_records_calibration_telemetry(self, caplog):
         """LLMGateway automatically calculates and logs calibration ratio on generate."""
         mock_provider = MagicMock(spec=LLMProvider)
-        mock_provider.provider_name = "gemini"
-        mock_provider.default_model = "gemini-1.5-flash"
+        mock_provider.provider_name = "groq"
+        mock_provider.default_model = "openai/gpt-oss-120b"
         mock_provider.generate = AsyncMock(
             return_value=LLMResponse(
                 content="Generated response",
-                model="gemini-1.5-flash",
+                model="openai/gpt-oss-120b",
                 input_tokens=100,
                 output_tokens=20,
             )
@@ -325,7 +322,7 @@ class TestCalibrationTelemetry:
         with caplog.at_level(logging.INFO):
             gateway = LLMGateway(provider=mock_provider)
             request = LLMRequest.create(
-                model="gemini-1.5-flash",
+                model="openai/gpt-oss-120b",
                 messages=[Message(role="user", content="def test(): pass")],
                 estimated_tokens=115,
                 feature="bug_detection",
@@ -334,7 +331,7 @@ class TestCalibrationTelemetry:
             assert response.content == "Generated response"
 
             # Verify calibration tracker captured the sample
-            samples = tracker.get_samples(provider="gemini")
+            samples = tracker.get_samples(provider="groq")
             assert len(samples) >= 1
             latest = samples[-1]
             assert latest.estimated_tokens == 115
@@ -355,12 +352,12 @@ class TestCalibrationTelemetry:
     async def test_telemetry_failure_does_not_break_llm_execution(self, monkeypatch):
         """An unexpected error in calibration logging never prevents response return."""
         mock_provider = MagicMock(spec=LLMProvider)
-        mock_provider.provider_name = "gemini"
-        mock_provider.default_model = "gemini-1.5-flash"
+        mock_provider.provider_name = "groq"
+        mock_provider.default_model = "openai/gpt-oss-120b"
         mock_provider.generate = AsyncMock(
             return_value=LLMResponse(
                 content="Success regardless of telemetry",
-                model="gemini-1.5-flash",
+                model="openai/gpt-oss-120b",
                 input_tokens=100,
             )
         )
@@ -370,7 +367,7 @@ class TestCalibrationTelemetry:
 
         gateway = LLMGateway(provider=mock_provider)
         request = LLMRequest.create(
-            model="gemini-1.5-flash",
+            model="openai/gpt-oss-120b",
             messages=[Message(role="user", content="hello")],
         )
         response = await gateway.generate(request)
@@ -380,10 +377,10 @@ class TestCalibrationTelemetry:
     async def test_llm_gateway_fallback_recomputes_estimated_tokens(self):
         """When primary provider fails, fallback branch recomputes estimated_tokens for fallback provider."""
         primary_provider = MagicMock(spec=LLMProvider)
-        primary_provider.provider_name = "gemini"
-        primary_provider.default_model = "gemini-1.5-flash"
+        primary_provider.provider_name = "groq"
+        primary_provider.default_model = "openai/gpt-oss-120b"
         primary_provider.generate = AsyncMock(
-            side_effect=LLMUnavailableError("Primary Gemini unavailable")
+            side_effect=LLMUnavailableError("Primary Groq unavailable")
         )
 
         fallback_provider = MagicMock(spec=LLMProvider)
@@ -404,10 +401,10 @@ class TestCalibrationTelemetry:
         gateway = LLMGateway(
             provider=primary_provider,
             fallback_provider=fallback_provider,
-            model_map={"gemini-1.5-flash": "gpt-4o-mini"},
+            model_map={"openai/gpt-oss-120b": "gpt-4o-mini"},
         )
         request = LLMRequest.create(
-            model="gemini-1.5-flash",
+            model="openai/gpt-oss-120b",
             messages=[Message(role="user", content="def calculate_total(): return 100")],
             estimated_tokens=999,  # Primary estimate that must NOT leak to fallback
         )
@@ -571,9 +568,9 @@ class TestFeatureContextBuildersRegression:
         builder = ContextBuilder(
             max_context_tokens=1000,
             overhead_tokens=100,
-            provider="gemini",
+            provider="custom",
         )
-        # 1000 / 1.15 = 869
+        # Unknown/default fallback safety factor is 1.15 -> 1000 / 1.15 = 869
         assert builder.effective_max_tokens == 869
 
         # Two chunks of 500 tokens each (total 1000 tokens)
@@ -611,7 +608,7 @@ class TestFeatureContextBuildersRegression:
 
     def test_context_builder_intelligence_uses_effective_budget(self):
         """ContextBuilder.build_intelligence_context() uses effective budget and preserves explicit limits."""
-        builder = ContextBuilder(provider="gemini", safety_factor=1.25)
+        builder = ContextBuilder(provider="groq", safety_factor=1.25)
         target = TargetSnippet(
             file_path="src/main.py",
             content="def run(): pass",

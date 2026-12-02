@@ -301,8 +301,8 @@ def test_cross_file_batch_indexing_and_progress_callback(
 
     class BatchCountingEmbeddingService:
         dimensions = 768
-        profile_version = "v2"
-        model_name = "models/gemini-embedding-001"
+        profile_version = "jina-code-v1"
+        model_name = "jina-embeddings-v2-base-code"
 
         async def embed_documents(self, texts: list[str], **_kwargs: Any) -> list[list[float]]:
             embed_calls.append(len(texts))

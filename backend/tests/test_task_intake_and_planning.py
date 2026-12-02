@@ -1585,7 +1585,7 @@ async def test_task_planner_bounded_repair_loop_and_forbidden_file_stripping(sql
     )
 
     mock_gateway = MagicMock()
-    mock_gateway.provider = SimpleNamespace(default_model="gemini-flash-latest")
+    mock_gateway.provider = SimpleNamespace(default_model="openai/gpt-oss-120b")
     # 1st call returns broken JSON; 2nd call (repair) returns valid JSON
     mock_gateway.generate = AsyncMock(
         side_effect=[

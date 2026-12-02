@@ -229,7 +229,11 @@ class PlatformMCPServer:
             }
 
         if method == "ping":
-            return {"jsonrpc": "2.0", "id": req_id, "result": {"status": "pong", "timestamp_ms": int(time.time() * 1000)}}
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {"status": "pong", "timestamp_ms": int(time.time() * 1000)},
+            }
 
         if not self._initialized:
             return {
@@ -271,7 +275,10 @@ class PlatformMCPServer:
                 return {
                     "jsonrpc": "2.0",
                     "id": req_id,
-                    "error": {"code": -32602, "message": "Invalid params: 'arguments' object required"},
+                    "error": {
+                        "code": -32602,
+                        "message": "Invalid params: 'arguments' object required",
+                    },
                 }
 
             if tool_name == "repo_read_file":
@@ -280,7 +287,10 @@ class PlatformMCPServer:
                     return {
                         "jsonrpc": "2.0",
                         "id": req_id,
-                        "error": {"code": -32602, "message": "Invalid params: 'path' string required"},
+                        "error": {
+                            "code": -32602,
+                            "message": "Invalid params: 'path' string required",
+                        },
                     }
                 candidate = (self._workspace_root / raw_path).resolve()
                 if not candidate.is_relative_to(self._workspace_root):
@@ -289,7 +299,9 @@ class PlatformMCPServer:
                         "id": req_id,
                         "result": {
                             "isError": True,
-                            "content": [{"type": "text", "text": "Access denied: path outside workspace"}],
+                            "content": [
+                                {"type": "text", "text": "Access denied: path outside workspace"}
+                            ],
                         },
                     }
                 if not candidate.is_file():
@@ -304,7 +316,7 @@ class PlatformMCPServer:
                 raw_text = candidate.read_text(encoding="utf-8", errors="replace")
                 # Apply platform secret redaction without depending on test fixtures
                 scrubbed = re.sub(
-                    r"(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{25,}|gsk_[A-Za-z0-9]{20,})",
+                    r"(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{25,}|gsk_[A-Za-z0-9]{20,}|jina_[A-Za-z0-9_-]{20,})",
                     "[REDACTED_SECRET]",
                     redact(raw_text),
                 )
@@ -325,7 +337,10 @@ class PlatformMCPServer:
                     return {
                         "jsonrpc": "2.0",
                         "id": req_id,
-                        "error": {"code": -32602, "message": "Invalid params: 'query' string required"},
+                        "error": {
+                            "code": -32602,
+                            "message": "Invalid params: 'query' string required",
+                        },
                     }
                 limit = max(1, min(100, int(arguments.get("limit") or 10)))
                 matches = self._search_workspace_symbols(query.strip(), limit=limit)
@@ -356,7 +371,10 @@ class PlatformMCPServer:
                     return {
                         "jsonrpc": "2.0",
                         "id": req_id,
-                        "error": {"code": -32602, "message": "Invalid params: 'unified_diff' string required"},
+                        "error": {
+                            "code": -32602,
+                            "message": "Invalid params: 'unified_diff' string required",
+                        },
                     }
                 from agent.tools.code_editor import CodeEditor
                 from app.services.independent_verifier import IndependentVerifier

@@ -14,8 +14,8 @@ Tracks:
    - total_tokens
    - context_budget_tokens
    - context_utilized_tokens
-3. Cost estimation (USD) based on standard provider pricing:
-   - Gemini Flash: ~$0.075 / 1M input, ~$0.30 / 1M output
+3. Cost estimation (USD) based on standard Groq provider pricing:
+   - Groq GPT-OSS-120B: ~$0.15 / 1M input, ~$0.60 / 1M output
 4. Structured logging and persistence into AnalysisRun.result_payload["stage_metrics"].
 """
 
@@ -33,40 +33,20 @@ logger = logging.getLogger(__name__)
 
 # Model-aware pricing estimates (USD per 1M tokens: input_price, output_price)
 MODEL_TOKEN_PRICING: dict[str, tuple[float, float]] = {
-    # Gemini models
-    "gemini-3.8-flash": (0.075, 0.30),
-    "gemini-3.8-flash-lite": (0.075, 0.30),
-    "gemini-2.5-flash": (0.075, 0.30),
-    "gemini-2.5-flash-lite": (0.075, 0.30),
-    "gemini-3.5-flash-lite": (0.075, 0.30),
-    "gemini-3.5-flash": (0.075, 0.30),
-    "gemini-flash-lite-latest": (0.075, 0.30),
-    "gemini-flash-lite": (0.075, 0.30),
-    "gemini-2.0-flash-lite": (0.075, 0.30),
-    "gemini-flash-latest": (0.075, 0.30),
-    "gemini-1.5-flash": (0.075, 0.30),
-    "gemini-2.0-flash": (0.075, 0.30),
-    "gemini-1.5-pro": (1.25, 5.00),
-    "gemini-pro": (1.25, 5.00),
-    # Groq / OSS models
+    # Groq active models
     "openai/gpt-oss-120b": (0.15, 0.60),
     "openai/gpt-oss-20b": (0.05, 0.20),
     "llama-3.3-70b-versatile": (0.59, 0.79),
     "llama-3.1-8b-instant": (0.05, 0.08),
-    "qwen/qwen3.8-27b": (0.05, 0.20),
-    "allam-2-7b": (0.05, 0.15),
 }
 
 PROVIDER_DEFAULT_PRICING: dict[str, tuple[float, float]] = {
-    "gemini": (0.075, 0.30),
     "groq": (0.15, 0.60),
-    "default": (0.075, 0.30),
+    "default": (0.15, 0.60),
 }
 
 
-def get_token_pricing(
-    provider: str | None = None, model: str | None = None
-) -> tuple[float, float]:
+def get_token_pricing(provider: str | None = None, model: str | None = None) -> tuple[float, float]:
     """
     Resolve (input_price_per_1m, output_price_per_1m) for a given provider and model.
     Resolves model-specific rates first, falling back to provider defaults.
@@ -224,7 +204,9 @@ class StageExecutionTimer:
 class PipelinePerformanceTracker:
     """Lightweight stage timer and counter tracker for indexing, retrieval, and chat prep."""
 
-    def __init__(self, operation_name: str, *, slow_thresholds_ms: dict[str, float] | None = None) -> None:
+    def __init__(
+        self, operation_name: str, *, slow_thresholds_ms: dict[str, float] | None = None
+    ) -> None:
         self.operation_name = operation_name
         self._start = time.perf_counter()
         self.stages_ms: dict[str, float] = {}
@@ -243,7 +225,9 @@ class PipelinePerformanceTracker:
 
     def record_stage(self, stage_name: str, elapsed_ms: float) -> None:
         """Add ``elapsed_ms`` to ``stage_name``."""
-        self.stages_ms[stage_name] = self.stages_ms.get(stage_name, 0.0) + max(0.0, float(elapsed_ms))
+        self.stages_ms[stage_name] = self.stages_ms.get(stage_name, 0.0) + max(
+            0.0, float(elapsed_ms)
+        )
 
     def increment(self, counter_name: str, delta: int = 1) -> None:
         """Increment an integer counter."""
@@ -284,7 +268,9 @@ class PipelinePerformanceTracker:
             "metadata": dict(self.metadata),
         }
 
-    def log_summary(self, *, event_name: str | None = None, debug_only: bool = False) -> dict[str, Any]:
+    def log_summary(
+        self, *, event_name: str | None = None, debug_only: bool = False
+    ) -> dict[str, Any]:
         """Emit structured metrics at WARNING when slow, else DEBUG/INFO (zero secrets/code)."""
         snap = self.snapshot()
         slow = self.slow_stages()
@@ -303,4 +289,3 @@ class PipelinePerformanceTracker:
         else:
             logger.info(event_name or f"{self.operation_name}_metrics", extra=extra)
         return snap
-

@@ -59,9 +59,9 @@ class _FakeEmbeddingService:
     """Configurable test embedding service simulating success, 429 failures, or partial failures."""
 
     dimensions = 768
-    model = "gemini-embedding-001"
-    profile_version = "v2"
-    document_task_type = "RETRIEVAL_DOCUMENT"
+    model = "jina-embeddings-v2-base-code"
+    profile_version = "jina-code-v1"
+    document_task_type = "retrieval.passage"
 
     def __init__(
         self,
@@ -96,11 +96,11 @@ class _FakeEmbeddingService:
 class _FakeProviderForWorker(_FakeEmbeddingService):
     """Provider shape consumed by CachedEmbeddingService inside sync_worker."""
 
-    provider_name = "gemini"
+    provider_name = "jina"
     embedding_dimensions = 768
-    model_name = "models/gemini-embedding-001"
-    query_task_type = "CODE_RETRIEVAL_QUERY"
-    profile = EmbeddingProfile.v2_gemini()
+    model_name = "jina-embeddings-v2-base-code"
+    query_task_type = "retrieval.query"
+    profile = EmbeddingProfile.jina_code_v1()
 
 
 class _FakeGitHubService:
@@ -194,8 +194,8 @@ def _patch_sync_worker_deps(
 ) -> None:
     monkeypatch.setattr(sync_worker, "SessionLocal", session_factory)
     monkeypatch.setattr(sync_worker, "AsyncSessionLocal", session_factory)
-    monkeypatch.setattr(sync_worker, "GeminiEmbeddingProvider", lambda **kwargs: provider)
-    monkeypatch.setenv("GEMINI_API_KEY", "test-fake-gemini-key-for-unit-tests")
+    monkeypatch.setattr(sync_worker, "JinaEmbeddingProvider", lambda **kwargs: provider)
+    monkeypatch.setenv("JINA_API_KEY", "test-fake-jina-key-for-unit-tests")
     base_settings = sync_worker.get_settings()
     settings = base_settings.model_copy(
         update={
@@ -205,12 +205,12 @@ def _patch_sync_worker_deps(
             "sync_worker_heartbeat_interval_seconds": 10,
             "sync_worker_lease_ttl_seconds": 60,
             "sync_worker_repo_lock_ttl_seconds": 60,
-            "embedding_provider": "gemini",
+            "ai_embedding_provider": "jina",
             "embedding_dimensions": 768,
-            "embedding_profile_version": "v2",
-            "gemini_api_key": "test-fake-gemini-key-for-unit-tests",
-            "gemini_api_keys": "",
-            "gemini_embedding_model": "gemini-embedding-001",
+            "embedding_profile_version": "jina-code-v1",
+            "jina_api_key": "test-fake-jina-key-for-unit-tests",
+            "jina_api_keys": "",
+            "jina_embedding_model": "jina-embeddings-v2-base-code",
         }
     )
     monkeypatch.setattr(sync_worker, "get_settings", lambda: settings)

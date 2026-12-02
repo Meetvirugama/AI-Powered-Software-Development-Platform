@@ -87,11 +87,11 @@ async def test_sync_worker_closes_embedding_service_on_failure(db_session, monke
     mock_redis = AsyncMock()
     monkeypatch.setattr("app.services.sync_worker.get_redis_async", AsyncMock(return_value=mock_redis))
 
-    # Mock EmbeddingService and GeminiEmbeddingProvider
+    # Mock EmbeddingService and JinaEmbeddingProvider
     mock_embedding_service = MagicMock()
     mock_embedding_service.aclose = AsyncMock()
     monkeypatch.setattr("app.services.sync_worker.EmbeddingService", lambda **kw: mock_embedding_service)
-    monkeypatch.setattr("app.services.sync_worker.GeminiEmbeddingProvider", MagicMock())
+    monkeypatch.setattr("app.services.sync_worker.JinaEmbeddingProvider", MagicMock())
 
     # Mock IncrementalIndexer to raise an error during sync()
     mock_indexer = MagicMock()

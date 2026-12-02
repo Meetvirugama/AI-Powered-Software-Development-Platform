@@ -120,4 +120,14 @@ f8e174cfdd  # backend/tests/test_module8_audit_fixes.py synthetic test aws key
 d07f963c2b  # Synthetic token returned by the local Git checkout fixture
 df4609ae9a  # backend/tests/test_indexing_reliability_phase1.py (commit e43f754) synthetic sequential-digit Gemini key redaction fixture
 577d808c8a  # backend/tests/test_api_key_pool.py (commit 31563ecc on origin/yug) synthetic test key fixture
-190aec7389  # backend/tests/test_sandbox_backend.py (commit 133794c0 on origin/yug) synthetic MY_SECRET_TOKEN test fixture
+cd9da68f4f  # backend/tests/test_backend_audit_fixes.py synthetic Groq redaction test key
+a3e9b39705  # backend/tests/test_backend_audit_fixes.py synthetic Jina redaction test key
+eb0a287ce4  # backend/tests/test_groq_only_migration.py synthetic Groq redaction test key
+9d72cb1520  # backend/tests/test_groq_only_migration.py synthetic Groq validation test key
+402e6870e5  # backend/tests/test_groq_only_migration.py synthetic Jina validation test key
+5728db34c1  # backend/tests/test_groq_only_migration.py synthetic Groq startup credential test key
+95b0ec23cc  # backend/tests/test_groq_only_migration.py synthetic Jina startup credential test key
+04256be278  # backend/tests/test_jina_provider.py synthetic Jina redaction test key
+dd600d32b0  # backend/ai/embeddings/jina_provider.py log event name jina_embedding_circuit_open
+4b7477213e  # backend/ai/embeddings/jina_provider.py log event name jina_embedding_task_param_unsupported_retrying
+190aec7389  # backend/tests/test_sandbox_backend.py (commit 133794c0 on origin/yug) synthetic env allowlist test token

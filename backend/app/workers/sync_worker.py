@@ -21,7 +21,7 @@ from typing import Any
 from fastapi import FastAPI, Response, status
 from redis.exceptions import RedisError
 
-from app.core.config import get_settings
+from app.core.config import get_settings, validate_runtime_credentials
 from app.core.http_client import close_shared_http_client
 from app.core.logging import configure_logging
 from app.core.redis import close_redis, close_redis_async, get_redis_async
@@ -170,9 +170,13 @@ async def _worker_retention_maintenance_loop(
             continue
 
 
-async def run_worker(worker_id: str | None = None, *, stop_event: asyncio.Event | None = None) -> None:
+async def run_worker(
+    worker_id: str | None = None, *, stop_event: asyncio.Event | None = None
+) -> None:
     settings = get_settings()
     configure_logging(settings.log_level)
+    if settings.is_production:
+        validate_runtime_credentials(settings)
     if not worker_id:
         worker_id = generate_worker_id()
 
@@ -291,6 +295,10 @@ async def run_worker(worker_id: str | None = None, *, stop_event: asyncio.Event 
 
 @asynccontextmanager
 async def _worker_lifespan(app: FastAPI):
+    settings = get_settings()
+    configure_logging(settings.log_level)
+    if settings.is_production:
+        validate_runtime_credentials(settings)
     stop_event = asyncio.Event()
     app.state.worker_id = generate_worker_id()
     app.state.worker = asyncio.create_task(run_worker(app.state.worker_id, stop_event=stop_event))

@@ -38,7 +38,7 @@ flowchart TB
 On startup the lifespan:
 
 1. Configures logging (JSON formatter with request/trace ids, secret-redacting filter) and OpenTelemetry (if enabled).
-2. Builds shared services on `app.state`: LLM gateway (primary + fallback provider, concurrency semaphore), embedding service, retrieval pipeline (vector, lexical, fusion, reranker from `create_reranker()`, optional `SymbolGraphExpander`, two-level cache), RAG pipeline, agent orchestrator.
+2. Builds shared services on `app.state`: LLM gateway (Groq primary provider, fallback disabled, concurrency semaphore), embedding service (Jina AI via `ai.embeddings.factory`), retrieval pipeline (vector, lexical, fusion, reranker from `create_reranker()`, optional `SymbolGraphExpander`, two-level cache), RAG pipeline, agent orchestrator.
 3. Validates that required prompt templates exist.
 4. Runs startup reconciliation (unless `RUN_STARTUP_RECONCILIATION=false`): stale sync jobs, interrupted tasks, orphaned workspaces.
 5. Starts the embedded webhook worker loop (unless `DISABLE_EMBEDDED_WEBHOOK_WORKER`) and the embedded sync worker loop (unless `DISABLE_EMBEDDED_SYNC_WORKER`, which defaults to `true` in production).
@@ -69,7 +69,7 @@ flowchart LR
   GR --> RK["symbol_ranker: PageRank importance"]
   PR --> CH["indexer.chunker: symbol-aware chunks<br/>split &gt;512 tokens, merge small siblings"]
   CH --> INC["indexer.incremental: content-hash skip,<br/>batched inserts, index generation"]
-  INC --> EMB["embedding service (Gemini, 768-d)"] --> DB[("code_chunks: embedding,<br/>code_search_text")]
+  INC --> EMB["embedding service (Jina AI, 768-d)"] --> DB[("code_chunks: embedding,<br/>code_search_text")]
 ```
 
 ## Static analysis integrations

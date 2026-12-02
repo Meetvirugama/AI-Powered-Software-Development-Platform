@@ -358,7 +358,7 @@ async def test_llm_bug_detection_service_repairs_json_and_fences_prompt_injectio
         if len(calls) == 1:
             return LLMResponse(
                 content="```json\n{corrupted json\n```",
-                model="gemini-flash-lite-latest",
+                model="openai/gpt-oss-120b",
                 input_tokens=40,
                 output_tokens=10,
                 latency_ms=10.0,
@@ -383,7 +383,7 @@ async def test_llm_bug_detection_service_repairs_json_and_fences_prompt_injectio
         }
         return LLMResponse(
             content=json.dumps(valid_payload),
-            model="gemini-flash-lite-latest",
+            model="openai/gpt-oss-120b",
             input_tokens=50,
             output_tokens=45,
             latency_ms=14.0,
@@ -425,7 +425,7 @@ def sample_bug_request() -> BugDetectionRequest:
 def mock_llm_gateway() -> MagicMock:
     gateway = MagicMock()
     gateway.generate = AsyncMock()
-    gateway.provider = SimpleNamespace(provider_name="gemini")
+    gateway.provider = SimpleNamespace(provider_name="groq")
     return gateway
 
 
@@ -478,7 +478,7 @@ async def test_bug_detection_engine_finds_ai_defects_across_categories(
     }
     mock_llm_gateway.generate.return_value = LLMResponse(
         content=json.dumps(mock_payload),
-        model="gemini-flash-lite-latest",
+        model="openai/gpt-oss-120b",
     )
 
     engine = BugDetectionEngine(llm_gateway=mock_llm_gateway)
@@ -551,7 +551,7 @@ async def test_bug_detection_engine_uncertain_defect_handling(
     }
     mock_llm_gateway.generate.return_value = LLMResponse(
         content=json.dumps(mock_payload),
-        model="gemini-flash-lite-latest",
+        model="openai/gpt-oss-120b",
     )
 
     engine = BugDetectionEngine(llm_gateway=mock_llm_gateway)
@@ -588,8 +588,8 @@ async def test_bug_detection_engine_markdown_fence_stripping_and_repair(
     }
 
     mock_llm_gateway.generate.side_effect = [
-        LLMResponse(content="```json\n{ bad json syntax ...\n```", model="gemini-flash-lite-latest"),
-        LLMResponse(content=f"```json\n{json.dumps(valid_payload)}\n```", model="gemini-flash-lite-latest"),
+        LLMResponse(content="```json\n{ bad json syntax ...\n```", model="openai/gpt-oss-120b"),
+        LLMResponse(content=f"```json\n{json.dumps(valid_payload)}\n```", model="openai/gpt-oss-120b"),
     ]
 
     engine = BugDetectionEngine(llm_gateway=mock_llm_gateway)
@@ -608,7 +608,7 @@ async def test_bug_detection_engine_repair_exhaustion_raises(
     """Acceptance: Malformed output after 2 attempts raises LLMValidationError (no silent empty output)."""
     mock_llm_gateway.generate.return_value = LLMResponse(
         content="not a valid json object anywhere",
-        model="gemini-flash-lite-latest",
+        model="openai/gpt-oss-120b",
     )
 
     engine = BugDetectionEngine(llm_gateway=mock_llm_gateway)
@@ -663,7 +663,7 @@ FIXTURES_DIR = Path(__file__).parent / "fixtures" / "defect_fixtures"
 def mock_gateway():
     gw = MagicMock()
     gw.generate = AsyncMock()
-    gw.provider = MagicMock(provider_name="gemini")
+    gw.provider = MagicMock(provider_name="groq")
     return gw
 
 
@@ -723,7 +723,7 @@ async def test_bug_detection_qa_ai_reasoning_and_sources(mock_gateway):
 
     mock_gateway.generate.return_value = LLMResponse(
         content=json.dumps({"findings": [finding_dict], "missing_context": []}),
-        model="gemini-flash-latest",
+        model="openai/gpt-oss-120b",
     )
 
     svc = LLMBugDetectionService(mock_gateway)

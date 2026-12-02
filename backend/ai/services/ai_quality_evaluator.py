@@ -4,7 +4,7 @@ Owner: Dev — Week 3 Day 6 Deliverable (Docs/daily_tasks.md line 664 & Docs/wee
 Reference: Docs/week3.md §4.1 (AI Provider Policy), §4.3 (Quality & Reliability), §6
 
 Responsibilities:
-1. Provider Validator: Checks that the platform only uses approved AI providers (Google Gemini and Groq).
+1. Provider Validator: Checks that the platform only uses approved AI providers (Groq).
 2. False-Positive Evaluator: Feeds clean, bug-free code to the AI and verifies 0.0% false-positive rate.
 3. Defect Fixture Evaluator: Measures Precision, Recall, and F1 score on known defect fixtures.
 4. Schema Conformance Checker: Verifies strict Pydantic schema conformance.
@@ -36,8 +36,8 @@ from app.schemas.ai_quality import (
 
 logger = logging.getLogger(__name__)
 
-# List of LLM providers explicitly permitted by company policy (Docs/week3.md §4.1 / ADR-008)
-_PERMITTED_PROVIDERS: set[str] = {"gemini", "groq"}
+# List of LLM providers explicitly permitted by platform policy
+_PERMITTED_PROVIDERS: set[str] = {"groq"}
 
 _EXPLANATION_JUDGE_SYSTEM_PROMPT = """You are an impartial Principal Software Engineer acting as an LLM-as-Judge (P-28) evaluating the quality of an AI-generated CodeExplanation against the ground-truth source code and call-graph context.
 
@@ -72,7 +72,7 @@ class AIQualityEvaluator:
         )
 
     # =======================================================================
-    # 1. Provider Policy Validation (Gemini and Groq Only)
+    # 1. Provider Policy Validation (Groq Only)
     # =======================================================================
 
     def validate_provider(self, gateway_or_provider: Any) -> ProviderValidationCheck:
@@ -113,6 +113,7 @@ class AIQualityEvaluator:
 
         if provider_name not in self.permitted_providers:
             allowed_list = ", ".join(sorted(self.permitted_providers))
+            verb = "is" if len(self.permitted_providers) == 1 else "are"
             return ProviderValidationCheck(
                 provider_name=provider_name,
                 status="INVALID_PROVIDER",
@@ -121,7 +122,7 @@ class AIQualityEvaluator:
                 active_model=str(active_model),
                 message=(
                     f"Provider '{provider_name}' is not permitted by policy. "
-                    f"Only {allowed_list} are allowed."
+                    f"Only {allowed_list} {verb} allowed."
                 ),
             )
 
@@ -359,13 +360,18 @@ class AIQualityEvaluator:
         if key_symbols:
             comp_score += 0.75
         else:
-            suggestions.append("Populate `key_symbols` with the primary functions/classes in scope.")
+            suggestions.append(
+                "Populate `key_symbols` with the primary functions/classes in scope."
+            )
         if len(inputs_outputs.strip()) >= 15:
             comp_score += 0.75
         comp_score = min(5.0, comp_score)
 
         # 2. Factual accuracy (1.0 - 5.0): check alignment with identifiers in source_code / expected_symbols
-        identifiers = set(expected_symbols or re.findall(r"\b(?:def|class|function|const)\s+([A-Za-z_][A-Za-z0-9_]*)", source_code))
+        identifiers = set(
+            expected_symbols
+            or re.findall(r"\b(?:def|class|function|const)\s+([A-Za-z_][A-Za-z0-9_]*)", source_code)
+        )
         explained_sym_names = {str(getattr(s, "name", s)).lower() for s in key_symbols}
         if identifiers:
             matched_ids = sum(
@@ -376,7 +382,9 @@ class AIQualityEvaluator:
             coverage_ratio = matched_ids / max(1, len(identifiers))
             factual_score = round(2.5 + 2.5 * min(1.0, coverage_ratio), 2)
             if coverage_ratio < 0.5:
-                suggestions.append("Reference the specific function/class identifiers defined in the target snippet.")
+                suggestions.append(
+                    "Reference the specific function/class identifiers defined in the target snippet."
+                )
         else:
             factual_score = 4.0 if len(purpose.strip()) >= 15 else 2.5
 
@@ -387,7 +395,9 @@ class AIQualityEvaluator:
             cg_ratio = matched_neighbors / len(neighbor_names)
             cg_score = round(2.0 + 3.0 * min(1.0, cg_ratio), 2)
             if cg_ratio < 0.5:
-                suggestions.append("Include 1-hop caller and callee interactions in `execution_flow` or `dependencies`.")
+                suggestions.append(
+                    "Include 1-hop caller and callee interactions in `execution_flow` or `dependencies`."
+                )
         elif deps or exec_flow:
             cg_score = 4.5
         else:
@@ -403,7 +413,9 @@ class AIQualityEvaluator:
             cite_score = 5.0 if valid_line_sources == len(sources) else 3.8
         else:
             cite_score = 2.0
-            suggestions.append("Attach grounded `AnalysisSourceReference` items with 1-indexed line ranges.")
+            suggestions.append(
+                "Attach grounded `AnalysisSourceReference` items with 1-indexed line ranges."
+            )
 
         # 5. Redaction transparency (1.0 - 5.0)
         source_has_redaction = "[REDACTED" in (source_code or "")
@@ -414,7 +426,9 @@ class AIQualityEvaluator:
                 redaction_score = 4.0
             else:
                 redaction_score = 2.0
-                suggestions.append("Surface `has_redacted_content` and `redaction_notice` when `[REDACTED]` appears in source chunks.")
+                suggestions.append(
+                    "Surface `has_redacted_content` and `redaction_notice` when `[REDACTED]` appears in source chunks."
+                )
         else:
             redaction_score = 5.0
 
@@ -465,7 +479,7 @@ class AIQualityEvaluator:
         if llm_gateway is None:
             return baseline
 
-        # Enforce ADR-008 provider policy (only Gemini and Groq allowed)
+        # Enforce Groq-only provider policy
         self.enforce_provider_policy(llm_gateway)
 
         try:
@@ -483,9 +497,16 @@ class AIQualityEvaluator:
                 f"CANDIDATE EXPLANATION JSON:\n{redact(exp_json)[:6000]}\n\n"
                 "Score this explanation strictly using the 5-dimension rubric."
             )
+            try:
+                from app.core.config import get_settings
+
+                configured_model = getattr(get_settings(), "active_chat_model", None)
+            except Exception:  # noqa: BLE001
+                configured_model = None
             model_name = (
                 getattr(getattr(llm_gateway, "provider", None), "default_model", None)
-                or "gemini-2.5-flash"
+                or configured_model
+                or "openai/gpt-oss-120b"
             )
             req = LLMRequest(
                 model=str(model_name),
@@ -502,11 +523,34 @@ class AIQualityEvaluator:
             cleaned = OutputValidator.clean_json_text(raw_content)
             parsed = json.loads(cleaned)
             if isinstance(parsed, dict):
-                fa = min(5.0, max(1.0, float(parsed.get("factual_accuracy", baseline.factual_accuracy))))
+                fa = min(
+                    5.0, max(1.0, float(parsed.get("factual_accuracy", baseline.factual_accuracy)))
+                )
                 comp = min(5.0, max(1.0, float(parsed.get("completeness", baseline.completeness))))
-                cg = min(5.0, max(1.0, float(parsed.get("call_graph_context_clarity", baseline.call_graph_context_clarity))))
-                cite = min(5.0, max(1.0, float(parsed.get("citation_grounding", baseline.citation_grounding))))
-                red_t = min(5.0, max(1.0, float(parsed.get("redaction_transparency", baseline.redaction_transparency))))
+                cg = min(
+                    5.0,
+                    max(
+                        1.0,
+                        float(
+                            parsed.get(
+                                "call_graph_context_clarity", baseline.call_graph_context_clarity
+                            )
+                        ),
+                    ),
+                )
+                cite = min(
+                    5.0,
+                    max(1.0, float(parsed.get("citation_grounding", baseline.citation_grounding))),
+                )
+                red_t = min(
+                    5.0,
+                    max(
+                        1.0,
+                        float(
+                            parsed.get("redaction_transparency", baseline.redaction_transparency)
+                        ),
+                    ),
+                )
                 overall = self._compute_composite_rubric_score(fa, comp, cg, cite, red_t)
                 return ExplanationQualityRubric(
                     factual_accuracy=fa,
@@ -605,7 +649,9 @@ class AIQualityEvaluator:
         if total_samples <= 0 or len(clean_samples) == 0 or len(defect_fixtures) == 0:
             passed = False
         else:
-            all_providers_allowed = all(p.is_allowed for p in provider_checks) if provider_checks else True
+            all_providers_allowed = (
+                all(p.is_allowed for p in provider_checks) if provider_checks else True
+            )
             passed = (
                 fp_rate <= 0.05
                 and precision >= 0.80

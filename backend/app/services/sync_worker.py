@@ -34,7 +34,8 @@ from uuid import UUID
 from redis.exceptions import TimeoutError as RedisTimeoutError
 from sqlalchemy import func, select, update
 
-from ai.embeddings.gemini_provider import GeminiEmbeddingProvider
+from ai.embeddings.factory import create_embedding_service
+from ai.embeddings.jina_provider import JinaEmbeddingProvider
 from ai.embeddings.rate_limiter import DistributedEmbeddingRateLimiter
 from ai.embeddings.service import CachedEmbeddingService, EmbeddingService
 from app.core.config import get_settings
@@ -53,6 +54,7 @@ from scanner.walker import FileWalker
 
 logger = logging.getLogger(__name__)
 _DEFAULT_EMBEDDING_SERVICE = EmbeddingService
+_DEFAULT_JINA_PROVIDER = JinaEmbeddingProvider
 
 __all__ = [
     "RepositoryBusyError",
@@ -69,7 +71,9 @@ def _user_facing_error(exc: BaseException) -> str:
     if isinstance(exc, IndexingError):
         message = raw_message.splitlines()[0]
         return redact(f"{exc.__class__.__name__}: {message}")[:SYNC_ERROR_MAX_CHARS]
-    if ("Remote branch" in raw_message and "not found" in raw_message) or "empty or branch" in raw_message:
+    if (
+        "Remote branch" in raw_message and "not found" in raw_message
+    ) or "empty or branch" in raw_message:
         return "Repository is empty on GitHub (no commits or branch found). Push at least one commit to GitHub and click Sync again."
     if "is empty" in raw_message.lower():
         for line in raw_message.splitlines():
@@ -90,7 +94,9 @@ def _set_job_progress(job_id: UUID, **fields: Any) -> None:
                 setattr(job, key, value)
             db.commit()
     except Exception as exc:
-        logger.debug("sync_job_progress_update_failed", extra={"job_id": str(job_id), "error": str(exc)})
+        logger.debug(
+            "sync_job_progress_update_failed", extra={"job_id": str(job_id), "error": str(exc)}
+        )
 
 
 async def _set_job_progress_async(job_id: UUID, **fields: Any) -> None:
@@ -128,7 +134,9 @@ async def _publish_sync_progress(
             progress_pct = 98
         elif stage == SyncJobStage.INDEXING.value:
             if files_total > 0:
-                progress_pct = min(99, max(25, int(round(25 + (files_processed / files_total) * 70))))
+                progress_pct = min(
+                    99, max(25, int(round(25 + (files_processed / files_total) * 70)))
+                )
             else:
                 progress_pct = 25
         elif stage == SyncJobStage.SCANNING.value:
@@ -179,7 +187,9 @@ async def _publish_sync_progress(
             ),
         )
     except Exception as exc:
-        logger.debug("sync_progress_publish_failed", extra={"job_id": str(job_id), "error": str(exc)})
+        logger.debug(
+            "sync_progress_publish_failed", extra={"job_id": str(job_id), "error": str(exc)}
+        )
 
 
 class RepositoryBusyError(Exception):
@@ -232,7 +242,9 @@ async def _heartbeat_lease(
                 effective_lock_ttl = lock_ttl if lock_ttl is not None else ttl * 2
                 renewed = False
                 if hasattr(redis, "eval"):
-                    res = await redis.eval(_RENEW_IF_OWNER_LUA, 1, lock_key, worker_id, str(effective_lock_ttl))
+                    res = await redis.eval(
+                        _RENEW_IF_OWNER_LUA, 1, lock_key, worker_id, str(effective_lock_ttl)
+                    )
                     renewed = bool(res == 1)
                 elif hasattr(redis, "get") and hasattr(redis, "expire"):
                     curr = redis.get(lock_key)
@@ -321,7 +333,11 @@ def _persist_interrupted_job_state(
             repo = db.get(Repository, repository_id)
             job = db.get(SyncJob, job_id)
             newer_active = _has_newer_active_sync_job(db, repository_id, job) if job else False
-            if job and job.status in (SyncJobStatus.RUNNING, SyncJobStatus.QUEUED) and not newer_active:
+            if (
+                job
+                and job.status in (SyncJobStatus.RUNNING, SyncJobStatus.QUEUED)
+                and not newer_active
+            ):
                 if attempt_count < max_retries:
                     job.status = SyncJobStatus.QUEUED
                     job.stage = SyncJobStage.QUEUED.value
@@ -366,7 +382,11 @@ async def process_sync_job(
     settings = get_settings()
     perf = PipelinePerformanceTracker(
         "repository_sync",
-        slow_thresholds_ms={"github_download_ms": 15_000.0, "index_ms": 45_000.0, "total_ms": 60_000.0},
+        slow_thresholds_ms={
+            "github_download_ms": 15_000.0,
+            "index_ms": 45_000.0,
+            "total_ms": 60_000.0,
+        },
     )
     clone_dir: Path | None = None
     assigned_worker = worker_id or f"sync-worker-{uuid.uuid4().hex[:8]}"
@@ -549,7 +569,9 @@ async def process_sync_job(
                     else:
                         await redis.delete(lock_key)
                 except Exception as cleanup_exc:
-                    logger.debug("sync_lock_cancel_cleanup_warning", extra={"error": str(cleanup_exc)})
+                    logger.debug(
+                        "sync_lock_cancel_cleanup_warning", extra={"error": str(cleanup_exc)}
+                    )
             _persist_interrupted_job_state(
                 job_id=job_id,
                 repository_id=repository_id,
@@ -632,9 +654,7 @@ async def process_sync_job(
                 )
                 job.status = SyncJobStatus.FAILED
                 job.stage = SyncJobStage.FAILED.value
-                job.error_message = (
-                    "The GitHub App installation for this repository is missing. Reinstall the app and reconnect."
-                )
+                job.error_message = "The GitHub App installation for this repository is missing. Reinstall the app and reconnect."
                 job.finished_at = datetime.now(timezone.utc)
                 repo.sync_status = SyncStatus.FAILED
                 repo.last_sync_error = job.error_message
@@ -670,7 +690,11 @@ async def process_sync_job(
                         if isinstance(live_branch, str) and live_branch and live_branch != branch:
                             logger.info(
                                 "sync_default_branch_changed",
-                                extra={"repo_id": str(repository_id), "old": branch, "new": live_branch},
+                                extra={
+                                    "repo_id": str(repository_id),
+                                    "old": branch,
+                                    "new": live_branch,
+                                },
                             )
                             branch = live_branch
                             with SessionLocal() as db:
@@ -684,7 +708,9 @@ async def process_sync_job(
                             if isinstance(live_sha, str) and live_sha:
                                 head_sha = live_sha
                     except Exception as branch_exc:
-                        logger.debug("sync_default_branch_refresh_skipped", extra={"error": str(branch_exc)})
+                        logger.debug(
+                            "sync_default_branch_refresh_skipped", extra={"error": str(branch_exc)}
+                        )
 
         # Step 5: Shallow clone workspace
         temp_root = Path(tempfile.gettempdir()) / "ai_platform_workspaces"
@@ -715,7 +741,12 @@ async def process_sync_job(
 
         if (clone_dir / ".git").is_dir():
             git = await asyncio.create_subprocess_exec(
-                "git", "-C", str(clone_dir), "rev-parse", "--verify", "HEAD",
+                "git",
+                "-C",
+                str(clone_dir),
+                "rev-parse",
+                "--verify",
+                "HEAD",
                 stdout=asyncio.subprocess.PIPE,
             )
             stdout, _ = await git.communicate()
@@ -724,7 +755,9 @@ async def process_sync_job(
                 raise RuntimeError("Could not identify the checked-out commit for indexing.")
             head_sha = checked_out
         elif not head_sha and clone_dir.exists():
-            raise RuntimeError("Could not identify the commit for the downloaded repository archive.")
+            raise RuntimeError(
+                "Could not identify the commit for the downloaded repository archive."
+            )
         if target_commit_sha and head_sha != target_commit_sha:
             raise RuntimeError("The checked-out branch moved beyond the requested sync commit.")
 
@@ -766,60 +799,91 @@ async def process_sync_job(
         )
 
         # Step 7: Initialize rate limiter and CachedEmbeddingService (batch_size=100)
-        gemini_keys = settings.all_gemini_keys
-        scaled_rpm = settings.embedding_max_requests_per_minute * max(1, len(gemini_keys))
+        jina_keys = settings.all_jina_keys
+        scaled_rpm = settings.embedding_max_requests_per_minute * max(1, len(jina_keys))
         rate_limiter = DistributedEmbeddingRateLimiter(
             redis=redis,
             max_requests_per_minute=scaled_rpm,
         )
 
-        embedding_provider = (
-            GeminiEmbeddingProvider(
-                api_keys=gemini_keys,
-                model=settings.gemini_embedding_model,
-                dimensions=settings.embedding_dimensions,
-                max_retries=int(getattr(settings, "embedding_max_retries", 4)),
-                profile_version=getattr(settings, "embedding_profile_version", "v2"),
-                document_task_type=getattr(
-                    settings, "embedding_document_task_type", "RETRIEVAL_DOCUMENT"
-                ),
-                query_task_type=getattr(
-                    settings, "embedding_query_task_type", "CODE_RETRIEVAL_QUERY"
-                ),
-                redis=redis,
-                rate_limiter=rate_limiter,
-                max_retry_delay=float(getattr(settings, "embedding_max_retry_delay_seconds", 30.0)),
-                circuit_failure_threshold=int(
-                    getattr(settings, "embedding_circuit_failure_threshold", 5)
-                ),
-                circuit_cooldown_seconds=float(
-                    getattr(settings, "embedding_circuit_cooldown_seconds", 45.0)
-                ),
-            )
-            if gemini_keys
-            else None
-        )
         emb_batch_size = min(max(1, int(getattr(settings, "embedding_batch_size", 100))), 100)
-        if EmbeddingService is _DEFAULT_EMBEDDING_SERVICE and embedding_provider is not None:
-            embedding_service: Any = CachedEmbeddingService(
-                provider=embedding_provider,
-                batch_size=emb_batch_size,
-                max_concurrency=settings.embedding_max_concurrency,
-                rate_limiter=rate_limiter,
+        use_default_factory = (
+            EmbeddingService is _DEFAULT_EMBEDDING_SERVICE
+            and JinaEmbeddingProvider is _DEFAULT_JINA_PROVIDER
+        )
+
+        embedding_provider: Any = None
+        if use_default_factory and jina_keys:
+            embedding_service: Any = create_embedding_service(
+                settings=settings,
                 redis_client=redis,
-            )
-        else:
-            embedding_service = EmbeddingService(
-                provider=embedding_provider,
+                rate_limiter=rate_limiter,
                 batch_size=emb_batch_size,
                 max_concurrency=settings.embedding_max_concurrency,
-                rate_limiter=rate_limiter,
             )
+            embedding_provider = embedding_service.provider
+        elif JinaEmbeddingProvider is _DEFAULT_JINA_PROVIDER and jina_keys:
+            embedding_service = create_embedding_service(
+                settings=settings,
+                redis_client=redis,
+                rate_limiter=rate_limiter,
+                batch_size=emb_batch_size,
+                max_concurrency=settings.embedding_max_concurrency,
+                service_cls=EmbeddingService,
+                use_cache=False,
+            )
+            embedding_provider = getattr(embedding_service, "provider", None)
+        else:
+            embedding_provider = (
+                JinaEmbeddingProvider(
+                    api_keys=jina_keys,
+                    model=settings.jina_embedding_model,
+                    dimensions=settings.embedding_dimensions,
+                    max_retries=int(getattr(settings, "embedding_max_retries", 4)),
+                    profile_version=getattr(settings, "embedding_profile_version", "jina-code-v1"),
+                    document_task_type=getattr(
+                        settings, "embedding_document_task_type", "retrieval.passage"
+                    ),
+                    query_task_type=getattr(
+                        settings, "embedding_query_task_type", "retrieval.query"
+                    ),
+                    redis=redis,
+                    rate_limiter=rate_limiter,
+                    max_retry_delay=float(
+                        getattr(settings, "embedding_max_retry_delay_seconds", 30.0)
+                    ),
+                    circuit_failure_threshold=int(
+                        getattr(settings, "embedding_circuit_failure_threshold", 5)
+                    ),
+                    circuit_cooldown_seconds=float(
+                        getattr(settings, "embedding_circuit_cooldown_seconds", 45.0)
+                    ),
+                )
+                if jina_keys
+                else None
+            )
+            if EmbeddingService is _DEFAULT_EMBEDDING_SERVICE and embedding_provider is not None:
+                embedding_service = CachedEmbeddingService(
+                    provider=embedding_provider,
+                    batch_size=emb_batch_size,
+                    max_concurrency=settings.embedding_max_concurrency,
+                    rate_limiter=rate_limiter,
+                    redis_client=redis,
+                )
+            else:
+                embedding_service = EmbeddingService(
+                    provider=embedding_provider,
+                    batch_size=emb_batch_size,
+                    max_concurrency=settings.embedding_max_concurrency,
+                    rate_limiter=rate_limiter,
+                )
 
         # Re-check repository existence before running indexer (Issue #183)
         with SessionLocal() as db:
             if not db.get(Repository, repository_id):
-                logger.warning("sync_worker_aborted_repository_deleted", extra={"repo_id": str(repository_id)})
+                logger.warning(
+                    "sync_worker_aborted_repository_deleted", extra={"repo_id": str(repository_id)}
+                )
                 if clone_dir and clone_dir.exists():
                     shutil.rmtree(clone_dir, ignore_errors=True)
                 await embedding_service.aclose()
@@ -828,11 +892,17 @@ async def process_sync_job(
                 return True
 
         try:
-            if not gemini_keys and not hasattr(embedding_service, "_mock_name") and embedding_provider is None:
-                raise ValueError("No GEMINI_API_KEYS configured for embeddings.")
+            if (
+                not jina_keys
+                and not hasattr(embedding_service, "_mock_name")
+                and embedding_provider is None
+            ):
+                raise ValueError("No JINA_API_KEY configured for embeddings.")
 
             if lost_ownership_event.is_set():
-                raise RuntimeError(f"Sync worker {assigned_worker} lost lock ownership before indexing")
+                raise RuntimeError(
+                    f"Sync worker {assigned_worker} lost lock ownership before indexing"
+                )
 
             # Step 8: Run IncrementalIndexer with bounded timeout and live SSE progress callbacks
             indexer = IncrementalIndexer(
@@ -847,11 +917,7 @@ async def process_sync_job(
                     repository_id=repository_id,
                     job_id=job_id,
                     stage=str(progress_payload.get("stage") or SyncJobStage.INDEXING.value),
-                    stats={
-                        k: v
-                        for k, v in progress_payload.items()
-                        if k != "stage"
-                    },
+                    stats={k: v for k, v in progress_payload.items() if k != "stage"},
                 )
 
             max_index_timeout = float(settings.sync_job_timeout_seconds)
@@ -869,11 +935,15 @@ async def process_sync_job(
         except TimeoutError as timeout_exc:
             logger.error(
                 "sync_worker_indexing_timeout",
-                extra={"job_id": str(job_id), "repo_id": str(repository_id), "timeout_s": max_index_timeout},
+                extra={
+                    "job_id": str(job_id),
+                    "repo_id": str(repository_id),
+                    "timeout_s": max_index_timeout,
+                },
             )
             raise RuntimeError(
                 f"Indexing timed out after {int(max_index_timeout)}s while embedding code chunks. "
-                "Verify your GEMINI_API_KEY quota or click Sync to retry."
+                "Verify your JINA_API_KEY quota or click Sync to retry."
             ) from timeout_exc
         finally:
             await embedding_service.aclose()
@@ -912,12 +982,15 @@ async def process_sync_job(
         with perf.measure("cache_invalidate_ms"):
             try:
                 from ai.retrieval.cache import get_retrieval_cache
+
                 cache = get_retrieval_cache(redis_client=redis)
                 # Always unique: a forced re-sync of the *same* commit (e.g. after re-embedding) must
                 # still move cached retrieval results to a new version.
                 commit_part = (head_sha or target_commit_sha or "v")[:12]
                 new_version = f"{commit_part}-{int(time.time() * 1000)}"
-                deleted = await cache.invalidate_repository(repository_id, new_index_version=new_version)
+                deleted = await cache.invalidate_repository(
+                    repository_id, new_index_version=new_version
+                )
                 logger.info(
                     "sync_retrieval_cache_invalidated",
                     extra={
@@ -946,7 +1019,9 @@ async def process_sync_job(
                 )
                 return True
 
-            if job.status != SyncJobStatus.RUNNING or _has_newer_active_sync_job(db, repository_id, job):
+            if job.status != SyncJobStatus.RUNNING or _has_newer_active_sync_job(
+                db, repository_id, job
+            ):
                 logger.warning(
                     "sync_job_superseded_skipping_finalization",
                     extra={
@@ -960,10 +1035,12 @@ async def process_sync_job(
 
             repo_repo = RepositoryRepository(db)
             if not hasattr(db, "_mock_name"):
-                file_count, _symbol_count, persisted_chunk_count = repo_repo.refresh_repository_counts(
-                    repository_id
+                file_count, _symbol_count, persisted_chunk_count = (
+                    repo_repo.refresh_repository_counts(repository_id)
                 )
-                if (files_chunked > 0 or stats_dict.get("indexed", 0) > 0) and persisted_chunk_count == 0:
+                if (
+                    files_chunked > 0 or stats_dict.get("indexed", 0) > 0
+                ) and persisted_chunk_count == 0:
                     db.rollback()
                     raise IndexingError(
                         "Indexing verification failed: 0 code chunks persisted in database "
@@ -1241,7 +1318,9 @@ async def recover_stale_processing_jobs(
                     age = (now - job_time).total_seconds() if job_time else 0.0
 
                     claim_time = payload.get("claimed_at")
-                    claim_age = (time.time() - float(claim_time)) if claim_time is not None else None
+                    claim_age = (
+                        (time.time() - float(claim_time)) if claim_time is not None else None
+                    )
 
                     # Reclaim when lease is absent AND lease TTL (or fallback timeout) has elapsed
                     is_stale = (
@@ -1279,7 +1358,9 @@ async def recover_stale_processing_jobs(
                                 extra={
                                     "job_id": str(job_id),
                                     "attempt": attempt_count + 1,
-                                    "age_seconds": round(claim_age if claim_age is not None else age, 1),
+                                    "age_seconds": round(
+                                        claim_age if claim_age is not None else age, 1
+                                    ),
                                 },
                             )
                         else:
@@ -1308,7 +1389,9 @@ async def recover_stale_processing_jobs(
 
                         recovered.append(str(job_id))
                 except Exception as parse_err:
-                    logger.warning("stale_processing_job_parse_error", extra={"error": str(parse_err)})
+                    logger.warning(
+                        "stale_processing_job_parse_error", extra={"error": str(parse_err)}
+                    )
                     if hasattr(redis, "lrem"):
                         await redis.lrem("sync_jobs:processing", 1, raw_item)
     except Exception as exc:
@@ -1431,7 +1514,9 @@ async def sync_worker_loop(
         existing_job_ids = await _collect_existing_redis_job_ids(redis)
         with SessionLocal() as init_db:
             reconcile_stale_sync_jobs(init_db, timeout_seconds=300)
-            pending_jobs = list(init_db.scalars(select(SyncJob).where(SyncJob.status == SyncJobStatus.QUEUED)).all())
+            pending_jobs = list(
+                init_db.scalars(select(SyncJob).where(SyncJob.status == SyncJobStatus.QUEUED)).all()
+            )
             for pj in pending_jobs:
                 if str(pj.id) in existing_job_ids:
                     logger.debug(
@@ -1515,7 +1600,9 @@ async def sync_worker_loop(
     try:
         while True:
             if stop_event is not None and stop_event.is_set():
-                logger.info("sync_worker_loop_stopping_on_event", extra={"worker_id": assigned_worker})
+                logger.info(
+                    "sync_worker_loop_stopping_on_event", extra={"worker_id": assigned_worker}
+                )
                 break
 
             try:
@@ -1528,11 +1615,17 @@ async def sync_worker_loop(
                         and "blmove" not in redis._mock_children
                     )
                     if is_mock_with_brpoplpush:
-                        raw_data = await redis.brpoplpush("sync_jobs", "sync_jobs:processing", timeout=1)
+                        raw_data = await redis.brpoplpush(
+                            "sync_jobs", "sync_jobs:processing", timeout=1
+                        )
                     elif hasattr(redis, "blmove"):
-                        raw_data = await redis.blmove("sync_jobs", "sync_jobs:processing", 1, "RIGHT", "LEFT")
+                        raw_data = await redis.blmove(
+                            "sync_jobs", "sync_jobs:processing", 1, "RIGHT", "LEFT"
+                        )
                     elif hasattr(redis, "brpoplpush"):
-                        raw_data = await redis.brpoplpush("sync_jobs", "sync_jobs:processing", timeout=1)
+                        raw_data = await redis.brpoplpush(
+                            "sync_jobs", "sync_jobs:processing", timeout=1
+                        )
                     elif hasattr(redis, "rpoplpush"):
                         raw_data = await redis.rpoplpush("sync_jobs", "sync_jobs:processing")
                         if not raw_data:
@@ -1565,7 +1658,9 @@ async def sync_worker_loop(
                         await asyncio.sleep(2.0)
 
                 if raw_data:
-                    decoded = raw_data.decode("utf-8") if isinstance(raw_data, bytes) else str(raw_data)
+                    decoded = (
+                        raw_data.decode("utf-8") if isinstance(raw_data, bytes) else str(raw_data)
+                    )
                     payload: dict[str, Any] = {}
                     processing_item: Any = raw_data
                     success = False
@@ -1601,19 +1696,28 @@ async def sync_worker_loop(
                                         await lrem_res
                                     processing_item = stamped_raw
                                 except Exception as stamp_exc:
-                                    logger.debug("sync_worker_claim_stamp_skipped", extra={"error": str(stamp_exc)})
+                                    logger.debug(
+                                        "sync_worker_claim_stamp_skipped",
+                                        extra={"error": str(stamp_exc)},
+                                    )
                                     processing_item = raw_data
 
                         job_id = UUID(payload["job_id"])
                         repo_id = UUID(payload["repository_id"])
                         user_id = UUID(payload["user_id"])
                         attempt_count = int(payload.get("attempt_count", 1))
-                        target_commit = payload.get("target_commit_sha") or payload.get("commit_sha")
+                        target_commit = payload.get("target_commit_sha") or payload.get(
+                            "commit_sha"
+                        )
                         force_flag = bool(payload.get("force", False))
 
                         logger.info(
                             "sync_worker_dequeued_job",
-                            extra={"job_id": str(job_id), "repo_id": str(repo_id), "attempt": attempt_count},
+                            extra={
+                                "job_id": str(job_id),
+                                "repo_id": str(repo_id),
+                                "attempt": attempt_count,
+                            },
                         )
 
                         success = await process_sync_job(
@@ -1631,7 +1735,11 @@ async def sync_worker_loop(
                     except RepositoryBusyError as busy_exc:
                         logger.warning(
                             "sync_worker_repository_busy_delaying",
-                            extra={"repo_id": payload.get("repository_id"), "job_id": payload.get("job_id"), "error": str(busy_exc)},
+                            extra={
+                                "repo_id": payload.get("repository_id"),
+                                "job_id": payload.get("job_id"),
+                                "error": str(busy_exc),
+                            },
                         )
                         is_busy = True
                         success = False
@@ -1650,7 +1758,9 @@ async def sync_worker_loop(
                             try:
                                 await redis.lrem("sync_jobs:processing", 1, processing_item)
                             except Exception as lrem_exc:
-                                logger.warning("sync_worker_ack_lrem_warning", extra={"error": str(lrem_exc)})
+                                logger.warning(
+                                    "sync_worker_ack_lrem_warning", extra={"error": str(lrem_exc)}
+                                )
                     elif is_busy and payload:
                         # Repository-lock conflict: re-enqueue with delay WITHOUT incrementing attempt_count
                         payload.pop("claimed_at", None)
@@ -1660,12 +1770,17 @@ async def sync_worker_loop(
                             try:
                                 await redis.rpush("sync_jobs", busy_payload)
                             except Exception as rpush_exc:
-                                logger.warning("sync_worker_busy_rpush_warning", extra={"error": str(rpush_exc)})
+                                logger.warning(
+                                    "sync_worker_busy_rpush_warning",
+                                    extra={"error": str(rpush_exc)},
+                                )
                         if hasattr(redis, "lrem"):
                             try:
                                 await redis.lrem("sync_jobs:processing", 1, processing_item)
                             except Exception as lrem_exc:
-                                logger.warning("sync_worker_ack_lrem_warning", extra={"error": str(lrem_exc)})
+                                logger.warning(
+                                    "sync_worker_ack_lrem_warning", extra={"error": str(lrem_exc)}
+                                )
                     elif payload:
                         # Real sync failure: check retry budget
                         cur_attempt = int(payload.get("attempt_count", 1))
@@ -1683,9 +1798,15 @@ async def sync_worker_loop(
                                                 retry_job.status == SyncJobStatus.COMPLETED
                                                 or (
                                                     retry_job.status == SyncJobStatus.FAILED
-                                                    and "superseded" in (getattr(retry_job, "error_message", None) or "").lower()
+                                                    and "superseded"
+                                                    in (
+                                                        getattr(retry_job, "error_message", None)
+                                                        or ""
+                                                    ).lower()
                                                 )
-                                                or _has_newer_active_sync_job(retry_db, retry_job.repository_id, retry_job)
+                                                or _has_newer_active_sync_job(
+                                                    retry_db, retry_job.repository_id, retry_job
+                                                )
                                             )
                                             if is_superseded_retry:
                                                 should_requeue_retry = False
@@ -1697,7 +1818,10 @@ async def sync_worker_loop(
                             except Exception as retry_db_exc:
                                 logger.warning(
                                     "sync_job_retry_status_reset_warning",
-                                    extra={"job_id": payload.get("job_id"), "error": str(retry_db_exc)},
+                                    extra={
+                                        "job_id": payload.get("job_id"),
+                                        "error": str(retry_db_exc),
+                                    },
                                 )
 
                             if not should_requeue_retry:
@@ -1710,8 +1834,14 @@ async def sync_worker_loop(
                             else:
                                 payload.pop("claimed_at", None)
                                 payload["attempt_count"] = cur_attempt + 1
-                                base_delay = float(getattr(settings, "sync_worker_retry_base_delay_seconds", 2.0))
-                                delay = min(60.0, base_delay * (2 ** (cur_attempt - 1)) + random.uniform(0.1, 0.5))
+                                base_delay = float(
+                                    getattr(settings, "sync_worker_retry_base_delay_seconds", 2.0)
+                                )
+                                delay = min(
+                                    60.0,
+                                    base_delay * (2 ** (cur_attempt - 1))
+                                    + random.uniform(0.1, 0.5),
+                                )
                                 payload["not_before"] = time.time() + delay
 
                                 logger.warning(
@@ -1749,27 +1879,48 @@ async def sync_worker_loop(
                                                 failed_job.status == SyncJobStatus.COMPLETED
                                                 or (
                                                     failed_job.status == SyncJobStatus.FAILED
-                                                    and "superseded" in (getattr(failed_job, "error_message", None) or "").lower()
+                                                    and "superseded"
+                                                    in (
+                                                        getattr(failed_job, "error_message", None)
+                                                        or ""
+                                                    ).lower()
                                                 )
-                                                or _has_newer_active_sync_job(db, failed_job.repository_id, failed_job)
+                                                or _has_newer_active_sync_job(
+                                                    db, failed_job.repository_id, failed_job
+                                                )
                                             )
                                             if not superseded_dlq:
                                                 failed_job.status = SyncJobStatus.FAILED
                                                 failed_job.stage = SyncJobStage.FAILED.value
                                                 failed_job.finished_at = datetime.now(timezone.utc)
-                                                failed_job.error_message = failed_job.error_message or (
-                                                    f"Sync failed after {cur_attempt} attempts."
+                                                failed_job.error_message = (
+                                                    failed_job.error_message
+                                                    or (
+                                                        f"Sync failed after {cur_attempt} attempts."
+                                                    )
                                                 )
-                                                failed_repo = db.get(Repository, failed_job.repository_id)
-                                                if failed_repo and getattr(failed_repo, "sync_status", None) == SyncStatus.SYNCING:
+                                                failed_repo = db.get(
+                                                    Repository, failed_job.repository_id
+                                                )
+                                                if (
+                                                    failed_repo
+                                                    and getattr(failed_repo, "sync_status", None)
+                                                    == SyncStatus.SYNCING
+                                                ):
                                                     failed_repo.sync_status = SyncStatus.FAILED
                                                 db.commit()
                             except Exception as db_err:
-                                logger.warning("sync_job_db_status_failed_warning", extra={"error": str(db_err)})
+                                logger.warning(
+                                    "sync_job_db_status_failed_warning",
+                                    extra={"error": str(db_err)},
+                                )
 
                             logger.error(
                                 "sync_job_moved_to_dead_letter",
-                                extra={"job_id": payload.get("job_id"), "exhausted_attempts": cur_attempt},
+                                extra={
+                                    "job_id": payload.get("job_id"),
+                                    "exhausted_attempts": cur_attempt,
+                                },
                             )
                 else:
                     await asyncio.sleep(0.5)
