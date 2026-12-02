@@ -122,7 +122,11 @@ class OutputValidator:
         except ValidationError as exc:
             logger.debug(
                 "output_validation_failed",
-                extra={"reason": "schema_validation_error", "schema": schema.__name__, "detail": str(exc)},
+                extra={
+                    "reason": "schema_validation_error",
+                    "schema": schema.__name__,
+                    "detail": str(exc),
+                },
             )
             return None, False
 
@@ -200,9 +204,10 @@ class OutputValidator:
         if not repair_model or not isinstance(repair_model, str) or not repair_model.strip():
             try:
                 from app.core.config import settings
+
                 repair_model = settings.active_chat_model
             except Exception:  # noqa: BLE001
-                repair_model = "gemini-3.8-flash"
+                repair_model = "openai/gpt-oss-120b"
 
         for attempt in range(1, _MAX_REPAIR_ATTEMPTS + 1):
             bounded_raw = current_raw[:4000] if current_raw else ""
