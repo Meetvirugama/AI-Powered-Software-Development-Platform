@@ -38,10 +38,15 @@ class RunnerClient(SandboxBackend):
         timeout: float | None = None,
         transport: httpx.BaseTransport | None = None,
     ) -> None:
-        self._base_url = (
-            base_url or getattr(settings, "runner_base_url", None) or "http://localhost:8080"
-        ).rstrip("/")
-        self._auth_secret = auth_secret or getattr(settings, "runner_auth_secret", "") or ""
+        raw_base_url = base_url if base_url is not None else getattr(settings, "runner_base_url", None)
+        raw_secret = auth_secret if auth_secret is not None else getattr(settings, "runner_auth_secret", None)
+        if getattr(settings, "is_production", False):
+            if not raw_base_url or not str(raw_base_url).strip() or not raw_secret or not str(raw_secret).strip():
+                raise SandboxSecurityError(
+                    "RunnerClient requires RUNNER_BASE_URL and RUNNER_AUTH_SECRET in production."
+                )
+        self._base_url = (raw_base_url or "http://localhost:8080").rstrip("/")
+        self._auth_secret = (raw_secret or "").strip()
         self._timeout = timeout or getattr(settings, "runner_request_timeout", 60.0)
         self._transport = transport
         self._client = httpx.Client(
