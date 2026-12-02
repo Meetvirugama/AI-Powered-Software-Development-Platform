@@ -7,7 +7,7 @@ Day 4: full implementation using Om's `code_chunks` table + HNSW index.
 
 Retrieval flow:
     query string
-        → EmbeddingService.embed_query(query) (v2 CODE_RETRIEVAL_QUERY + L2 norm) or embed(query) (v1)
+        → EmbeddingService.embed_query(query) (Jina retrieval.query + L2 norm) or embed(query) (v1)
         → SELECT ... FROM code_chunks ORDER BY embedding <=> :vec LIMIT top_k
         → list[CodeChunk] with similarity scores (score = 1 − cosine_distance)
 
@@ -84,7 +84,10 @@ async def _apply_adaptive_hnsw(
 
     async def _run_set(stmt: str) -> None:
         try:
-            if hasattr(session, "begin_nested") and getattr(session.begin_nested, "__class__", None).__name__ != "AsyncMock":
+            if (
+                hasattr(session, "begin_nested")
+                and getattr(session.begin_nested, "__class__", None).__name__ != "AsyncMock"
+            ):
                 nested = session.begin_nested()
                 if hasattr(nested, "__aenter__"):
                     async with nested:
@@ -98,6 +101,7 @@ async def _apply_adaptive_hnsw(
     if iterative_scan:
         safe_scan = re.sub(r"[^\w]", "", iterative_scan)
         await _run_set(f"SET LOCAL hnsw.iterative_scan = '{safe_scan}'")
+
 
 # ---------------------------------------------------------------------------
 # SQL — pgvector cosine distance operator (<=>)
@@ -186,11 +190,11 @@ def _row_to_chunk(row: object, score: float) -> CodeChunk:
 
 
 def _should_use_embed_query(embedding_service: Any) -> bool:
-    """Return True when `embedding_service` is configured for v2 `embed_query`."""
+    """Return True when `embedding_service` is configured for asymmetric `embed_query`."""
     if embedding_service is None:
         return False
     prof_ver = getattr(embedding_service, "profile_version", None)
-    if prof_ver != "v2":
+    if not isinstance(prof_ver, str) or not prof_ver.strip() or prof_ver == "v1":
         return False
     fn = getattr(embedding_service, "embed_query", None)
     if fn is None or not callable(fn):
@@ -250,7 +254,7 @@ class VectorRetriever(Retriever):
         ef_search = profile_config.get("ef_search", 64)
         iterative_scan = profile_config.get("iterative_scan", "relaxed_order")
 
-        # Step 1 — embed the query (uses v2 CODE_RETRIEVAL_QUERY + L2 norm when v2 profile is active)
+        # Step 1 — embed the query (uses Jina retrieval.query + L2 norm when asymmetric profile is active)
         if _should_use_embed_query(self._embedding_service):
             query_vector = await self._embedding_service.embed_query(query)
         else:
@@ -280,7 +284,9 @@ class VectorRetriever(Retriever):
             rows = result.fetchall()
         else:
             async with db_obj() as session:
-                await _apply_adaptive_hnsw(session, ef_search=ef_search, iterative_scan=iterative_scan)
+                await _apply_adaptive_hnsw(
+                    session, ef_search=ef_search, iterative_scan=iterative_scan
+                )
                 result = await session.execute(search_sql, params)
                 rows = result.fetchall()
 

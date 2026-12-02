@@ -3,53 +3,65 @@ Embeddings Module — Providers, Error Types, L2 Normalization, and Batching Ser
 
 Provides high-level embedding generation with dimension validation,
 L2 vector normalization, task-type separation, bounded concurrency,
-and provider abstractions (Gemini, optional CodeRankEmbed, etc.).
+and centralized Jina AI provider initialization.
 """
 
 from .client import (
     AuthenticationError,
+    CircuitState,
     DimensionMismatchError,
+    EmbeddingCircuitBreaker,
     EmbeddingError,
     EmbeddingProfile,
     EmbeddingProvider,
-    GeminiTaskType,
     InvalidRequestError,
     InvalidVectorError,
+    JinaTaskType,
     ProviderUnavailableError,
     RateLimitError,
     evaluate_vector_storage_modes,
     l2_normalize_vector,
 )
-from .gemini_provider import GeminiEmbeddingProvider
-from .local_provider import (
-    CODERANK_MODEL_SPEC,
-    CodeRankEmbedProvider,
-    LocalEmbeddingModelSpec,
-    evaluate_local_embedding_candidate,
+from .factory import (
+    REQUIRED_DOCUMENT_TASK,
+    REQUIRED_EMBEDDING_DIMENSIONS,
+    REQUIRED_EMBEDDING_MODEL,
+    REQUIRED_EMBEDDING_PROVIDER,
+    REQUIRED_PROFILE_VERSION,
+    REQUIRED_QUERY_TASK,
+    create_embedding_provider,
+    create_embedding_service,
 )
+from .jina_provider import JinaEmbeddingProvider
 from .rate_limiter import DistributedEmbeddingRateLimiter, EmbeddingRateLimitExceededError
 from .service import CachedEmbeddingService, EmbeddingService
 
 __all__ = [
+    "REQUIRED_DOCUMENT_TASK",
+    "REQUIRED_EMBEDDING_DIMENSIONS",
+    "REQUIRED_EMBEDDING_MODEL",
+    "REQUIRED_EMBEDDING_PROVIDER",
+    "REQUIRED_PROFILE_VERSION",
+    "REQUIRED_QUERY_TASK",
     "AuthenticationError",
-    "CODERANK_MODEL_SPEC",
     "CachedEmbeddingService",
-    "CodeRankEmbedProvider",
+    "CircuitState",
     "DimensionMismatchError",
     "DistributedEmbeddingRateLimiter",
+    "EmbeddingCircuitBreaker",
     "EmbeddingError",
     "EmbeddingProfile",
     "EmbeddingProvider",
     "EmbeddingRateLimitExceededError",
     "EmbeddingService",
-    "GeminiEmbeddingProvider",
-    "GeminiTaskType",
     "InvalidRequestError",
     "InvalidVectorError",
-    "LocalEmbeddingModelSpec",
+    "JinaEmbeddingProvider",
+    "JinaTaskType",
     "ProviderUnavailableError",
     "RateLimitError",
-    "evaluate_local_embedding_candidate",
+    "create_embedding_provider",
+    "create_embedding_service",
     "evaluate_vector_storage_modes",
     "l2_normalize_vector",
 ]

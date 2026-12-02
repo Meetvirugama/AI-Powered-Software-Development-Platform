@@ -30,16 +30,16 @@ flowchart LR
   end
   subgraph External
     GH["GitHub App / OAuth / REST"]
-    GEM["Gemini: chat + embeddings"]
-    GRQ["Groq: fallback chat"]
+    GRQ["Groq: chat + tool calling"]
+    JNA["Jina AI: 768-d embeddings"]
   end
   SPA --> RW --> MW --> R
   SPA -. "SSE /api/v1/events" .-> R
   R --> LS
-  LS --> PG & RD & GEM & GRQ
+  LS --> PG & RD & GRQ & JNA
   R --> GH
   GH -- webhooks --> R
-  SW --> PG & RD & GH & GEM
+  SW --> PG & RD & GH & JNA
   WW --> PG & RD
   WT --> RUN
   ESW --> PG

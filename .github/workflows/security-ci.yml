@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - 'main'
+      - 'feat/**'
       - 'feature/**'
       - 'fix/**'
   pull_request:
@@ -133,14 +134,18 @@ jobs:
           JWT_SECRET: "ci-security-gate-jwt-secret-key-32-chars-min"
           GITHUB_WEBHOOK_SECRET: "ci-security-gate-webhook-secret"
           DATABASE_URL: "sqlite:///:memory:"
+          APP_ENV: "testing"
           ENVIRONMENT: "testing"
+          PYTHONPATH: backend
         run: |
           python backend/scripts/security_gate.py --skip-db --out security-gate-report.md
 
       - name: Run RBAC and API security unit & integration tests
         env:
           JWT_SECRET: "ci-security-gate-jwt-secret-key-32-chars-min"
+          APP_ENV: "testing"
           ENVIRONMENT: "testing"
+          PYTHONPATH: backend
         run: |
           pytest -o addopts="" backend/tests/test_rbac_and_api_security.py -v
 

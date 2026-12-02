@@ -1,7 +1,7 @@
 # Indexing Reliability, Source Retrieval & Production Readiness Implementation Guide
 
 **Branch:** `fix/indexing-sync-reliability` (against `main` @ `a9c4732`)  
-**Target Environment:** Single Azure App Service `ai-powered-dev-platform-api` (Resource Group `rg-ai-powered-dev-platform`, India South Central, Linux, Python 3.11, App Service Plan B2 single instance) + Supabase PostgreSQL (`pgvector`, Alembic head `p4d5e6f7a8b9`) + Upstash Redis (`rediss://`) + Gemini (`gemini-embedding-001`, 768-dim) + Groq LLM + Vercel Frontend.
+**Target Environment:** Single Azure App Service `ai-powered-dev-platform-api` (Resource Group `rg-ai-powered-dev-platform`, India South Central, Linux, Python 3.11, App Service Plan B2 single instance) + Supabase PostgreSQL (`pgvector`, Alembic head `p4d5e6f7a8b9`) + Upstash Redis (`rediss://`) + Jina AI (`jina-embeddings-v2-base-code`, 768-dim, `jina-code-v1`) + Groq LLM (`openai/gpt-oss-120b`) + Vercel Frontend.
 
 ---
 
@@ -9,7 +9,7 @@
 
 ### 1.1 Root Problem Statement
 Production deployments on `ai-powered-dev-platform-api` exhibited systemic reliability failures across repository synchronization, AI source retrieval, and scanner/readiness reporting:
-1. **Silent Zero-Chunk `SYNCED` Repositories (`SYNC-003`, `SYNC-004`, `SYNC-016`, `SYNC-017`):** Gemini `429` rate-limit retries bypassed `DistributedEmbeddingRateLimiter`, chunk-inspection failures allowed unchanged files to skip indexing, post-commit verification did not confirm persisted `code_chunks > 0`, and missing vectors risked zero-vector fallback.
+1. **Silent Zero-Chunk `SYNCED` Repositories (`SYNC-003`, `SYNC-004`, `SYNC-016`, `SYNC-017`):** Legacy `429` rate-limit retries bypassed `DistributedEmbeddingRateLimiter`, chunk-inspection failures allowed unchanged files to skip indexing, post-commit verification did not confirm persisted `code_chunks > 0`, and missing vectors risked zero-vector fallback.
 2. **Misleading Readiness & Contradictory UI (`SYNC-005`, `SYNC-013`, `SYNC-014`):** `sync_status = SYNCED` was conflated with `"Ready"`, Bug Hunter invoked LLMs on empty source and returned `COMPLETED` with zero findings, and `BugScannerView.tsx` displayed `"Clean Scan: No Bugs Detected"` whenever `findings.length === 0`.
 3. **Worker Lifecycle & Queue Races (`SYNC-001`, `SYNC-002`, `SYNC-006`, `SYNC-007`, `SYNC-008`, `SYNC-009`):** `CancelledError` left jobs `RUNNING` / `SYNCING`, `recover_stale_processing_jobs` lacked `claimed_at` on processing items, duplicate/superseded jobs were not atomically fenced, `request_sync` committed non-atomically, push webhooks ran inline instead of queueing, and `/api/v1/health/ready` lacked worker commit SHA, active job stage, and queue/DLQ depths.
 4. **Fragmented AI Source Resolution (`SYNC-010`, `SYNC-011`, `SYNC-012`, `SYNC-018`, `SYNC-019`):** Five of seven AI consumers lacked GitHub fallback; `RAGPipeline._build_no_evidence_answer` masked real tool errors behind `"Repository indexing is incomplete"`; `GitHubClient.get_installation_token` minted fresh tokens on every fallback call under a uniform 5s deadline; and `ai/agent/db.py` shared request-scoped SQLAlchemy sessions across `asyncio.wait_for` cancellations.
@@ -25,7 +25,7 @@ Manual Sync API ──▶ request_sync(): separate DB job insert + Redis RPUSH +
                                                         ▼
 Sync Worker ──▶ BLMOVE (no claimed_at, no atomic WHERE status='QUEUED', CancelledError swallowed/unhandled)
   ├─ chunk inspection fails ──▶ has_persisted_chunks=None ──▶ skips files ──▶ marks SYNCED (0 chunks!)
-  ├─ Gemini 429 retry ──▶ bypasses rate limiter + 20-60ms retry storm ──▶ missing vec -> zero vector / partial
+  ├─ Provider 429 retry ──▶ bypasses rate limiter + 20-60ms retry storm ──▶ missing vec -> zero vector / partial
   └─ /health/ready ──▶ no commit SHA parity, no queue/DLQ depths, find_spec() fakes scanner availability
                                                         │
 AI Consumers:
@@ -38,7 +38,7 @@ AI Consumers:
 All fixes preserve the **zero-additional-paid-infrastructure** constraint:
 - **Single Azure App Service (`ai-powered-dev-platform-api`, Plan B2):** Runs `UVICORN_WORKERS=1`, `SERVICE_ROLE=api`, `DISABLE_EMBEDDED_SYNC_WORKER=false`, executing both API requests and the embedded `sync_worker_loop` / `webhook_worker` (`lifespan.py`) from the exact same deployment artifact and `.commit_sha`.
 - **No separate worker App Service:** Legacy `ai-powered-dev-platform-worker` references are avoided; startup logs (`startup.sh`) and `/api/v1/health/ready` verify API and worker SHA parity.
-- **Zero-budget AI & Storage:** Supabase PostgreSQL (`Vector(768)` + HNSW), Upstash Redis (`rediss://`), Gemini `gemini-embedding-001` (primary), Groq LLM fallback, and Vercel frontend.
+- **Zero-budget AI & Storage:** Supabase PostgreSQL (`Vector(768)` + HNSW), Upstash Redis (`rediss://`), Jina AI `jina-embeddings-v2-base-code` (`jina-code-v1`), Groq LLM (`openai/gpt-oss-120b`), and Vercel frontend.
 
 ```
 GitHub Push Webhook ──▶ PushEventHandler ──▶ RepositorySyncService.request_sync (atomic DB + RPUSH)
@@ -51,7 +51,7 @@ Manual Sync API ─────────────────────�
                      ├─ BLMOVE sync_jobs -> sync_jobs:processing (with claimed_at + 60s lease)
                      ├─ Acquire sync_lock:repo:{id} + lease BEFORE atomic WHERE status='QUEUED' claim
                      ├─ Clone/Download -> FileWalker -> SymbolChunker -> CachedEmbeddingService
-                     ├─ GeminiEmbeddingProvider (per-attempt limiter + jittered backoff + CircuitBreaker)
+                     ├─ JinaEmbeddingProvider via factory (per-attempt limiter + jittered backoff + CircuitBreaker)
                      └─ Persist DB chunks -> verify COUNT(code_chunks) > 0 -> mark SYNCED
                                                         │
                      All 7 AI Consumers ──▶ SourceResolver.read (DB chunks first -> GitHub fallback)
@@ -81,7 +81,7 @@ Manual Sync API ─────────────────────�
 | **SYNC-013** | Confirmed and reproducible | Bug Hunter called LLM on empty code and returned `COMPLETED`; `scanner_notes` mixed into `missing_context`. | Added `INSUFFICIENT_CONTEXT` to `AnalysisStatus` / `AnalysisRunStatus`, short-circuited before LLM/static scanners in `backend/app/api/v1/analysis/bugs.py`, and separated `analyzers_run` & `scanner_notes`. | Implemented |
 | **SYNC-014** | Confirmed and reproducible | `BugScannerView.tsx` rendered `"Clean Scan"` whenever `findings.length === 0`. | Gated Clean Scan on `status === 'COMPLETED' && source_analyzed !== false && source_provenance !== 'none' && !hasMissingSourceMarker && findings.length === 0 && (total_findings ?? 0) === 0`, rendered `INSUFFICIENT_CONTEXT` / `FAILED` states, and listed `analyzers_run` dynamically. | Implemented |
 | **SYNC-015** | Confirmed and reproducible | `/health/ready` lacked runtime CLI verification (`--version`), `BugCandidateDiscoveryService` lacked `analyzers_run`, and prod sandbox constraints needed documentation. | Probed actual scanner runtime execution (`_probe_scanner_runtime` running `[cmd, "--version"]` or `[sys.executable, "-m", tool, "--version"]` with bounded cache; no `importlib.util.find_spec`) + fail-closed `_sandbox_backend_ready` in `health.py`; added `analyzers_run` & `discover_candidates_with_metadata` in `bug_candidate_discovery.py`. | Implemented |
-| **SYNC-016** | Confirmed *(New)* | Rate limiter called once per sub-batch (bypassed on retries); 20–60ms sleep on 429 key rotation; no circuit breaker. | Attached `DistributedEmbeddingRateLimiter` inside `GeminiEmbeddingProvider` (`handles_rate_limiting=True`), added `EmbeddingCircuitBreaker`, jittered exponential backoff + `Retry-After`, and structured logs (`service.py`, `gemini_provider.py`, `client.py`, `config.py`). | Implemented |
+| **SYNC-016** | Confirmed *(New)* | Rate limiter called once per sub-batch (bypassed on retries); 20–60ms sleep on 429 key rotation; no circuit breaker. | Attached `DistributedEmbeddingRateLimiter` inside `JinaEmbeddingProvider` (`handles_rate_limiting=True`), added `EmbeddingCircuitBreaker`, jittered exponential backoff + `Retry-After`, and structured logs (`service.py`, `jina_provider.py`, `client.py`, `config.py`). | Implemented |
 | **SYNC-017** | Confirmed *(New)* | `IncrementalIndexer._run_sync` could substitute `[0.0] * dim` when `vec` was missing. | Failed closed with `IndexingError` whenever `self.embedding_service is not None` and a chunk vector is `None` or empty (`backend/indexer/incremental.py`). | Implemented |
 | **SYNC-018** | Confirmed *(New)* | `backend/ai/agent/db.py` ran `to_thread` on shared request `Session`, risking corruption on `wait_for` timeout. | Isolated blocking sync DB reads into short-lived `SessionLocal()` instances inside `SourceResolver` and `backend/ai/agent/db.py` (preserving SQLite/mock test compatibility). | Implemented |
 | **SYNC-019** | Confirmed *(New)* | Dead `raise ValueError` in `config.py`; Explain/Test Studio/Code Review lacked clean missing-source handling. | Removed unreachable lines in `backend/app/core/config.py`; migrated Explain, Test Studio, and Code Review to `SourceResolver` with actionable `APIError` before LLM invocation on real DBs. | Implemented |
@@ -100,28 +100,28 @@ Manual Sync API ─────────────────────�
    - Excludes VCS/vendor/binary/oversized files; processes files in batches of 64.
 5. **Change Detection & Inspection (`IncrementalIndexer._run_sync`):**
    - Checks `should_reindex(...)`. On real DBs, chunk-inspection failure logs a warning with `repo_id` and fails closed instead of silently skipping files (`SYNC-004`).
-6. **Embedding Generation (`CachedEmbeddingService` -> `GeminiEmbeddingProvider`):**
+6. **Embedding Generation (`CachedEmbeddingService` -> `JinaEmbeddingProvider`):**
    - Deduplicates and checks L1 memory + L2 Redis cache, then dispatches sub-batches (default size `100`, max concurrency `5`). Every HTTP attempt (including retries) acquires from `DistributedEmbeddingRateLimiter` (`SYNC-016`).
 7. **Database Persistence & Finalization:**
    - Rejects `None`/empty vectors when `embedding_service` is configured (`SYNC-017`), writes `repository_files`, `code_symbols`, and `code_chunks` (`Vector(768)`), builds knowledge-graph edges/PageRank snapshots, verifies persisted `COUNT(code_chunks) > 0` when indexable files exist (`SYNC-004`), updates `Repository.sync_status = SYNCED`, and refreshes counts + retrieval caches.
 
 ---
 
-## 4. Gemini Rate-Limiting, Retry Policy, Circuit Breaker & Multi-Key Handling (`SYNC-016`)
+## 4. Jina Embedding Rate-Limiting, Retry Policy, Circuit Breaker & Multi-Key Handling (`SYNC-016`)
 
 ### 4.1 Per-Attempt Rate Limiting (No Double-Acquire)
-- `GeminiEmbeddingProvider` (`backend/ai/embeddings/gemini_provider.py`) accepts `rate_limiter` (`attach_rate_limiter` / constructor) and exposes `handles_rate_limiting = True` when active.
-- `GeminiEmbeddingProvider._acquire_rate_limit()` runs inside the HTTP attempt loop before every `client.post(...)`—covering the initial request **and** every retry.
+- `JinaEmbeddingProvider` (`backend/ai/embeddings/jina_provider.py`, wired via `backend/ai/embeddings/factory.py`) accepts `rate_limiter` (`attach_rate_limiter` / constructor) and exposes `handles_rate_limiting = True` when active.
+- `JinaEmbeddingProvider._acquire_rate_limit()` runs inside the HTTP attempt loop before every `client.post(...)`—covering the initial request **and** every retry.
 - `EmbeddingService._run_batched_embedding` (`backend/ai/embeddings/service.py`) checks `getattr(self._provider, "handles_rate_limiting", False)` and skips its outer `rate_limiter.acquire()` when `True`, preventing double-charging RPM tokens while preserving outer throttling for mock or non-rate-limiting providers.
 
-### 4.2 Retry Policy, `Retry-After` & Multi-Key Project Quota Semantics
+### 4.2 Retry Policy, `Retry-After` & Multi-Key Handling
 - **Bounded Retries & Batch Size:** Configured in `Settings` (`backend/app/core/config.py`):
-  - `embedding_batch_size: int = 100` (matches Gemini `batchEmbedContents` max 100 inputs/request; keeping 100 minimizes RPM calls per repo)
+  - `embedding_batch_size: int = 100` (controls Jina `/v1/embeddings` sub-batch size)
   - `embedding_max_retries: int = 4` (validated `1..5`)
   - `embedding_max_retry_delay_seconds: float = 30.0`
   - `embedding_max_requests_per_minute: int = 120`, `embedding_max_concurrency: int = 5`
-- **Project-Quota-Aware Key Rotation & Full Jitter:** Multiple `GEMINI_API_KEYS` often share a single GCP project's RPM/TPM quota. On HTTP `429`:
-  - `GeminiEmbeddingProvider._mark_key_cooldown` puts the offending key on cooldown and `_next_key` rotates to any non-cooled alternate key.
+- **Key Rotation & Full Jitter:** On HTTP `429`:
+  - `JinaEmbeddingProvider._mark_key_cooldown` puts the offending key on cooldown and `_next_key` rotates to any non-cooled alternate key in `JINA_API_KEYS`.
   - `_parse_retry_after` honors HTTP `Retry-After` (delta seconds or HTTP date), clamped to `embedding_max_retry_delay_seconds`.
   - `_compute_retry_delay` applies **full jitter** (`random.uniform(0.5, min(cap, base * 2^(attempt-1)))`) even when alternate keys exist, preventing concurrent sub-batches from causing retry storms.
 - **Structured Observability & Fail-Closed Propagation:** `_log_payload` emits `provider`, `model`, `attempt`, `max_attempts`, `batch_size`, `retry_delay_s`, `status_code`, `key_masked` (via `_mask_key`, never raw secrets), `circuit_state`, and `final_failure_reason`. Any failed sub-batch raises `EmbeddingError` / `IndexingError`, blocking `SYNCED`.
@@ -134,15 +134,14 @@ Implemented in `backend/ai/embeddings/client.py`:
 
 ---
 
-## 5. Local Embedding Evaluation (`CodeRankEmbed` vs `BGE-small` vs `gemini-embedding-001`)
+## 5. Production Embedding Standardization (`jina-embeddings-v2-base-code`)
 
-Implemented in `backend/ai/embeddings/local_provider.py` (`evaluate_local_embedding_candidate()`, `CodeRankEmbedProvider`):
+All code and query embeddings are standardized on Jina AI (`backend/ai/embeddings/jina_provider.py`, initialized exclusively via `backend/ai/embeddings/factory.py`):
 
 | Candidate | Dimensions | Vector Space Compatibility | Azure B2 Memory / CPU Impact | Decision |
 |---|---|---|---|---|
-| **Gemini `gemini-embedding-001`** (`EmbeddingProfile.v2_gemini`) | `768` | Canonical production space (`code_chunks.embedding` is `Vector(768)` with HNSW cosine index). | Zero local model RAM (~0 MB model weights); fast remote API batching. | **Primary & Sole Default Production Provider** (`ai_embedding_provider="gemini"`, `allow_local_embeddings=False`). |
-| **`nomic-ai/CodeRankEmbed`** (`CodeRankEmbedProvider`) | `768` | Incompatible vector space with `gemini-embedding-001` (`EmbeddingProfile.is_compatible_with` rejects mixing `local_coderank` and `gemini`). | ~137M params (~550–800 MB RSS in PyTorch alongside `ms-marco-MiniLM-L-6-v2` reranker, FastAPI, Uvicorn, and embedded worker on a 3.5 GB B2 instance) + slow CPU inference. | **Kept Optional & Disabled by Default** (`allow_local_embeddings=False`); strictly isolated by `EmbeddingProfile` if explicitly enabled in local/offline dev. |
-| **`BAAI/bge-small-en-v1.5`** | `384` | Incompatible dimension (`384 != 768`)—rejected by `CodeChunk.validate_embedding` and pgvector `Vector(768)` schema; zero-padding/projection corrupts cosine similarity. | N/A (schema & geometry incompatible). | **Rejected.** |
+| **Jina `jina-embeddings-v2-base-code`** (`EmbeddingProfile.jina_code_v1`) | `768` | Canonical production space (`code_chunks.embedding` is `Vector(768)` with HNSW cosine index). | Zero local embedding model RAM (~0 MB weights); fast remote API batching. | **Sole Production Provider** (`ai_embedding_provider="jina"`, initialized via `ai.embeddings.factory`). |
+| **Local / BGE / Legacy Embedding Providers** | `384` / Incompatible | Incompatible vector spaces (`384 != 768` or mixed models corrupt cosine similarity); local PyTorch weights exceed B2 memory alongside cross-encoder reranker. | High RSS / incompatible space. | **Removed from runtime**; factory rejects any provider other than `"jina"`. |
 
 ---
 
@@ -317,10 +316,10 @@ All 7 AI consumers now share `SourceResolver` and `IndexReadiness`:
 | `backend/app/core/config.py` | Config | Resolves `app_commit_sha`; adds/validates `embedding_*` retry/circuit bounds and `agent_github_tool_timeout_seconds`; removes dead lines. |
 | `backend/app/core/lifespan.py` | Lifecycle | Wires `generate_worker_id()` and `sync_worker_stop_event` into `sync_worker_loop`; coordinates clean task shutdown. |
 | `backend/ai/embeddings/client.py` | Embeddings | Adds `CircuitState`, `EmbeddingCircuitBreaker`, and retryable/status metadata on `EmbeddingError` subclasses. |
-| `backend/ai/embeddings/gemini_provider.py` | Embeddings | Per-attempt rate-limiter acquisition (`handles_rate_limiting`), `Retry-After` parsing, full-jitter exponential backoff, key cooldown rotation, circuit breaker, structured redacted logs. |
-| `backend/ai/embeddings/local_provider.py` | Embeddings | Adds `evaluate_local_embedding_candidate()` documenting BGE-small (`384 != 768`) vs. optional `CodeRankEmbedProvider` (`allow_local_embeddings=False`). |
+| `backend/ai/embeddings/jina_provider.py` | Embeddings | Per-attempt rate-limiter acquisition (`handles_rate_limiting`), `Retry-After` parsing, full-jitter exponential backoff, key cooldown rotation, circuit breaker, structured redacted logs. |
+| `backend/ai/embeddings/factory.py` | Embeddings | Centralized Jina embedding provider & service factory enforcing 768-dim `jina-code-v1`. |
 | `backend/ai/embeddings/rate_limiter.py` | Embeddings | Supports `max_wait_total` and raises `EmbeddingRateLimitExceededError` without oversleeping. |
-| `backend/ai/embeddings/service.py` | Embeddings | Respects `provider.handles_rate_limiting` to avoid double RPM acquisition; attaches rate limiter into `GeminiEmbeddingProvider`. |
+| `backend/ai/embeddings/service.py` | Embeddings | Respects `provider.handles_rate_limiting` to avoid double RPM acquisition; attaches rate limiter into `JinaEmbeddingProvider`. |
 | `backend/indexer/incremental.py` | Indexer | Fails closed on real-DB chunk inspection failure (`SYNC-004`), forbids `[0.0] * dim` fallback (`SYNC-017`), verifies `COUNT(code_chunks) > 0` before `SYNCED`. |
 | `backend/app/repositories/repository_repository.py` | Repository DB | Adds `create_sync_job_and_mark_syncing` (`SYNC-008`), `count_persisted_chunks`, `commit` option on `refresh_repository_counts`, and `detect_zero_chunk_synced_repositories` (`SYNC-003`). |
 | `backend/app/services/repository_sync.py` | Sync Dispatch | Uses atomic `create_sync_job_and_mark_syncing` with 503 failure compensation; preserves `target_commit_sha` and 2-arg queue double compatibility. |
@@ -373,7 +372,7 @@ All 7 AI consumers now share `SourceResolver` and `IndexReadiness`:
 | `backend/app/services/source_resolver.py` | Shared authorization-enforcing `SourceResolver` (`read`, `resolve_path_metadata`) with DB-first + GitHub fallback + isolated sessions. |
 | `backend/scripts/recover_zero_chunk_repos.py` | Read-only SQL query + safe idempotent bounded-rate CLI recovery (`--dry-run` default, `--execute`) for zero-chunk `SYNCED` repos. |
 | `Docs/INDEXING_RELIABILITY_IMPLEMENTATION.md` | Complete architecture, root-cause, implementation, testing, deployment, rollback, and operations guide. |
-| `backend/tests/test_gemini_rate_limiting_reliability.py` | Regression tests for Gemini per-attempt rate limiting, `Retry-After`, jitter, key cooldown, circuit breaker, and local embedding isolation. |
+| `backend/tests/test_jina_rate_limiting_reliability.py` | Regression tests for Jina per-attempt rate limiting, `Retry-After`, jitter, key cooldown, and circuit breaker. |
 | `backend/tests/test_index_readiness_and_integrity.py` | Regression tests for `should_reindex`, inspection fail-closed, zero-vector prohibition, final DB verification, and 5 `IndexReadiness` states. |
 | `backend/tests/test_zero_chunk_recovery.py` | Regression tests for zero-chunk `SYNCED` SQL detection and idempotent `--dry-run` / `--execute` recovery. |
 | `backend/tests/test_worker_lifecycle_reliability.py` | Regression tests for `CancelledError` handling, lease expiry reclaim `<= 2x` TTL, atomic claim, startup dedupe, and atomic `request_sync`. |
@@ -392,7 +391,7 @@ All 7 AI consumers now share `SourceResolver` and `IndexReadiness`:
 
 ## 16. Key Functions & Methods Changed
 
-- **Embeddings (`backend/ai/embeddings/`):** `GeminiEmbeddingProvider._acquire_rate_limit`, `_compute_retry_delay`, `_next_key`, `_mark_key_cooldown`, `_embed_batch_direct`, `handles_rate_limiting`; `EmbeddingCircuitBreaker.{before_call,record_success,record_failure,release_probe}`; `EmbeddingService._run_batched_embedding`; `evaluate_local_embedding_candidate()`.
+- **Embeddings (`backend/ai/embeddings/`):** `JinaEmbeddingProvider._acquire_rate_limit`, `_compute_retry_delay`, `_next_key`, `_mark_key_cooldown`, `_embed_batch_direct`, `handles_rate_limiting`; `EmbeddingCircuitBreaker.{before_call,record_success,record_failure,release_probe}`; `EmbeddingService._run_batched_embedding`; `create_embedding_provider` / `create_embedding_service`.
 - **Indexing & Integrity (`backend/indexer/incremental.py`, `backend/app/services/index_readiness.py`, `backend/scripts/recover_zero_chunk_repos.py`):** `IncrementalIndexer._run_sync` (inspection fail-closed, zero-vector guard, post-persist `COUNT(code_chunks) > 0` check); `compute_index_readiness`, `get_repository_index_readiness`, `get_repository_index_readiness_async`; `detect_zero_chunk_synced_repositories`, `run_recovery`.
 - **Worker, Queue, Webhooks & Health (`backend/app/services/`, `backend/app/workers/`, `backend/app/api/v1/health.py`):** `RepositoryRepository.create_sync_job_and_mark_syncing`, `count_persisted_chunks`; `RepositorySyncService.request_sync`; `process_sync_job` (live chunk check, lock-before-claim, atomic `WHERE status='QUEUED'`, `CancelledError` reset + re-raise), `_periodic_sweep_loop`, `recover_stale_processing_jobs`, `_collect_existing_redis_job_ids`, `sync_worker_loop`; `PushEventHandler.handle`; `_worker_heartbeat_loop`; `_probe_scanner_runtime`, `_collect_scanner_availability`, `_collect_worker_heartbeat_keys`, `health_liveness`, `health_readiness`.
 - **Source Resolution & AI Consumers:** `SourceResolver.{read,resolve_path_metadata}`; `GitHubClient.get_installation_token`; `run_db_query` (`ai/agent/db.py`); `ToolExecutor.execute`; `fetch_github_fallback`; `RAGPipeline.{chat,chat_stream,_prepare_chat,_build_no_evidence_answer}`; `resolve_bug_target_and_build_context_async`, `_execute_detect_bugs_pipeline`, `BugCandidateDiscoveryService.{analyzers_run,scanner_availability_notes,discover_candidates_with_metadata}`, `BugScanRunMixin.{save_bug_scan_run,reopen_bug_scan}`; `resolve_target_and_build_context_async`; `detect_repository_test_framework_async`; `resolve_review_target_and_build_context`; `get_file_content` & `_repository_response`; `BugScannerView` (`isInsufficientContext`, `isCleanScan`).
@@ -404,7 +403,7 @@ All 7 AI consumers now share `SourceResolver` and `IndexReadiness`:
 - **Current Alembic Head:** `p4d5e6f7a8b9` (verified single head via `alembic heads`; no branching or schema drift).
 - **Schema DDL Migrations Required:** **None.**
   - `analysis_runs.status` is already `String(32)` in PostgreSQL, so `AnalysisRunStatus.INSUFFICIENT_CONTEXT = "INSUFFICIENT_CONTEXT"` (20 chars) persists natively without an `ALTER TYPE` migration.
-  - `code_chunks.embedding` stays `Vector(768)` (`gemini-embedding-001`); incompatible 384-dim BGE-small vectors are never inserted, and `CodeRankEmbedProvider` remains disabled by default and profile-isolated.
+  - `code_chunks.embedding` stays `Vector(768)` (`jina-embeddings-v2-base-code`, `jina-code-v1`); legacy vectors must be cleared and rebuilt via `backend/scripts/reset_gemini_embeddings.sql` / `backend/scripts/reset_and_reindex_jina.py`.
   - `repositories.sync_status` remains preserved for backward compatibility while `IndexReadiness` is computed from `sync_status`, `file_count`, `chunk_count`, and live chunk coverage.
 - **Operational SQL Queries:** Read-only `ZERO_CHUNK_SYNCED_REPOS_SQL` (Section 7.1) identifies historical `SYNCED` repositories with `repository_files > 0` and `code_chunks = 0` for dry-run / bounded-rate queue recovery.
 
@@ -416,13 +415,12 @@ All 7 AI consumers now share `SourceResolver` and `IndexReadiness`:
 |---|---|---|---|
 | `APP_COMMIT_SHA` | `None` -> `.commit_sha` / `GITHUB_SHA` / `"unknown"` | Non-empty string if set | Exposes deployed release commit SHA on `/health/live`, `/health/ready`, and worker heartbeats. |
 | `DISABLE_EMBEDDED_SYNC_WORKER` | `false` (dev) / `true` if unset in prod (`false` set in Azure & CI) | Boolean | Enables embedded `sync_worker_loop` inside the single Azure App Service (`SERVICE_ROLE=api`). |
-| `EMBEDDING_BATCH_SIZE` | `100` | `> 0` | Max texts per Gemini `batchEmbedContents` request. |
+| `EMBEDDING_BATCH_SIZE` | `100` | `> 0` | Max texts per Jina `/v1/embeddings` request. |
 | `EMBEDDING_MAX_RETRIES` | `4` | `1..5` | Bounded retry attempts per embedding sub-batch. |
 | `EMBEDDING_MAX_RETRY_DELAY_SECONDS` | `30.0` | `> 0` | Upper bound clamping `Retry-After` and exponential backoff. |
 | `EMBEDDING_CIRCUIT_FAILURE_THRESHOLD` | `5` | `>= 1` | Consecutive provider/retryable failures to open `EmbeddingCircuitBreaker`. |
 | `EMBEDDING_CIRCUIT_COOLDOWN_SECONDS` | `45.0` | `> 0` | Open-circuit cooldown before allowing one `HALF_OPEN` probe. |
 | `AGENT_GITHUB_TOOL_TIMEOUT_SECONDS` | `12.0` | `> 0` | Per-tool deadline for GitHub-fallback-capable Agent Chat tools (`read_file_range`, `get_symbol`). |
-| `ALLOW_LOCAL_EMBEDDINGS` | `false` | Boolean | Keeps `CodeRankEmbed` disabled by default on memory-constrained Azure B2. |
 
 ---
 
@@ -432,7 +430,7 @@ All 7 AI consumers now share `SourceResolver` and `IndexReadiness`:
 
 | Milestone | Regression Test File(s) | Key Invariants Verified |
 |---|---|---|
-| **M1** | `backend/tests/test_gemini_rate_limiting_reliability.py` | Per-attempt `rate_limiter.acquire` across retries; `Retry-After` & jittered backoff; `EmbeddingCircuitBreaker`; multi-key cooldown; partial failure fails closed; `CodeRankEmbedProvider` disabled by default. |
+| **M1** | `backend/tests/test_jina_rate_limiting_reliability.py` | Per-attempt `rate_limiter.acquire` across retries; `Retry-After` & jittered backoff; `EmbeddingCircuitBreaker`; multi-key cooldown; partial failure fails closed. |
 | **M2** | `backend/tests/test_index_readiness_and_integrity.py`, `backend/tests/test_zero_chunk_recovery.py` | `should_reindex` integrity; inspection failure never produces `SYNCED` with 0 chunks; zero-vector forbidden when `embedding_service` present; 5 `IndexReadiness` states; `--dry-run` vs `--execute` recovery. |
 | **M3** | `backend/tests/test_worker_lifecycle_reliability.py`, `backend/tests/test_webhook_queue_routing.py`, `backend/tests/test_health_observability.py`, `backend/tests/test_durable_webhook_automation.py` | `CancelledError` propagation + DB reset; lease recovery `<= 2x` TTL; atomic claim & startup dedupe; atomic `request_sync`; queue-routed push webhooks; `/health/live` & `/health/ready` SHA/queue/liveness metrics & runtime scanner checks. |
 | **M4** | `backend/tests/test_source_resolver.py`, `backend/tests/test_github_fallback_timing.py` | DB-first + `github_fallback` provenance; partial ranges; 404/ambiguous/binary/bounds/auth denial; token caching; per-tool timeout; cancelled thread session isolation. |
@@ -456,7 +454,7 @@ All 7 AI consumers now share `SourceResolver` and `IndexReadiness`:
 ## 20. Step-by-Step Deployment, Rollback & Production Verification Runbook
 
 ### 20.1 Deployment Sequence (Single Azure App Service `ai-powered-dev-platform-api`)
-1. **Verify Azure Portal App Settings & Platform Configuration (Section 21 below):** Ensure `SERVICE_ROLE=api`, `DISABLE_EMBEDDED_SYNC_WORKER=false`, `APP_ENV=production`, `WEBSITES_PORT=8000`, `SANDBOX_BACKEND=container`, `ALLOW_LOCAL_EMBEDDINGS=false`, `Always On = On`, `Startup Command = bash startup.sh`, and `Health check path = /api/v1/health/live`.
+1. **Verify Azure Portal App Settings & Platform Configuration (Section 21 below):** Ensure `SERVICE_ROLE=api`, `DISABLE_EMBEDDED_SYNC_WORKER=false`, `APP_ENV=production`, `WEBSITES_PORT=8000`, `SANDBOX_BACKEND=container`, `AI_PRIMARY_PROVIDER=groq`, `AI_EMBEDDING_PROVIDER=jina`, `Always On = On`, `Startup Command = bash startup.sh`, and `Health check path = /api/v1/health/live`.
 2. **Confirm Database Head:** Ensure production Supabase PostgreSQL is at Alembic head `p4d5e6f7a8b9` (CI `migrate-database` job or `startup.sh` when `RUN_MIGRATIONS_ON_STARTUP=true`).
 3. **Merge PR & Deploy via GitHub Actions (`Build, Verify, and Deploy to Azure Web App`):**
    - Pipeline stamps `.commit_sha`, builds `python-app`, sets `APP_COMMIT_SHA` and `DISABLE_EMBEDDED_SYNC_WORKER=false`, and OneDeploys to `ai-powered-dev-platform-api`.
@@ -493,7 +491,7 @@ All 7 AI consumers now share `SourceResolver` and `IndexReadiness`:
 ### 20.4 Known Limitations & Unresolved Operational Constraints
 1. **Azure B2 Docker Daemon Absence (`SANDBOX_BACKEND=container`):** Single App Service Linux B2 plans do not expose a Docker daemon, so `/api/v1/health/ready` honestly reports `sandbox_backend_ok=false` (`status="degraded"`) until an optional external `runner` VM is ever approved; Azure Health Check must stay pointed at `/api/v1/health/live`.
 2. **Optional CLI Scanners Excluded from Production Image:** `ruff`, `bandit`, `semgrep`, and `gitleaks` CLIs are intentionally excluded from `backend/requirements.txt` (verified by `test_cicd_and_dockerfile.py` and B2 footprint limits); built-in Python/JS/TS analyzers run, and optional CLI skips are surfaced honestly via `scanner_notes` and `scanner_availability`.
-3. **Shared GCP Project Quota:** Multiple `GEMINI_API_KEYS` belonging to the same Google Cloud project share RPM/TPM quota; key rotation + 0.5s+ jitter + `EmbeddingCircuitBreaker` prevents retry storms, though sustained project-level exhaustion still fails closed (`FAILED` job) rather than faking 0-chunk `SYNCED`.
+3. **Shared Rate / Quota Limits:** Sustained Jina `429` exhaustion beyond retries opens `EmbeddingCircuitBreaker` and fails closed (`FAILED` job) rather than faking 0-chunk `SYNCED`.
 4. **Per-Process Installation Token Cache:** In-memory cache is per-worker (`UVICORN_WORKERS=1` mitigates multi-process misses), backed by optional Redis write-through.
 5. **Historical Zero-Chunk Data:** Existing `SYNCED` zero-chunk repositories in Supabase remain `EMPTY` until `backend/scripts/recover_zero_chunk_repos.py --execute` is deliberately run against production.
 
@@ -514,12 +512,11 @@ All 7 AI consumers now share `SourceResolver` and `IndexReadiness`:
 | `WEBSITES_PORT` / `PORT` | `8000` | `8000` | Matches `startup.sh` Uvicorn listen port. | Yes | Eliminates container port probe mismatch. | `8000` |
 | `UVICORN_WORKERS` | `1` (default) | `1` | Keeps memory within Azure B2 (3.5 GB) and prevents duplicate embedded worker pools if not desired. | Yes | Stable memory footprint with reranker + worker. | `1` |
 | `SANDBOX_BACKEND` | `container` | `container` | Fail-closed secure default (`local` is forbidden in prod). Note: B2 App Service lacks a Docker daemon, so `sandbox_backend_ok` stays `false` (`status="degraded"`) until an external `runner` VM/ACI is ever provisioned. | Yes | Preserves fail-closed sandbox security on zero budget. | `container` |
-| `EMBEDDING_BATCH_SIZE` | `100` | `100` | Matches Gemini `batchEmbedContents` limit, minimizing RPM usage. | Yes | Optimal Gemini quota efficiency. | `100` |
+| `EMBEDDING_BATCH_SIZE` | `100` | `100` | Optimal Jina `/v1/embeddings` sub-batch size minimizing RPM usage. | Yes | Optimal Jina quota efficiency. | `100` |
 | `EMBEDDING_MAX_RETRIES` | `4` | `4` | Bounds per-batch retry attempts (`1..5`). | Yes | Prevents unbounded retry storms. | `3` |
 | `EMBEDDING_CIRCUIT_FAILURE_THRESHOLD` | `5` | `5` | Opens circuit breaker on sustained quota outage. | Yes | Fails fast within 600s job timeout. | `5` |
-| `EMBEDDING_CIRCUIT_COOLDOWN_SECONDS` | `45.0` | `45.0` | Cooldown before `HALF_OPEN` probe. | Yes | Prevents hammering Gemini during 429 windows. | `45.0` |
+| `EMBEDDING_CIRCUIT_COOLDOWN_SECONDS` | `45.0` | `45.0` | Cooldown before `HALF_OPEN` probe. | Yes | Prevents hammering Jina during 429 windows. | `45.0` |
 | `AGENT_GITHUB_TOOL_TIMEOUT_SECONDS` | `12.0` | `12.0` | Allows GitHub fallback reads (`get_file_content`) sufficient budget without stalling DB tools (`5.0s`). | Yes | Reduces false `TimeoutError` on fallback reads. | `5.0` |
-| `ALLOW_LOCAL_EMBEDDINGS` | `false` | `false` | Avoids loading `CodeRankEmbed` (~550–800 MB) on 3.5 GB B2 RAM and avoids mixing vector spaces. | Yes | Protects B2 memory stability. | `false` |
 | `RUN_MIGRATIONS_ON_STARTUP` | `true` (if `PRODUCTION_DATABASE_URL` unset in GH Actions) | `false` once `PRODUCTION_DATABASE_URL` GitHub secret runs `migrate-database` job; otherwise `true` | Avoids duplicate Alembic runs on every restart when release migration job is active. | Yes | Faster container startup. | `true` |
 
 ### 21.2 Platform Configuration (`Settings -> Configuration -> General settings` & `Monitoring -> Health check`)
@@ -538,7 +535,7 @@ Treat any credentials previously shared in local files, chat logs, or diagnostic
 - [ ] **Platform `JWT_SECRET`:** Rotate (`>= 32` chars, high entropy) in Azure App Settings (note: invalidates active user sessions; expected during security rotation).
 - [ ] **Supabase PostgreSQL Password (`DATABASE_URL`):** Rotate DB password in Supabase Dashboard; update `DATABASE_URL` (preserving `?sslmode=require`) in Azure App Settings and GitHub Actions `PRODUCTION_DATABASE_URL`.
 - [ ] **Upstash Redis Token (`REDIS_URL`):** Rotate password/token in Upstash Console; update `REDIS_URL` (`rediss://...`) in Azure App Settings.
-- [ ] **Gemini & Groq API Keys (`GEMINI_API_KEYS`, `GROQ_API_KEYS`):** Revoke and reissue keys in Google AI Studio / GCP Console and Groq Console; update Azure App Settings.
+- [ ] **Jina & Groq API Keys (`JINA_API_KEYS`, `GROQ_API_KEYS`):** Revoke and reissue keys in Jina AI Dashboard and Groq Console; update Azure App Settings.
 - [ ] **Azure Service Principal / OIDC:** Verify federated OIDC credentials in Microsoft Entra ID (`AZUREAPPSERVICE_*` GitHub variables) have least-privilege scope restricted to `rg-ai-powered-dev-platform`.
 - [ ] **Post-Rotation Verification:** Restart `ai-powered-dev-platform-api`, verify `commit=<sha>` in Azure Log Stream, and confirm `/api/v1/health/live` returns `200` and `/api/v1/health/ready` reports `database.status == "healthy"`, `redis.status == "healthy"`, `worker_liveness_ok == true`, and matching `app_commit_sha` / `worker_versions`.
 

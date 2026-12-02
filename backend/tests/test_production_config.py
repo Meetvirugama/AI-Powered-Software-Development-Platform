@@ -18,7 +18,9 @@ def test_dev_settings_permissive() -> None:
     assert dev_settings.app_env == "development"
     assert dev_settings.cookie_secure is False
     assert dev_settings.jwt_expire_minutes == 15
-    assert dev_settings.gemini_chat_model == "gemini-3.8-flash"
+    assert dev_settings.groq_chat_model == "openai/gpt-oss-120b"
+    assert dev_settings.ai_primary_provider == "groq"
+    assert dev_settings.ai_embedding_provider == "jina"
 
 
 def test_prod_settings_fail_closed_missing_secret() -> None:
@@ -84,10 +86,10 @@ def test_prod_settings_valid() -> None:
     assert prod.cors_origins == ["https://app.example.com", "https://dashboard.example.com"]
 
 
-def test_gemini_chat_model_default_is_flash() -> None:
-    """F-15: Model configuration default must be gemini-3.8-flash."""
+def test_groq_chat_model_default_is_gpt_oss_120b() -> None:
+    """F-15: Model configuration default must be verified Groq production model openai/gpt-oss-120b."""
     s = Settings(_env_file=None)
-    assert s.gemini_chat_model == "gemini-3.8-flash"
+    assert s.groq_chat_model == "openai/gpt-oss-120b"
 
 
 def test_invalid_samesite_rejected() -> None:
@@ -109,10 +111,13 @@ def test_invalid_pool_size_rejected() -> None:
 
 
 
-def test_gemini_chat_model_can_be_overridden() -> None:
-    """F-15: Model configuration can be overridden by environment or kwargs."""
-    s = Settings(_env_file=None, gemini_chat_model="custom-model-v2")
-    assert s.gemini_chat_model == "custom-model-v2"
+def test_groq_chat_model_can_be_overridden_without_silent_remap() -> None:
+    """F-15: Supported Groq models can be configured cleanly without silent model remapping."""
+    s = Settings(_env_file=None, groq_chat_model="llama-3.3-70b-versatile")
+    assert s.groq_chat_model == "llama-3.3-70b-versatile"
+
+    with pytest.raises(ValidationError, match="not a supported Groq chat model"):
+        Settings(_env_file=None, groq_chat_model="gemini-3.8-flash")
 
 
 def test_is_production_property_and_worker_setting() -> None:

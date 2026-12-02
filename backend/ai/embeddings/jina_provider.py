@@ -1,15 +1,17 @@
 """
-Gemini Embedding Provider — Google Gemini REST API Client.
+Jina Embedding Provider — Jina AI REST API Client.
 
 Responsibilities:
-- Embeds text and code chunks using Google's `gemini-embedding-001` model.
-- Supports specified output dimensionality (default: 768 to match pgvector schema).
-- Supports official Gemini taskType values (`RETRIEVAL_DOCUMENT` for corpus indexing,
-  `CODE_RETRIEVAL_QUERY` for code search queries) and EmbeddingProfile v2.
-- Automatic round-robin key rotation across free-tier API keys on rate-limits (HTTP 429).
-- Translates Google API errors into structured `EmbeddingError` hierarchy.
-- Connection pooling via shared or managed `httpx.AsyncClient`.
-- Security (W2-S8): Sends API key via `x-goog-api-key` request header instead of URL query string.
+- Embeds code chunks and search queries using `jina-embeddings-v2-base-code` (768 dimensions)
+  against `https://api.jina.ai/v1/embeddings`.
+- Supports asymmetric document (`retrieval.passage`) and query (`retrieval.query`) methods
+  along with `EmbeddingProfile.jina_code_v1`.
+- Validates HTTP 200 JSON payload shapes, index ordering, 768 dimensionality, finite numeric
+  values, and L2 unit normalization on every returned vector.
+- Handles bounded retries with full-jitter exponential backoff, `Retry-After` honoring,
+  round-robin multi-key cooldown/rotation, distributed rate limiter acquisition per HTTP
+  attempt, and process-local circuit breaking.
+- Redacts API keys and Authorization bearer headers from all logs and error messages.
 """
 
 from __future__ import annotations
@@ -20,6 +22,7 @@ import logging
 import math
 import os
 import random
+import re
 import time
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
@@ -31,24 +34,28 @@ import httpx
 from .client import (
     AuthenticationError,
     CircuitState,
+    DimensionMismatchError,
     EmbeddingCircuitBreaker,
     EmbeddingError,
     EmbeddingProfile,
     EmbeddingProvider,
-    GeminiTaskType,
     InvalidRequestError,
+    InvalidVectorError,
+    JinaTaskType,
     ProviderUnavailableError,
     RateLimitError,
+    l2_normalize_vector,
 )
 
-__all__ = ["CircuitState", "EmbeddingCircuitBreaker", "GeminiEmbeddingProvider"]
+__all__ = ["CircuitState", "EmbeddingCircuitBreaker", "JinaEmbeddingProvider"]
 
 logger = logging.getLogger(__name__)
 
-_DEFAULT_MODEL = "models/gemini-embedding-001"
+_DEFAULT_MODEL = "jina-embeddings-v2-base-code"
 _DEFAULT_DIMENSIONS = 768
+_DEFAULT_PROFILE_VERSION = "jina-code-v1"
 _DEFAULT_TIMEOUT_SECONDS = 30.0
-_MAX_RETRIES = 3
+_MAX_RETRIES = 4
 _MAX_ALLOWED_RETRIES = 5
 _BACKOFF_BASE_SECONDS = 1.0
 _MIN_RETRY_DELAY_SECONDS = 0.5
@@ -56,14 +63,27 @@ _DEFAULT_MAX_RETRY_DELAY_SECONDS = 30.0
 _DEFAULT_KEY_COOLDOWN_SECONDS = 15.0
 _DEFAULT_CIRCUIT_FAILURE_THRESHOLD = 5
 _DEFAULT_CIRCUIT_COOLDOWN_SECONDS = 45.0
+_MAX_BATCH_INPUTS = 100
 _RETRYABLE_STATUS_CODES: frozenset[int] = frozenset({429, 500, 502, 503, 504})
-_GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta"
+_JINA_EMBEDDINGS_URL = "https://api.jina.ai/v1/embeddings"
+
+_BEARER_PATTERN = re.compile(r"(?i)(Bearer\s+)[A-Za-z0-9_\-\.=+/]+")
+_JINA_KEY_PATTERN = re.compile(r"\bjina_[A-Za-z0-9_\-]{8,}\b")
 
 
-def _redact_key(text: str, key: str) -> str:
-    if not text or not key:
+def _redact_secrets(text: str, keys: Sequence[str] = (), extra_key: str | None = None) -> str:
+    """Scrub all configured Jina API keys and Bearer tokens from error/log text."""
+    if not text:
         return text
-    return text.replace(key, "[REDACTED]")
+    out = text
+    for key in keys:
+        if key:
+            out = out.replace(key, "[REDACTED]")
+    if extra_key:
+        out = out.replace(extra_key, "[REDACTED]")
+    out = _BEARER_PATTERN.sub(r"\1[REDACTED]", out)
+    out = _JINA_KEY_PATTERN.sub("[REDACTED]", out)
+    return out
 
 
 def _mask_key(api_key: str) -> str:
@@ -104,39 +124,104 @@ def _parse_retry_after(headers: Any) -> float | None:
         return None
 
 
-def _normalize_task_type(task_type: GeminiTaskType | str | None) -> str | None:
+def _normalize_task_type(task_type: JinaTaskType | str | None) -> str | None:
     if task_type is None:
         return None
-    if isinstance(task_type, GeminiTaskType):
+    if isinstance(task_type, JinaTaskType):
         return task_type.value
-    val = str(task_type).strip().upper()
+    val = str(task_type).strip().lower()
     if not val:
         return None
-    # Validate against official GeminiTaskType enum values
-    valid_values = {item.value for item in GeminiTaskType}
+    valid_values = {item.value for item in JinaTaskType}
     if val not in valid_values:
         raise ValueError(
-            f"Unsupported Gemini embedding taskType {task_type!r}. "
-            f"Must be one of: {sorted(valid_values)}"
+            f"Unsupported Jina embedding task {task_type!r}. Must be one of: {sorted(valid_values)}"
         )
     return val
 
 
-class GeminiEmbeddingProvider(EmbeddingProvider):
-    """
-    Concrete EmbeddingProvider for Google Gemini Embeddings API.
+def _extract_ordered_vectors(body: Any, expected_count: int, *, provider_name: str) -> list[Any]:
+    """Validate Jina HTTP 200 JSON schema and return raw embedding vectors in input order."""
+    if not isinstance(body, dict):
+        raise InvalidVectorError(
+            "Jina response body must be a JSON object.",
+            provider=provider_name,
+        )
 
-    Args:
-        api_keys: List of Gemini API keys. Falls back to `GEMINI_API_KEYS` or `GEMINI_API_KEY`.
-        model: Model identifier (default: `models/gemini-embedding-001`).
-        dimensions: Expected output dimensionality (default: 768).
-        timeout: Per-request timeout in seconds (default: 30.0).
-        client: Optional shared `httpx.AsyncClient` for connection pooling.
-        max_retries: Maximum retry attempts per sub-batch (default: 3).
-        profile_version: Profile version ('v1' or 'v2'; default 'v1' for legacy callers, 'v2' when configured).
-        task_type: Optional explicit default `taskType` for generic `embed`/`embed_batch` calls.
-        document_task_type: Verified Gemini taskType for indexing documents (`RETRIEVAL_DOCUMENT`).
-        query_task_type: Verified Gemini taskType for code search queries (`CODE_RETRIEVAL_QUERY`).
+    data_raw = body.get("data")
+    if not isinstance(data_raw, list) or len(data_raw) != expected_count:
+        got = len(data_raw) if isinstance(data_raw, list) else type(data_raw).__name__
+        raise EmbeddingError(
+            f"Jina returned {got} embeddings for {expected_count} inputs.",
+            retryable=False,
+            status_code=200,
+            provider=provider_name,
+        )
+
+    has_index = any(
+        isinstance(item, dict) and "index" in item and item["index"] is not None
+        for item in data_raw
+    )
+    if has_index:
+        ordered: list[Any] = [None] * expected_count
+        seen_indices: set[int] = set()
+        for pos, item in enumerate(data_raw):
+            if not isinstance(item, dict):
+                raise InvalidVectorError(
+                    f"Jina embedding entry at position {pos} must be an object.",
+                    provider=provider_name,
+                )
+            idx = item.get("index")
+            if (
+                isinstance(idx, bool)
+                or not isinstance(idx, int)
+                or idx < 0
+                or idx >= expected_count
+            ):
+                raise InvalidVectorError(
+                    f"Jina embedding entry at position {pos} has invalid index {idx!r} for batch size {expected_count}.",
+                    provider=provider_name,
+                )
+            if idx in seen_indices:
+                raise InvalidVectorError(
+                    f"Jina embedding response contains duplicate index {idx}.",
+                    provider=provider_name,
+                )
+            seen_indices.add(idx)
+            vec = item.get("embedding")
+            if isinstance(vec, (str, bytes, bool)) or not isinstance(vec, Sequence):
+                raise InvalidVectorError(
+                    f"Jina embedding entry at index {idx} has missing or non-sequence 'embedding'.",
+                    provider=provider_name,
+                )
+            ordered[idx] = vec
+        if any(v is None for v in ordered):
+            raise InvalidVectorError(
+                "Jina embedding response is missing one or more positional indices.",
+                provider=provider_name,
+            )
+        return ordered
+
+    vectors: list[Any] = []
+    for pos, item in enumerate(data_raw):
+        if not isinstance(item, dict):
+            raise InvalidVectorError(
+                f"Jina embedding entry at position {pos} must be an object.",
+                provider=provider_name,
+            )
+        vec = item.get("embedding")
+        if isinstance(vec, (str, bytes, bool)) or not isinstance(vec, Sequence):
+            raise InvalidVectorError(
+                f"Jina embedding entry at position {pos} has missing or non-sequence 'embedding'.",
+                provider=provider_name,
+            )
+        vectors.append(vec)
+    return vectors
+
+
+class JinaEmbeddingProvider(EmbeddingProvider):
+    """
+    Concrete EmbeddingProvider for the Jina AI Embeddings API (`https://api.jina.ai/v1/embeddings`).
     """
 
     def __init__(
@@ -147,10 +232,10 @@ class GeminiEmbeddingProvider(EmbeddingProvider):
         timeout: float = _DEFAULT_TIMEOUT_SECONDS,
         client: httpx.AsyncClient | None = None,
         max_retries: int = _MAX_RETRIES,
-        profile_version: str = "v1",
-        task_type: GeminiTaskType | str | None = None,
-        document_task_type: GeminiTaskType | str = GeminiTaskType.RETRIEVAL_DOCUMENT,
-        query_task_type: GeminiTaskType | str = GeminiTaskType.CODE_RETRIEVAL_QUERY,
+        profile_version: str = _DEFAULT_PROFILE_VERSION,
+        task_type: JinaTaskType | str | None = None,
+        document_task_type: JinaTaskType | str = JinaTaskType.RETRIEVAL_PASSAGE,
+        query_task_type: JinaTaskType | str = JinaTaskType.RETRIEVAL_QUERY,
         rate_limiter: Any = None,
         acquire_fn: Callable[[str], Any] | None = None,
         circuit_breaker: EmbeddingCircuitBreaker | None = None,
@@ -160,22 +245,46 @@ class GeminiEmbeddingProvider(EmbeddingProvider):
         job_budget_seconds: float | None = None,
         circuit_failure_threshold: int = _DEFAULT_CIRCUIT_FAILURE_THRESHOLD,
         circuit_cooldown_seconds: float = _DEFAULT_CIRCUIT_COOLDOWN_SECONDS,
+        *,
+        api_key: str | None = None,
     ) -> None:
+        raw_keys: list[str] = []
         if api_keys:
-            valid_keys = [k.strip() for k in api_keys if k and k.strip()]
-        else:
-            keys_str = os.getenv("GEMINI_API_KEYS", "") or os.getenv("GEMINI_API_KEY", "")
-            valid_keys = [k.strip() for k in keys_str.split(",") if k.strip()]
+            raw_keys.extend(k.strip() for k in api_keys if k and k.strip())
+        if api_key and api_key.strip():
+            raw_keys.append(api_key.strip())
+        if not raw_keys:
+            env_single = os.getenv("JINA_API_KEY", "").strip()
+            env_multi = os.getenv("JINA_API_KEYS", "").strip()
+            if env_single:
+                raw_keys.append(env_single)
+            if env_multi:
+                raw_keys.extend(k.strip() for k in env_multi.split(",") if k.strip())
 
+        valid_keys = list(dict.fromkeys(raw_keys))
         if not valid_keys:
-            raise ValueError("GeminiEmbeddingProvider requires at least one non-empty API key.")
+            raise ValueError("JinaEmbeddingProvider requires at least one non-empty JINA_API_KEY.")
+
+        if isinstance(dimensions, bool) or not isinstance(dimensions, int):
+            raise ValueError(
+                f"JinaEmbeddingProvider requires integer dimensions=768, got {dimensions!r}."
+            )
+        if dimensions != _DEFAULT_DIMENSIONS:
+            raise DimensionMismatchError(
+                expected=_DEFAULT_DIMENSIONS,
+                actual=dimensions,
+                provider="jina",
+            )
+
+        clean_model = (model or "").strip() or _DEFAULT_MODEL
+        clean_profile_ver = (profile_version or "").strip() or _DEFAULT_PROFILE_VERSION
 
         self._api_keys = valid_keys
         self._key_index: int = 0
         self._key_cooldowns: dict[str, float] = {}
-        self._model = model if model.startswith("models/") else f"models/{model}"
+        self._model = clean_model
         self._dimensions = dimensions
-        self._timeout = timeout
+        self._timeout = float(timeout)
         self._external_client = client
         self._client: httpx.AsyncClient | None = None
         self._max_retries = max(1, min(int(max_retries), _MAX_ALLOWED_RETRIES))
@@ -183,23 +292,28 @@ class GeminiEmbeddingProvider(EmbeddingProvider):
         self._retry_base_delay = max(_MIN_RETRY_DELAY_SECONDS, float(retry_base_delay))
         self._key_cooldown_seconds = max(0.0, float(key_cooldown_seconds))
         self._job_budget_seconds = (
-            float(job_budget_seconds) if job_budget_seconds is not None and job_budget_seconds > 0 else None
+            float(job_budget_seconds)
+            if job_budget_seconds is not None and job_budget_seconds > 0
+            else None
         )
         self._rate_limiter = rate_limiter
         self._acquire_fn = acquire_fn
         self._circuit_breaker = circuit_breaker or EmbeddingCircuitBreaker(
             failure_threshold=max(1, int(circuit_failure_threshold)),
             cooldown_seconds=max(1.0, float(circuit_cooldown_seconds)),
-            provider="gemini",
+            provider="jina",
         )
-        self._profile_version = profile_version
+        self._profile_version = clean_profile_ver
         self._task_type = _normalize_task_type(task_type)
         self._document_task_type = (
-            _normalize_task_type(document_task_type) or GeminiTaskType.RETRIEVAL_DOCUMENT.value
+            _normalize_task_type(document_task_type) or JinaTaskType.RETRIEVAL_PASSAGE.value
         )
         self._query_task_type = (
-            _normalize_task_type(query_task_type) or GeminiTaskType.CODE_RETRIEVAL_QUERY.value
+            _normalize_task_type(query_task_type) or JinaTaskType.RETRIEVAL_QUERY.value
         )
+        # Jina v2 cloud endpoints may reject `task` with HTTP 400/422 extra_forbidden;
+        # once detected, latch it off for subsequent requests to avoid extra round-trips.
+        self._task_rejected_by_api: bool = False
         self._total_requests: int = 0
         self._total_retries: int = 0
         self._total_failures: int = 0
@@ -218,7 +332,7 @@ class GeminiEmbeddingProvider(EmbeddingProvider):
 
     @property
     def circuit_breaker(self) -> EmbeddingCircuitBreaker:
-        """Underlying circuit breaker protecting Gemini embedding calls."""
+        """Underlying circuit breaker protecting Jina embedding calls."""
         return self._circuit_breaker
 
     @property
@@ -237,48 +351,13 @@ class GeminiEmbeddingProvider(EmbeddingProvider):
             "last_batch_attempts": self._last_batch_attempts,
         }
 
-    @classmethod
-    def v2(
-        cls,
-        api_keys: Sequence[str] | None = None,
-        model: str = _DEFAULT_MODEL,
-        dimensions: int = _DEFAULT_DIMENSIONS,
-        timeout: float = _DEFAULT_TIMEOUT_SECONDS,
-        client: httpx.AsyncClient | None = None,
-        max_retries: int = _MAX_RETRIES,
-        rate_limiter: Any = None,
-        acquire_fn: Callable[[str], Any] | None = None,
-        circuit_breaker: EmbeddingCircuitBreaker | None = None,
-        max_retry_delay: float = _DEFAULT_MAX_RETRY_DELAY_SECONDS,
-        circuit_failure_threshold: int = _DEFAULT_CIRCUIT_FAILURE_THRESHOLD,
-        circuit_cooldown_seconds: float = _DEFAULT_CIRCUIT_COOLDOWN_SECONDS,
-    ) -> GeminiEmbeddingProvider:
-        """Factory constructing a v2 GeminiEmbeddingProvider with verified task types."""
-        return cls(
-            api_keys=api_keys,
-            model=model,
-            dimensions=dimensions,
-            timeout=timeout,
-            client=client,
-            max_retries=max_retries,
-            profile_version="v2",
-            document_task_type=GeminiTaskType.RETRIEVAL_DOCUMENT,
-            query_task_type=GeminiTaskType.CODE_RETRIEVAL_QUERY,
-            rate_limiter=rate_limiter,
-            acquire_fn=acquire_fn,
-            circuit_breaker=circuit_breaker,
-            max_retry_delay=max_retry_delay,
-            circuit_failure_threshold=circuit_failure_threshold,
-            circuit_cooldown_seconds=circuit_cooldown_seconds,
-        )
-
     @property
     def embedding_dimensions(self) -> int:
         return self._dimensions
 
     @property
     def provider_name(self) -> str:
-        return "gemini"
+        return "jina"
 
     @property
     def model_name(self) -> str:
@@ -294,24 +373,13 @@ class GeminiEmbeddingProvider(EmbeddingProvider):
 
     @property
     def profile(self) -> EmbeddingProfile:
-        if self._profile_version == "v2":
-            return EmbeddingProfile.v2_gemini(
-                model=self._model,
-                dimensions=self._dimensions,
-                document_task_type=self._document_task_type,
-                query_task_type=self._query_task_type,
-                active_task_type=self._task_type or self._document_task_type,
-            )
-        return EmbeddingProfile(
-            provider=self.provider_name,
+        return EmbeddingProfile.jina_code_v1(
             model=self._model,
             dimensions=self._dimensions,
-            normalization=True,
-            distance_metric="cosine",
             profile_version=self._profile_version,
-            document_task_type=self._task_type,
-            query_task_type=self._task_type,
-            active_task_type=self._task_type,
+            document_task_type=self._document_task_type,
+            query_task_type=self._query_task_type,
+            active_task_type=self._task_type or self._document_task_type,
         )
 
     def _get_client(self) -> httpx.AsyncClient:
@@ -348,8 +416,7 @@ class GeminiEmbeddingProvider(EmbeddingProvider):
     def _has_non_cooled_alternate_key(self, current_key: str) -> bool:
         now = time.monotonic()
         return any(
-            k != current_key and self._key_cooldowns.get(k, 0.0) <= now
-            for k in self._api_keys
+            k != current_key and self._key_cooldowns.get(k, 0.0) <= now for k in self._api_keys
         )
 
     def _mark_key_cooldown(self, api_key: str, cooldown_seconds: float) -> None:
@@ -396,59 +463,55 @@ class GeminiEmbeddingProvider(EmbeddingProvider):
         except EmbeddingError:
             raise
         except Exception as exc:
+            safe_exc = _redact_secrets(str(exc), self._api_keys)
             raise RateLimitError(
-                f"Embedding rate limiter exceeded or failed: {exc}",
+                f"Embedding rate limiter exceeded or failed: {safe_exc}",
                 provider=self.provider_name,
             ) from exc
 
-    async def embed(self, text: str, *, task_type: GeminiTaskType | str | None = None) -> list[float]:
+    async def embed(self, text: str, *, task_type: JinaTaskType | str | None = None) -> list[float]:
         """Embed a single text snippet."""
         results = await self.embed_batch([text], task_type=task_type)
         if not results:
-            raise EmbeddingError("Gemini returned empty embeddings for text.", provider=self.provider_name)
+            raise EmbeddingError(
+                "Jina returned empty embeddings for text.", provider=self.provider_name
+            )
         return results[0]
 
     async def embed_documents(self, texts: Sequence[str]) -> list[list[float]]:
-        """Embed repository document/code chunks with taskType=RETRIEVAL_DOCUMENT."""
+        """Embed repository document/code chunks with task='retrieval.passage'."""
         return await self.embed_batch(texts, task_type=self._document_task_type)
 
     async def embed_query(self, text: str) -> list[float]:
-        """Embed a search query with taskType=CODE_RETRIEVAL_QUERY."""
+        """Embed a search query with task='retrieval.query'."""
         results = await self.embed_batch([text], task_type=self._query_task_type)
         if not results:
-            raise EmbeddingError("Gemini returned empty embeddings for query.", provider=self.provider_name)
+            raise EmbeddingError(
+                "Jina returned empty embeddings for query.", provider=self.provider_name
+            )
         return results[0]
 
     async def embed_batch(
         self,
         texts: Sequence[str],
         *,
-        task_type: GeminiTaskType | str | None = None,
+        task_type: JinaTaskType | str | None = None,
     ) -> list[list[float]]:
-        """
-        Embed a sequence of texts using Gemini's batchEmbedContents endpoint.
-
-        Args:
-            texts: List of strings to embed.
-            task_type: Optional taskType override for this batch.
-
-        Returns:
-            List of float vectors, length matching `texts`, each with length `embedding_dimensions`.
-        """
+        """Embed a sequence of texts using Jina's `/v1/embeddings` endpoint in batches of <=100."""
         if not texts:
             return []
 
-        resolved_task_type = _normalize_task_type(task_type) or self._task_type
-        if resolved_task_type is None and self._profile_version == "v2":
-            resolved_task_type = self._document_task_type
-
-        # Gemini batchEmbedContents endpoint handles up to 100 per call
+        resolved_task_type = (
+            _normalize_task_type(task_type) or self._task_type or self._document_task_type
+        )
         text_list = list(texts)
-        if len(text_list) > 100:
+        if len(text_list) > _MAX_BATCH_INPUTS:
             results: list[list[float]] = []
-            for i in range(0, len(text_list), 100):
-                chunk = text_list[i : i + 100]
-                chunk_embeddings = await self._embed_batch_direct(chunk, task_type=resolved_task_type)
+            for i in range(0, len(text_list), _MAX_BATCH_INPUTS):
+                chunk = text_list[i : i + _MAX_BATCH_INPUTS]
+                chunk_embeddings = await self._embed_batch_direct(
+                    chunk, task_type=resolved_task_type
+                )
                 results.extend(chunk_embeddings)
             return results
 
@@ -479,13 +542,77 @@ class GeminiEmbeddingProvider(EmbeddingProvider):
             "final_failure_reason": final_failure_reason,
         }
 
+    def _parse_and_normalize_200(
+        self,
+        response: Any,
+        *,
+        expected_count: int,
+        attempt: int,
+        max_attempts: int,
+        key_masked: str,
+        is_probe: bool,
+        api_key: str,
+    ) -> list[list[float]]:
+        try:
+            body = response.json()
+        except Exception as exc:
+            self._total_failures += 1
+            if is_probe:
+                self._circuit_breaker.release_probe()
+            safe_reason = f"Jina returned invalid JSON response: {_redact_secrets(str(exc), self._api_keys, api_key)}"
+            logger.error(
+                "jina_embedding_failed",
+                extra=self._log_payload(
+                    attempt=attempt,
+                    max_attempts=max_attempts,
+                    batch_size=expected_count,
+                    retry_delay_s=0.0,
+                    status_code=200,
+                    key_masked=key_masked,
+                    circuit_state=self._circuit_breaker.state.value,
+                    final_failure_reason=safe_reason,
+                ),
+            )
+            raise InvalidVectorError(safe_reason, provider=self.provider_name) from exc
+
+        try:
+            raw_vectors = _extract_ordered_vectors(
+                body, expected_count, provider_name=self.provider_name
+            )
+            normalized: list[list[float]] = [
+                l2_normalize_vector(vec, expected_dim=self._dimensions, provider=self.provider_name)
+                for vec in raw_vectors
+            ]
+        except EmbeddingError as val_exc:
+            self._total_failures += 1
+            if is_probe:
+                self._circuit_breaker.release_probe()
+            safe_reason = _redact_secrets(str(val_exc), self._api_keys, api_key)
+            logger.error(
+                "jina_embedding_failed",
+                extra=self._log_payload(
+                    attempt=attempt,
+                    max_attempts=max_attempts,
+                    batch_size=expected_count,
+                    retry_delay_s=0.0,
+                    status_code=200,
+                    key_masked=key_masked,
+                    circuit_state=self._circuit_breaker.state.value,
+                    final_failure_reason=safe_reason,
+                ),
+            )
+            raise
+
+        self._circuit_breaker.record_success()
+        return normalized
+
     async def _embed_batch_direct(
         self,
         texts: list[str],
         *,
         task_type: str | None = None,
     ) -> list[list[float]]:
-        """Embed up to 100 texts in a single batchEmbedContents call with rate limiting, retries & circuit breaker."""
+        """Embed up to 100 texts in one Jina `/v1/embeddings` call with rate limiting, retries & circuit breaker."""
         batch_size = len(texts)
         max_attempts = self._max_retries
 
@@ -494,7 +621,7 @@ class GeminiEmbeddingProvider(EmbeddingProvider):
         except ProviderUnavailableError as cb_exc:
             self._total_failures += 1
             logger.warning(
-                "gemini_embedding_circuit_open",
+                "jina_embedding_circuit_open",
                 extra=self._log_payload(
                     attempt=0,
                     max_attempts=max_attempts,
@@ -503,23 +630,18 @@ class GeminiEmbeddingProvider(EmbeddingProvider):
                     status_code=503,
                     key_masked="none",
                     circuit_state=self._circuit_breaker.state.value,
-                    final_failure_reason=str(cb_exc),
+                    final_failure_reason=_redact_secrets(str(cb_exc), self._api_keys),
                 ),
             )
             raise
 
-        requests_payload: list[dict[str, Any]] = []
-        for t in texts:
-            req_item: dict[str, Any] = {
-                "model": self._model,
-                "content": {"parts": [{"text": t}]},
-                "outputDimensionality": self._dimensions,
-            }
-            if task_type:
-                req_item["taskType"] = task_type
-            requests_payload.append(req_item)
+        payload: dict[str, Any] = {
+            "model": self._model,
+            "input": list(texts),
+        }
+        if task_type and not self._task_rejected_by_api:
+            payload["task"] = task_type
 
-        payload = {"requests": requests_payload}
         client = self._get_client()
         job_deadline = (
             time.monotonic() + self._job_budget_seconds
@@ -535,7 +657,6 @@ class GeminiEmbeddingProvider(EmbeddingProvider):
         try:
             for attempt in range(1, max_attempts + 1):
                 last_attempt = attempt
-                # Acquire per-attempt rate-limit quota BEFORE issuing each HTTP request (initial + retries).
                 try:
                     await self._acquire_rate_limit()
                 except EmbeddingError as rl_exc:
@@ -545,8 +666,11 @@ class GeminiEmbeddingProvider(EmbeddingProvider):
 
                 api_key = self._next_key()
                 last_key_masked = _mask_key(api_key)
-                url = f"{_GEMINI_API_BASE}/{self._model}:batchEmbedContents"
-                headers = {"x-goog-api-key": api_key}
+                headers = {
+                    "Authorization": f"Bearer {api_key}",
+                    "Content-Type": "application/json",
+                    "Accept": "application/json",
+                }
                 self._total_requests += 1
                 self._last_batch_attempts = attempt
                 if attempt > 1:
@@ -554,35 +678,69 @@ class GeminiEmbeddingProvider(EmbeddingProvider):
 
                 retry_delay_s = 0.0
                 try:
-                    response = await client.post(url, json=payload, headers=headers)
+                    response = await client.post(
+                        _JINA_EMBEDDINGS_URL, json=payload, headers=headers
+                    )
 
-                    if response.status_code == 200:
-                        data = response.json()
-                        embeddings_raw = data.get("embeddings", [])
-                        if not isinstance(embeddings_raw, list) or len(embeddings_raw) != len(texts):
-                            self._total_failures += 1
-                            if is_probe:
-                                self._circuit_breaker.release_probe()
-                            reason = (
-                                f"Gemini returned {len(embeddings_raw) if isinstance(embeddings_raw, list) else 'invalid'} "
-                                f"embeddings for {len(texts)} texts."
+                    if response.status_code in {400, 422} and "task" in payload:
+                        raw_4xx = _redact_secrets(
+                            str(getattr(response, "text", ""))[:400],
+                            self._api_keys,
+                            api_key,
+                        )
+                        err_lower = raw_4xx.lower()
+                        is_task_unsupported = (
+                            "extra inputs are not permitted" in err_lower
+                            or "extra_forbidden" in err_lower
+                            or (
+                                "task" in err_lower
+                                and any(
+                                    tok in err_lower
+                                    for tok in (
+                                        "unsupported",
+                                        "not supported",
+                                        "unexpected",
+                                        "unknown",
+                                        "extra",
+                                        "forbidden",
+                                    )
+                                )
                             )
-                            logger.error(
-                                "gemini_embedding_failed",
+                        )
+                        if is_task_unsupported:
+                            self._task_rejected_by_api = True
+                            payload = {k: v for k, v in payload.items() if k != "task"}
+                            logger.warning(
+                                "jina_embedding_task_param_unsupported_retrying",
                                 extra=self._log_payload(
                                     attempt=attempt,
                                     max_attempts=max_attempts,
                                     batch_size=batch_size,
                                     retry_delay_s=0.0,
-                                    status_code=200,
+                                    status_code=response.status_code,
                                     key_masked=last_key_masked,
                                     circuit_state=self._circuit_breaker.state.value,
-                                    final_failure_reason=reason,
+                                    final_failure_reason=None,
                                 ),
                             )
-                            raise EmbeddingError(reason, provider=self.provider_name)
-                        self._circuit_breaker.record_success()
-                        return [item["values"] for item in embeddings_raw]
+                            await self._acquire_rate_limit()
+                            self._total_requests += 1
+                            response = await client.post(
+                                _JINA_EMBEDDINGS_URL,
+                                json=payload,
+                                headers=headers,
+                            )
+
+                    if response.status_code == 200:
+                        return self._parse_and_normalize_200(
+                            response,
+                            expected_count=len(texts),
+                            attempt=attempt,
+                            max_attempts=max_attempts,
+                            key_masked=last_key_masked,
+                            is_probe=is_probe,
+                            api_key=api_key,
+                        )
 
                     last_status_code = response.status_code
 
@@ -590,7 +748,7 @@ class GeminiEmbeddingProvider(EmbeddingProvider):
                         self._total_rate_limit_hits += 1
                         retry_after = _parse_retry_after(getattr(response, "headers", None))
                         last_error = RateLimitError(
-                            "Gemini embedding rate limit exceeded.",
+                            "Jina embedding rate limit exceeded (HTTP 429).",
                             retry_after=retry_after,
                             provider=self.provider_name,
                         )
@@ -609,7 +767,7 @@ class GeminiEmbeddingProvider(EmbeddingProvider):
                         )
                         if attempt < max_attempts:
                             logger.warning(
-                                "gemini_embedding_retry",
+                                "jina_embedding_retry",
                                 extra=self._log_payload(
                                     attempt=attempt,
                                     max_attempts=max_attempts,
@@ -625,10 +783,19 @@ class GeminiEmbeddingProvider(EmbeddingProvider):
                                 await asyncio.sleep(retry_delay_s)
                         continue
 
-                    if response.status_code == 403 and self._has_non_cooled_alternate_key(api_key) and attempt < max_attempts:
+                    if (
+                        response.status_code == 403
+                        and self._has_non_cooled_alternate_key(api_key)
+                        and attempt < max_attempts
+                    ):
                         self._mark_key_cooldown(api_key, max(self._key_cooldown_seconds, 60.0))
+                        safe_body = _redact_secrets(
+                            str(getattr(response, "text", ""))[:200],
+                            self._api_keys,
+                            api_key,
+                        )
                         last_error = AuthenticationError(
-                            f"Gemini authentication failed (HTTP 403): {_redact_key(str(response.text)[:200], api_key)}",
+                            f"Jina authentication failed (HTTP 403): {safe_body}",
                             status_code=403,
                             provider=self.provider_name,
                         )
@@ -638,7 +805,7 @@ class GeminiEmbeddingProvider(EmbeddingProvider):
                             job_deadline=job_deadline,
                         )
                         logger.warning(
-                            "gemini_embedding_retry",
+                            "jina_embedding_retry",
                             extra=self._log_payload(
                                 attempt=attempt,
                                 max_attempts=max_attempts,
@@ -658,9 +825,16 @@ class GeminiEmbeddingProvider(EmbeddingProvider):
                         self._total_failures += 1
                         if is_probe:
                             self._circuit_breaker.release_probe()
-                        err_msg = f"Gemini authentication failed (HTTP {response.status_code}): {_redact_key(str(response.text)[:200], api_key)}"
+                        safe_body = _redact_secrets(
+                            str(getattr(response, "text", ""))[:200],
+                            self._api_keys,
+                            api_key,
+                        )
+                        err_msg = (
+                            f"Jina authentication failed (HTTP {response.status_code}): {safe_body}"
+                        )
                         logger.error(
-                            "gemini_embedding_failed",
+                            "jina_embedding_failed",
                             extra=self._log_payload(
                                 attempt=attempt,
                                 max_attempts=max_attempts,
@@ -679,8 +853,13 @@ class GeminiEmbeddingProvider(EmbeddingProvider):
                         )
 
                     if response.status_code in _RETRYABLE_STATUS_CODES:
+                        safe_body = _redact_secrets(
+                            str(getattr(response, "text", ""))[:200],
+                            self._api_keys,
+                            api_key,
+                        )
                         last_error = ProviderUnavailableError(
-                            f"Gemini embedding temporary failure (HTTP {response.status_code}): {_redact_key(str(response.text)[:200], api_key)}",
+                            f"Jina embedding temporary failure (HTTP {response.status_code}): {safe_body}",
                             status_code=response.status_code,
                             provider=self.provider_name,
                         )
@@ -688,9 +867,14 @@ class GeminiEmbeddingProvider(EmbeddingProvider):
                         self._total_failures += 1
                         if is_probe:
                             self._circuit_breaker.release_probe()
-                        err_msg = f"Gemini {response.status_code} Bad Request: {_redact_key(str(response.text)[:200], api_key)}"
+                        safe_body = _redact_secrets(
+                            str(getattr(response, "text", ""))[:200],
+                            self._api_keys,
+                            api_key,
+                        )
+                        err_msg = f"Jina {response.status_code} Bad Request: {safe_body}"
                         logger.error(
-                            "gemini_embedding_failed",
+                            "jina_embedding_failed",
                             extra=self._log_payload(
                                 attempt=attempt,
                                 max_attempts=max_attempts,
@@ -710,11 +894,12 @@ class GeminiEmbeddingProvider(EmbeddingProvider):
 
                 except (StopIteration, StopAsyncIteration):
                     break
-                except (httpx.TimeoutException, httpx.NetworkError) as exc:
-                    safe_err = _redact_key(str(exc), api_key)
+                except (httpx.TimeoutException, httpx.NetworkError, httpx.RequestError) as exc:
+                    safe_err = _redact_secrets(str(exc), self._api_keys, api_key)
                     last_status_code = 503
                     last_error = ProviderUnavailableError(
-                        f"Gemini network or timeout error: {safe_err}",
+                        f"Jina network or timeout error: {safe_err}",
+                        status_code=503,
                         provider=self.provider_name,
                     )
 
@@ -725,7 +910,7 @@ class GeminiEmbeddingProvider(EmbeddingProvider):
                         job_deadline=job_deadline,
                     )
                     logger.warning(
-                        "gemini_embedding_retry",
+                        "jina_embedding_retry",
                         extra=self._log_payload(
                             attempt=attempt,
                             max_attempts=max_attempts,
@@ -741,13 +926,13 @@ class GeminiEmbeddingProvider(EmbeddingProvider):
                         await asyncio.sleep(retry_delay_s)
 
             final_error: EmbeddingError = last_error or ProviderUnavailableError(
-                f"Gemini embedding unavailable after {max_attempts} attempts.",
+                f"Jina embedding unavailable after {max_attempts} attempts.",
                 provider=self.provider_name,
             )
             new_state = self._circuit_breaker.record_failure()
             self._total_failures += 1
             logger.error(
-                "gemini_embedding_failed",
+                "jina_embedding_failed",
                 extra=self._log_payload(
                     attempt=last_attempt,
                     max_attempts=max_attempts,
@@ -756,7 +941,7 @@ class GeminiEmbeddingProvider(EmbeddingProvider):
                     status_code=last_status_code or final_error.status_code,
                     key_masked=last_key_masked,
                     circuit_state=new_state.value,
-                    final_failure_reason=str(final_error),
+                    final_failure_reason=_redact_secrets(str(final_error), self._api_keys),
                 ),
             )
             raise final_error
@@ -766,6 +951,11 @@ class GeminiEmbeddingProvider(EmbeddingProvider):
             raise
 
     async def aclose(self) -> None:
-        """Release underlying HTTP client if locally owned."""
+        """Release underlying HTTP client if internally owned."""
         if self._client is not None and not self._client.is_closed:
             await self._client.aclose()
+            self._client = None
+
+    async def close(self) -> None:
+        """Alias for aclose()."""
+        await self.aclose()

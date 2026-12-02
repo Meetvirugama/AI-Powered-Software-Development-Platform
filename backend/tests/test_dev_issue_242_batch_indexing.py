@@ -138,8 +138,8 @@ class FakeEmbeddingService:
 
     def __init__(self, dimensions: int = 768):
         self.dimensions = dimensions
-        self.profile_version = "v2"
-        self.model_name = "models/gemini-embedding-001"
+        self.profile_version = "jina-code-v1"
+        self.model_name = "jina-embeddings-v2-base-code"
 
     async def embed_documents(self, texts: list[str]) -> list[list[float]]:
         # Return synthetic normalized vectors
@@ -257,7 +257,7 @@ async def test_indexer_sync_batches_symbols_and_chunks(memory_db: Session, tmp_p
     assert chunk_row is not None
     assert "Service" in chunk_row[0]
     meta = json.loads(chunk_row[2])
-    assert meta["embedding_profile_version"] == "v2"
+    assert meta["embedding_profile_version"] == "jina-code-v1"
 
 
 @pytest.mark.asyncio

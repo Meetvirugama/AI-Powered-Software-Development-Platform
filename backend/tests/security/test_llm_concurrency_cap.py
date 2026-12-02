@@ -72,7 +72,7 @@ async def test_llm_gateway_enforces_explicit_concurrency_cap() -> None:
     requests = [
         LLMRequest(
             messages=[Message(role="user", content=f"Task {i}")],
-            model="gemini-2.5-flash",
+            model="openai/gpt-oss-120b",
         )
         for i in range(12)
     ]

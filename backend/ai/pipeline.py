@@ -79,7 +79,16 @@ class _PreparedChat:
     token_utilization: float = 0.0
 
 
-_JSON_ESCAPES = {'"': '"', "\\": "\\", "/": "/", "b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t"}
+_JSON_ESCAPES = {
+    '"': '"',
+    "\\": "\\",
+    "/": "/",
+    "b": "\b",
+    "f": "\f",
+    "n": "\n",
+    "r": "\r",
+    "t": "\t",
+}
 
 
 class _StreamingAnswerExtractor:
@@ -189,7 +198,7 @@ class RAGPipeline:
         grounding_validator: GroundingValidator instance (default: GroundingValidator()
                           with no DB session — citations pass through as grounded).
         max_context_tokens: Token budget forwarded to ContextBuilder (default 100_000).
-        model:            Default model identifier for LLM inference (default: 'gemini-3.8-flash').
+        model:            Default model identifier for LLM inference (default: 'openai/gpt-oss-120b').
         max_retrieval_top_k: Maximum candidate chunks fetched per retrieval turn.
         max_repair_attempts: Maximum attempts to repair invalid JSON responses.
 
@@ -197,7 +206,7 @@ class RAGPipeline:
 
         pipeline = RAGPipeline(
             retriever=HybridRetriever(...),
-            llm_gateway=LLMGateway(provider=GeminiProvider(api_keys=["..."])),
+            llm_gateway=LLMGateway(provider=GroqProvider(api_keys=["..."])),
         )
         answer = await pipeline.chat(
             question="Where is authentication implemented?",
@@ -208,7 +217,7 @@ class RAGPipeline:
     """
 
     _DEFAULT_TOP_K: int = 30
-    _DEFAULT_MODEL: str = "gemini-3.8-flash"
+    _DEFAULT_MODEL: str = "openai/gpt-oss-120b"
     _DEFAULT_MAX_REPAIR_ATTEMPTS: int = 2
 
     def __init__(
@@ -236,15 +245,20 @@ class RAGPipeline:
         settings_obj: Any = None
         try:
             from app.core.config import get_settings
+
             settings_obj = get_settings()
         except Exception:  # noqa: BLE001
             settings_obj = None
 
         if (not model or model == self._DEFAULT_MODEL) and llm_gateway is not None:
-            provider_default = getattr(getattr(llm_gateway, "provider", None), "default_model", None)
+            provider_default = getattr(
+                getattr(llm_gateway, "provider", None), "default_model", None
+            )
             if isinstance(provider_default, str) and provider_default.strip():
                 self._model = provider_default
-            elif settings_obj is not None and isinstance(getattr(settings_obj, "active_chat_model", None), str):
+            elif settings_obj is not None and isinstance(
+                getattr(settings_obj, "active_chat_model", None), str
+            ):
                 self._model = settings_obj.active_chat_model
             else:
                 self._model = model or self._DEFAULT_MODEL
@@ -253,9 +267,9 @@ class RAGPipeline:
 
         resolved_provider = provider if isinstance(provider, str) and provider.strip() else None
         if resolved_provider is None and llm_gateway is not None:
-            gw_prov = getattr(getattr(llm_gateway, "provider", None), "provider_name", None) or getattr(
-                llm_gateway, "provider_name", None
-            )
+            gw_prov = getattr(
+                getattr(llm_gateway, "provider", None), "provider_name", None
+            ) or getattr(llm_gateway, "provider_name", None)
             if isinstance(gw_prov, str) and gw_prov.strip():
                 resolved_provider = gw_prov.strip()
         if resolved_provider is None and settings_obj is not None:
@@ -266,14 +280,18 @@ class RAGPipeline:
 
         if max_context_tokens is not None:
             resolved_max_ctx = int(max_context_tokens)
-        elif settings_obj is not None and isinstance(getattr(settings_obj, "ai_max_context_tokens", None), int):
+        elif settings_obj is not None and isinstance(
+            getattr(settings_obj, "ai_max_context_tokens", None), int
+        ):
             resolved_max_ctx = int(settings_obj.ai_max_context_tokens)
         else:
             resolved_max_ctx = 12_000
 
         if max_output_tokens is not None:
             resolved_max_out = max(1, int(max_output_tokens))
-        elif settings_obj is not None and isinstance(getattr(settings_obj, "ai_max_output_tokens", None), int):
+        elif settings_obj is not None and isinstance(
+            getattr(settings_obj, "ai_max_output_tokens", None), int
+        ):
             resolved_max_out = max(1, int(settings_obj.ai_max_output_tokens))
         else:
             resolved_max_out = 2048
@@ -447,12 +465,18 @@ class RAGPipeline:
         llm_start = time.monotonic()
         raw_answer: RepositoryAnswer | None = None
         stream_fn = getattr(self.llm, "generate_stream", None)
-        if callable(stream_fn) and inspect.isasyncgenfunction(getattr(type(self.llm), "generate_stream", None) or stream_fn):
+        if callable(stream_fn) and inspect.isasyncgenfunction(
+            getattr(type(self.llm), "generate_stream", None) or stream_fn
+        ):
             extractor = _StreamingAnswerExtractor()
             buffer: list[str] = []
             last_sent = ""
             try:
-                req = LLMRequest(model=prepared.model, messages=list(prepared.messages), response_schema=RepositoryAnswer)
+                req = LLMRequest(
+                    model=prepared.model,
+                    messages=list(prepared.messages),
+                    response_schema=RepositoryAnswer,
+                )
                 async for chunk in stream_fn(req):
                     delta = getattr(chunk, "delta", "") or ""
                     if not delta:
@@ -471,7 +495,10 @@ class RAGPipeline:
                         data["status"] = "completed"
                     raw_answer = RepositoryAnswer(**data)
                 except (json.JSONDecodeError, ValueError, TypeError) as parse_err:
-                    logger.warning("rag_stream_json_invalid_falling_back", extra={"error_type": type(parse_err).__name__})
+                    logger.warning(
+                        "rag_stream_json_invalid_falling_back",
+                        extra={"error_type": type(parse_err).__name__},
+                    )
             except (LLMTimeoutError, LLMUnavailableError, LLMRateLimitError) as exc:
                 logger.warning("rag_stream_provider_error_falling_back", extra={"error": str(exc)})
             except LLMError as exc:
@@ -531,7 +558,7 @@ class RAGPipeline:
                 extra={"repo_id": str(repo_uuid)},
             )
             return RepositoryAnswer(
-                answer="Code retrieval is currently unavailable because no retriever is configured. Please verify Gemini API key configuration.",
+                answer="Code retrieval is currently unavailable because no retriever is configured. Please verify JINA_API_KEY configuration.",
                 sources=[],
                 confidence="low",
                 status="retrieval_degraded",
@@ -567,8 +594,14 @@ class RAGPipeline:
             db = self._db_session or getattr(self.grounding_validator, "_db", None)
             from unittest.mock import Mock
 
-            if db is not None and not isinstance(db, Mock) and getattr(db, "_is_mock_db", False) is not True:
-                candidate_paths = self._extract_candidate_file_paths(cleaned_question, related_files)
+            if (
+                db is not None
+                and not isinstance(db, Mock)
+                and getattr(db, "_is_mock_db", False) is not True
+            ):
+                candidate_paths = self._extract_candidate_file_paths(
+                    cleaned_question, related_files
+                )
                 if candidate_paths:
                     from ai.retrieval.base import CodeChunk as AICodeChunk
                     from app.services.source_resolver import SourceResolver
@@ -674,7 +707,9 @@ class RAGPipeline:
         t_prompt0 = time.perf_counter()
         rendered_data = redact(self.context_builder.render_repository_data(ctx))
         prompt_kwargs: dict[str, Any] = {"context": rendered_data, "question": cleaned_question}
-        rendered_history = self.context_builder.render_history_section(ctx) if ctx.recent_history else ""
+        rendered_history = (
+            self.context_builder.render_history_section(ctx) if ctx.recent_history else ""
+        )
         if isinstance(rendered_history, str) and rendered_history.strip():
             prompt_kwargs["history"] = redact(rendered_history)
         if system_instruction is not None:
@@ -749,10 +784,16 @@ class RAGPipeline:
         return {
             "chunks_input": int(chunks_input),
             "chunks_kept": len(kept_chunks) if isinstance(kept_chunks, (list, tuple)) else 0,
-            "chunks_dropped_for_budget": int(raw_dropped) if isinstance(raw_dropped, (int, float)) else 0,
+            "chunks_dropped_for_budget": int(raw_dropped)
+            if isinstance(raw_dropped, (int, float))
+            else 0,
             "budget_exhausted": budget_exhausted,
-            "files_metadata_count": len(related_files) if isinstance(related_files, (list, tuple)) else 0,
-            "history_messages_kept": len(recent_history) if isinstance(recent_history, (list, tuple)) else 0,
+            "files_metadata_count": len(related_files)
+            if isinstance(related_files, (list, tuple))
+            else 0,
+            "history_messages_kept": len(recent_history)
+            if isinstance(recent_history, (list, tuple))
+            else 0,
             "token_budget": token_budget,
             "reserved_output_tokens": reserved_output,
             "effective_input_budget": effective_input_budget,
@@ -796,21 +837,27 @@ class RAGPipeline:
             )
         return validated
 
-    async def _ground_and_redact(self, raw_answer: RepositoryAnswer, prepared: "_PreparedChat") -> RepositoryAnswer:
+    async def _ground_and_redact(
+        self, raw_answer: RepositoryAnswer, prepared: "_PreparedChat"
+    ) -> RepositoryAnswer:
         """Step 6: drop hallucinated citations, fail closed if unsupported, and redact secrets."""
         try:
             validated = await self.grounding_validator.validate_sources(
                 raw_answer, prepared.repo_uuid, retrieved_chunks=prepared.ctx.code_chunks
             )
         except TypeError:
-            validated = await self.grounding_validator.validate_sources(raw_answer, prepared.repo_uuid)
+            validated = await self.grounding_validator.validate_sources(
+                raw_answer, prepared.repo_uuid
+            )
         validated = await self._apply_fail_closed_if_needed(
             raw_answer=raw_answer,
             validated=validated,
             repo_uuid=prepared.repo_uuid,
             related_files=prepared.ctx.related_files,
         )
-        return validated.model_copy(update={"answer": redact(validated.answer), "agent_metadata": None})
+        return validated.model_copy(
+            update={"answer": redact(validated.answer), "agent_metadata": None}
+        )
 
     def _log_completion(
         self,
@@ -854,7 +901,8 @@ class RAGPipeline:
     # Follow-up questions ("who calls it?") carry no searchable terms on their own.
     _FOLLOW_UP_MAX_WORDS = 12
     _FOLLOW_UP_HINT_RE = re.compile(
-        r"\b(it|its|this|that|these|those|they|them|there|above|same|previous|earlier|also)\b", re.IGNORECASE
+        r"\b(it|its|this|that|these|those|they|them|there|above|same|previous|earlier|also)\b",
+        re.IGNORECASE,
     )
 
     @classmethod
@@ -862,7 +910,9 @@ class RAGPipeline:
         """Retrieval query for this turn: short or pronoun-led follow-ups borrow the previous user question."""
         if not history:
             return question
-        previous = next((m.content for m in reversed(history) if m.role == "user" and m.content.strip()), "")
+        previous = next(
+            (m.content for m in reversed(history) if m.role == "user" and m.content.strip()), ""
+        )
         if not previous or previous.strip() == question:
             return question
         is_short = len(question.split()) <= cls._FOLLOW_UP_MAX_WORDS
@@ -896,7 +946,9 @@ class RAGPipeline:
         memory = memory or []
         chat_history = self._normalise_history(history or [])
         selected_model = model or self._model
-        selected_provider = provider if isinstance(provider, str) and provider.strip() else self._provider
+        selected_provider = (
+            provider if isinstance(provider, str) and provider.strip() else self._provider
+        )
 
         # Guard against empty query
         if not cleaned_question:
@@ -919,7 +971,9 @@ class RAGPipeline:
             )
 
         normalized_evidence = [
-            ch.to_code_chunk() if hasattr(ch, "to_code_chunk") and callable(ch.to_code_chunk) else ch
+            ch.to_code_chunk()
+            if hasattr(ch, "to_code_chunk") and callable(ch.to_code_chunk)
+            else ch
             for ch in evidence_chunks
         ]
 
@@ -930,7 +984,9 @@ class RAGPipeline:
             else self._max_output_tokens
         )
         if isinstance(self.context_builder, ContextBuilder) and (
-            max_input_tokens is not None or max_output_tokens is not None or selected_provider != self._provider
+            max_input_tokens is not None
+            or max_output_tokens is not None
+            or selected_provider != self._provider
         ):
             base_budget = int(self.context_builder.max_context_tokens)
             capped_budget = (
@@ -938,7 +994,9 @@ class RAGPipeline:
                 if isinstance(max_input_tokens, int) and max_input_tokens > 0
                 else base_budget
             )
-            safe_out_reserve = resolved_out_tokens if capped_budget > resolved_out_tokens + 512 else 0
+            safe_out_reserve = (
+                resolved_out_tokens if capped_budget > resolved_out_tokens + 512 else 0
+            )
             active_builder = ContextBuilder(
                 max_context_tokens=capped_budget,
                 overhead_tokens=self.context_builder.overhead_tokens,
@@ -995,9 +1053,7 @@ class RAGPipeline:
                 raw_answer, repo_uuid, retrieved_chunks=ctx.code_chunks
             )
         except TypeError:
-            validated = await self.grounding_validator.validate_sources(
-                raw_answer, repo_uuid
-            )
+            validated = await self.grounding_validator.validate_sources(raw_answer, repo_uuid)
 
         total_latency_ms = (time.monotonic() - start_time) * 1000.0
         context_metrics = self._build_context_metrics(
@@ -1013,7 +1069,9 @@ class RAGPipeline:
         context_metrics["finalize_latency_ms"] = round(total_latency_ms, 3)
         self.last_metrics = context_metrics
 
-        updated_meta: dict[str, Any] | None = dict(agent_metadata) if isinstance(agent_metadata, dict) else None
+        updated_meta: dict[str, Any] | None = (
+            dict(agent_metadata) if isinstance(agent_metadata, dict) else None
+        )
         if updated_meta is not None:
             timings_existing = dict(updated_meta.get("timings_ms") or {})
             timings_existing.update(
@@ -1166,7 +1224,9 @@ class RAGPipeline:
             base = os.path.basename(kp_norm)
             if kp_norm.lower() in q_lower:
                 _add(kp_norm)
-            elif base and re.search(rf"(?<![A-Za-z0-9_.-]){re.escape(base.lower())}(?![A-Za-z0-9_.-])", q_lower):
+            elif base and re.search(
+                rf"(?<![A-Za-z0-9_.-]){re.escape(base.lower())}(?![A-Za-z0-9_.-])", q_lower
+            ):
                 _add(kp_norm)
 
         return candidates
@@ -1206,7 +1266,11 @@ class RAGPipeline:
 
             full_ratio = difflib.SequenceMatcher(None, req_norm.lower(), cand_lower).ratio()
             base_ratio = difflib.SequenceMatcher(None, req_base, cand_base).ratio()
-            stem_ratio = difflib.SequenceMatcher(None, req_stem, cand_stem).ratio() if req_stem and cand_stem else 0.0
+            stem_ratio = (
+                difflib.SequenceMatcher(None, req_stem, cand_stem).ratio()
+                if req_stem and cand_stem
+                else 0.0
+            )
 
             score = max(full_ratio, base_ratio, stem_ratio * 0.95)
             if req_stem and cand_stem and (req_stem in cand_stem or cand_stem in req_stem):
@@ -1247,7 +1311,9 @@ class RAGPipeline:
             state_info["file_count"] = readiness.file_count
 
             async def _fetch_repo(sess: Any) -> Any:
-                repo_stmt = select(DBRepo.sync_status, DBRepo.last_sync_error).where(DBRepo.id == repo_uuid)
+                repo_stmt = select(DBRepo.sync_status, DBRepo.last_sync_error).where(
+                    DBRepo.id == repo_uuid
+                )
                 exec_fn = sess.execute
                 if inspect.iscoroutinefunction(exec_fn):
                     r_res = await sess.execute(repo_stmt)
@@ -1259,9 +1325,14 @@ class RAGPipeline:
             if callable(db) and not hasattr(db, "execute"):
                 factory_cls = getattr(db, "class_", None)
                 if factory_cls is not None and not hasattr(factory_cls, "__aenter__"):
+
                     def _run_sync_state() -> Any:
                         with db() as s:
-                            r_res = s.execute(select(DBRepo.sync_status, DBRepo.last_sync_error).where(DBRepo.id == repo_uuid))
+                            r_res = s.execute(
+                                select(DBRepo.sync_status, DBRepo.last_sync_error).where(
+                                    DBRepo.id == repo_uuid
+                                )
+                            )
                             return r_res.first()
 
                     repo_row = await asyncio.to_thread(_run_sync_state)
@@ -1278,7 +1349,9 @@ class RAGPipeline:
 
             if repo_row is not None:
                 raw_status = repo_row[0]
-                state_info["sync_status"] = getattr(raw_status, "value", str(raw_status)) if raw_status else None
+                state_info["sync_status"] = (
+                    getattr(raw_status, "value", str(raw_status)) if raw_status else None
+                )
                 state_info["last_sync_error"] = repo_row[1]
         except Exception as exc:  # noqa: BLE001
             logger.debug("rag_pipeline_repo_state_check_skipped", extra={"error": str(exc)})
@@ -1321,7 +1394,9 @@ class RAGPipeline:
         # so real tool errors (file_not_found, ambiguous_path, line_range_out_of_bounds, binary_file,
         # timeout, retrieval_error, github_*, chunks_missing) are never masked behind "indexing is incomplete".
         if merged_failures:
-            statuses = {str(f.get("status") or "").strip() for f in merged_failures if f.get("status")}
+            statuses = {
+                str(f.get("status") or "").strip() for f in merged_failures if f.get("status")
+            }
             err_details = "; ".join(
                 redact(str(f.get("error") or f.get("status") or "tool failure"))
                 for f in merged_failures[:2]
@@ -1419,9 +1494,7 @@ class RAGPipeline:
                 )
 
             if "binary_file" in statuses:
-                msg = (
-                    f"The requested file is binary and cannot be inspected as source text ({err_details})."
-                )
+                msg = f"The requested file is binary and cannot be inspected as source text ({err_details})."
                 if meta is not None:
                     meta["retrieval_status"] = "binary_file"
                 return RepositoryAnswer(
@@ -1445,7 +1518,9 @@ class RAGPipeline:
                         for s in self._suggest_close_files(req_path, related_files):
                             if s not in suggestions:
                                 suggestions.append(s)
-                target_label = f"'{missing_targets[0]}'" if missing_targets else "the requested file"
+                target_label = (
+                    f"'{missing_targets[0]}'" if missing_targets else "the requested file"
+                )
                 suggestion_clause = (
                     f" Verified similar file(s) in repository: {', '.join(suggestions[:3])}."
                     if suggestions
@@ -1586,6 +1661,7 @@ class RAGPipeline:
                 sf: Any = session_factory
                 factory_cls = getattr(sf, "class_", None)
                 if factory_cls is not None and not hasattr(factory_cls, "__aenter__"):
+
                     def _run_sync_files() -> list[Any]:
                         with sf() as s:
                             r = s.execute(stmt)
@@ -1602,7 +1678,11 @@ class RAGPipeline:
                     if hasattr(candidate, "__aenter__"):
                         async with candidate as s:
                             exec_fn = s.execute
-                            res = await exec_fn(stmt) if inspect.iscoroutinefunction(exec_fn) else exec_fn(stmt)
+                            res = (
+                                await exec_fn(stmt)
+                                if inspect.iscoroutinefunction(exec_fn)
+                                else exec_fn(stmt)
+                            )
                             scalars_fn: Any = getattr(res, "scalars", None)
                             if callable(scalars_fn):
                                 rows = list(scalars_fn().all())
@@ -1611,7 +1691,11 @@ class RAGPipeline:
                     else:
                         with candidate as s:
                             exec_fn = s.execute
-                            res = await exec_fn(stmt) if inspect.iscoroutinefunction(exec_fn) else exec_fn(stmt)
+                            res = (
+                                await exec_fn(stmt)
+                                if inspect.iscoroutinefunction(exec_fn)
+                                else exec_fn(stmt)
+                            )
                             scalars_fn = getattr(res, "scalars", None)
                             if callable(scalars_fn):
                                 rows = list(scalars_fn().all())
@@ -1632,6 +1716,7 @@ class RAGPipeline:
                     rows = list(res.all())
 
             from ai.context.builder import RepositoryFile
+
             return [
                 RepositoryFile(
                     id=str(r.id),
@@ -1763,9 +1848,7 @@ class RAGPipeline:
                         "rag_pipeline_json_repair_attempt",
                         extra={"attempt": attempt + 1, "error_type": type(parse_err).__name__},
                     )
-                    req.messages.append(
-                        Message(role="assistant", content=bounded_content)
-                    )
+                    req.messages.append(Message(role="assistant", content=bounded_content))
                     req.messages.append(
                         Message(
                             role="user",

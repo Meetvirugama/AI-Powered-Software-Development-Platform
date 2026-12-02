@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from ai.embeddings.gemini_provider import GeminiEmbeddingProvider
+from ai.embeddings.jina_provider import JinaEmbeddingProvider
 from app.core.config import get_settings
 from app.models.code_chunk import CodeChunk
 
@@ -21,8 +21,8 @@ def test_embedding_dimension_settings_equals_768() -> None:
 
 
 def test_embedding_provider_default_dimension_equals_768() -> None:
-    """GeminiEmbeddingProvider default dimension must match 768."""
-    provider = GeminiEmbeddingProvider(api_keys=["test-key-1"])
+    """JinaEmbeddingProvider default dimension must match 768."""
+    provider = JinaEmbeddingProvider(api_keys=["jina_test_key_1"])
     assert provider.embedding_dimensions == 768
 
 

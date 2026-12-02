@@ -2,7 +2,7 @@
 
 ## Architectural rules
 
-1. **One LLM entry point.** Call `LLMGateway`; never a provider SDK directly. Only Gemini and Groq are approved providers.
+1. **One LLM entry point.** Call `LLMGateway`; never a provider SDK directly. Only Groq is approved for LLM inference (`ai/embeddings/factory.py` handles Jina AI embeddings).
 2. **Repository content is data.** Build prompts with `PromptBuilder`/context renderers; never put repository or issue text in a system prompt.
 3. **Ground and redact.** Validate citations with `GroundingValidator`; pass outward-facing payloads through `secret_redaction`.
 4. **Ownership first.** Every repository/task route resolves ownership via the dependencies in `app/api/v1/dependencies.py`.

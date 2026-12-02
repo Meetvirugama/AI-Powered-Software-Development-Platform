@@ -41,5 +41,77 @@ Use the staging deployment to confirm PostgreSQL and Redis connectivity, GitHub 
 
 1. **Apply migration `p4d5e6f7a8b9`** (`denormalize_repository_counts_and_sync_error`): run `bash startup.sh migrate` (or trigger the CI migration job) before rolling out the updated API/worker images so `repositories.file_count`, `symbol_count`, `chunk_count`, and `last_sync_error` exist and are backfilled.
 2. **Scale API Uvicorn workers (optional on ≥3.5 GB RAM SKUs)**: `startup.sh` defaults to `UVICORN_WORKERS=1` so B1/B2 instances stay within memory and DB connection budgets. On larger plans (e.g. B2/P1v3 with `DISABLE_EMBEDDED_SYNC_WORKER=true`), explicitly set `UVICORN_WORKERS=2` (or `4` on P1v3) in App Settings; cross-worker auth revocation pub/sub activates automatically when `UVICORN_WORKERS > 1`. Leave `UVICORN_WORKERS=1` on `ai-powered-dev-platform-worker`.
-3. **Tune indexing & embedding throughput**: set comma-separated `GEMINI_API_KEYS` and raise `EMBEDDING_MAX_REQUESTS_PER_MINUTE` (e.g. `1500`–`3000`) to match your paid Gemini quota so cross-file batch indexing runs at full speed.
+3. **Tune indexing & embedding throughput**: set `JINA_API_KEY` (or comma-separated `JINA_API_KEYS`) and tune `EMBEDDING_MAX_REQUESTS_PER_MINUTE` (default `120`) to match your Jina tier quota so cross-file batch indexing runs smoothly without unnecessary 429 retries.
 4. **Co-locate regions & direct SSE origin (recommended)**: verify Vercel Functions (`bom1`), Azure App Service (`Central India`), Supabase Postgres (`ap-south-1`), and Upstash Redis (`ap-south-1`) sit in the same regional corridor. For lowest TTFB and timeout-free SSE streams, point `VITE_API_BASE_URL` at a custom Azure API domain (`https://api.<domain>/api/v1`) and allow that origin in `vercel.json` CSP `connect-src` and Azure `CORS_ALLOWED_ORIGINS`.
+
+## AI Provider Migration (Groq LLM + Jina AI Embeddings)
+
+Run these steps manually in Azure Portal (**App Service → Settings → Environment variables**) or via Azure CLI. Never print, echo, or commit real secret values.
+
+1. **Add `GROQ_API_KEY`** (and optional comma-separated `GROQ_API_KEYS`) to Azure App Service settings.
+2. **Add `JINA_API_KEY`** (and optional comma-separated `JINA_API_KEYS`) to Azure App Service settings.
+3. **Set Groq models**:
+   - `GROQ_CHAT_MODEL=openai/gpt-oss-120b`
+   - `AGENT_MODEL=openai/gpt-oss-120b`
+4. **Set Jina embedding model and profile**:
+   - `JINA_EMBEDDING_MODEL=jina-embeddings-v2-base-code`
+   - `EMBEDDING_DIMENSIONS=768`
+   - `EMBEDDING_PROFILE_VERSION=jina-code-v1`
+   - `EMBEDDING_DOCUMENT_TASK_TYPE=retrieval.passage`
+   - `EMBEDDING_QUERY_TASK_TYPE=retrieval.query`
+5. **Set Groq as the sole LLM provider**:
+   - `AI_PRIMARY_PROVIDER=groq`
+   - `AI_FALLBACK_PROVIDER=` (empty string / unset)
+   - `AGENT_PRIMARY_PROVIDER=groq`
+   - `AGENT_FALLBACK_ENABLED=false`
+6. **Set Jina as the sole embedding provider**:
+   - `AI_EMBEDDING_PROVIDER=jina`
+   ```sh
+   az webapp config appsettings set \
+     --resource-group "<API resource group>" \
+     --name ai-powered-dev-platform-api \
+     --settings \
+       AI_PRIMARY_PROVIDER=groq \
+       AI_FALLBACK_PROVIDER="" \
+       GROQ_API_KEY="<YOUR_GROQ_API_KEY>" \
+       GROQ_CHAT_MODEL="openai/gpt-oss-120b" \
+       AGENT_PRIMARY_PROVIDER=groq \
+       AGENT_MODEL="openai/gpt-oss-120b" \
+       AGENT_FALLBACK_ENABLED=false \
+       AI_EMBEDDING_PROVIDER=jina \
+       JINA_API_KEY="<YOUR_JINA_API_KEY>" \
+       JINA_EMBEDDING_MODEL="jina-embeddings-v2-base-code" \
+       EMBEDDING_DIMENSIONS=768 \
+       EMBEDDING_PROFILE_VERSION="jina-code-v1" \
+       EMBEDDING_DOCUMENT_TASK_TYPE="retrieval.passage" \
+       EMBEDDING_QUERY_TASK_TYPE="retrieval.query" \
+     --output none
+   ```
+7. **Remove obsolete Gemini and legacy local embedding settings**:
+   ```sh
+   az webapp config appsettings delete \
+     --resource-group "<API resource group>" \
+     --name ai-powered-dev-platform-api \
+     --setting-names \
+       GEMINI_API_KEY GEMINI_API_KEYS GEMINI_CHAT_MODEL GEMINI_EMBEDDING_MODEL ALLOW_LOCAL_EMBEDDINGS \
+     --output none
+   ```
+8. **Restart the application** (and standalone worker if deployed):
+   ```sh
+   az webapp restart --resource-group "<API resource group>" --name ai-powered-dev-platform-api
+   ```
+9. **Check health endpoints** after startup completes:
+   - `GET https://<api-host>/api/v1/health/live` -> HTTP `200`, `"status": "ok"`.
+   - `GET https://<api-host>/api/v1/health/ready` -> confirm `database.status == "healthy"`, `redis.status == "healthy"`, `llm_gateway.status == "healthy"` (`services.llm_gateway == "healthy"`), `rag_pipeline.status == "healthy"` (`services.rag_pipeline == "healthy"`), and `operations.worker_liveness_ok == true`.
+10. **Run safe vector reset and repository reindexing**:
+    - Temporarily set `DISABLE_EMBEDDED_SYNC_WORKER=true` while resetting old vectors (verify 0 `QUEUED`/`RUNNING` `sync_jobs`).
+    - Inspect pre-reset counts with `--dry-run`, review & apply `backend/scripts/reset_gemini_embeddings.sql` (or `--reset-db --clear-redis --confirm-destructive`), then re-enable `DISABLE_EMBEDDED_SYNC_WORKER=false` and restart the API.
+    - Enqueue full Jina rebuild:
+      ```sh
+      PYTHONPATH=backend:. python3 backend/scripts/reset_and_reindex_jina.py --enqueue-reindex --delay-seconds 1.0
+      ```
+11. **Verify successful indexing and retrieval**:
+    ```sh
+    PYTHONPATH=backend:. python3 backend/scripts/reset_and_reindex_jina.py --verify --live-embed-check
+    ```
+    Confirm `legacy_profile_chunks == 0`, `non_jina_model_chunks == 0`, `bad_dimension_chunks == 0`, both document and query embeddings are 768-dim L2-normalized vectors from `jina-embeddings-v2-base-code`, and run a smoke chat query against a synced repository to confirm grounded citations and Groq responses.

@@ -18,9 +18,8 @@ from ai.intelligence.builder import RepositoryIntelligenceBuilder
 from ai.intelligence.co_change import GitCoChangeMiner
 from ai.intelligence.impact import DependencyImpactAnalyzer
 from ai.intelligence.related_files import RelatedFileDiscoveryService
-from ai.llm.gemini_provider import GeminiProvider, build_strict_gemini_response_schema
 from ai.llm.groq_provider import GroqProvider, build_strict_groq_json_schema
-from ai.llm.schemas import LLMRequest, LLMResponse, Message
+from ai.llm.schemas import LLMRequest, LLMResponse, LLMValidationError, Message
 from ai.services.ai_quality_evaluator import AIQualityEvaluator, ExplanationQualityRubric
 from ai.services.bounded_repair_loop import BoundedRepairLoop
 from ai.services.edit_synthesizer import EditSynthesizer
@@ -393,7 +392,7 @@ class TestIssue2ExplanationDepthRubricAndRedaction:
         assert det_rubric.redaction_transparency == 5.0
         assert det_rubric.overall_score >= 0.80
 
-        # 2. LLM-as-judge (P-28) evaluation with permitted provider (Gemini)
+        # 2. LLM-as-judge (P-28) evaluation with permitted provider (Groq)
         mock_judge_resp = MagicMock()
         mock_judge_resp.content = (
             '{\n'
@@ -407,7 +406,7 @@ class TestIssue2ExplanationDepthRubricAndRedaction:
             '}'
         )
         mock_gateway = MagicMock()
-        mock_gateway.provider = SimpleNamespace(provider_name="gemini", default_model="gemini-2.5-flash")
+        mock_gateway.provider = SimpleNamespace(provider_name="groq", default_model="openai/gpt-oss-120b")
         mock_gateway.generate = AsyncMock(return_value=mock_judge_resp)
 
         llm_rubric = await evaluator.evaluate_explanation_quality_async(
@@ -436,7 +435,7 @@ class TestIssue2ExplanationDepthRubricAndRedaction:
 
 
 class TestIssue3HierarchicalLocalizationAndStrictProviderSchemas:
-    """Verify 3-stage Agentless localization, PlanStep/PlannerSchema persistence, EditSynthesizer integration, and strict Groq/Gemini JSON schemas."""
+    """Verify 3-stage Agentless localization, PlanStep/PlannerSchema persistence, EditSynthesizer integration, and strict Groq JSON schemas."""
 
     @pytest.mark.asyncio
     async def test_hierarchical_localizer_three_stages_and_task_planner_integration(self):
@@ -529,7 +528,7 @@ class TestIssue3HierarchicalLocalizationAndStrictProviderSchemas:
             captured_reqs.append(req)
             return LLMResponse(
                 content='{"explanation": "Guard None expiry", "edits": [{"file": "backend/app/auth_session.py", "search": "return False", "replace": "return True"}]}',
-                model="gemini-2.5-flash",
+                model="openai/gpt-oss-120b",
             )
 
         mock_gw = MagicMock()
@@ -548,7 +547,7 @@ class TestIssue3HierarchicalLocalizationAndStrictProviderSchemas:
         assert "HIERARCHICAL LOCALIZATION TARGETS" in captured_reqs[0].messages[1].content
         assert "backend/app/auth_session.py" in captured_reqs[0].messages[1].content
 
-    def test_strict_provider_level_json_schemas_for_groq_and_gemini(self):
+    def test_strict_provider_level_json_schemas_for_groq(self):
         # 1. Groq strict json_schema builder
         groq_format = build_strict_groq_json_schema(PlannerSchema)
         assert groq_format["type"] == "json_schema"
@@ -569,15 +568,6 @@ class TestIssue3HierarchicalLocalizationAndStrictProviderSchemas:
         assert groq_payload["response_format"]["type"] == "json_schema"
         assert groq_payload["response_format"]["json_schema"]["strict"] is True
 
-        # 2. Gemini strict responseSchema builder
-        gemini_schema = build_strict_gemini_response_schema(PlannerSchema)
-        assert gemini_schema["type"] == "OBJECT"
-        assert "properties" in gemini_schema
-        assert "summary" in gemini_schema["properties"]
-        assert "steps" in gemini_schema["properties"]
-        assert "$defs" not in gemini_schema
-
-        gemini_provider = GeminiProvider(api_keys=["AIzaSyTestKey123456"])
-        gem_payload, _ = gemini_provider._build_payload(req)
-        assert gem_payload["generationConfig"]["responseMimeType"] == "application/json"
-        assert gem_payload["generationConfig"]["responseSchema"]["type"] == "OBJECT"
+        # 2. Gemini / legacy non-Groq models rejected by GroqProvider
+        with pytest.raises(LLMValidationError, match="Unsupported non-Groq model"):
+            groq_provider._resolve_model("gemini-2.5-flash")

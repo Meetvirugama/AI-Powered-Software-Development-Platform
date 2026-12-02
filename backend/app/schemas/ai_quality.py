@@ -6,7 +6,7 @@ Reference: Docs/week3.md §4.1 (AI Provider Policy), §4.3 (Quality & Reliabilit
 What this file does in simple words:
 1. Defines the data models for measuring how accurate our AI models are.
 2. Tracks 'False Positives' (meaning when the AI wrongly claims there is a bug in clean code).
-3. Defines validation schemas for our two permitted AI providers: Gemini and Groq.
+3. Defines validation schemas for the sole permitted AI provider: Groq.
 4. Defines the `ExplanationQualityRubric` for scoring code explanations (LLM-as-judge P-28 + deterministic rubric).
 5. Produces a structured Quality Report showing precision, recall, and reliability scores.
 """
@@ -26,8 +26,8 @@ ProviderValidationStatus = Literal[
     "FALLBACK_ACTIVE",
 ]
 
-# Supported LLM providers by policy (Docs/week3.md §4.1)
-PermittedProviderName = Literal["gemini", "groq"]
+# Supported LLM providers by policy (Groq-only runtime)
+PermittedProviderName = Literal["groq"]
 
 
 class ProviderValidationCheck(BaseModel):
@@ -42,7 +42,7 @@ class ProviderValidationCheck(BaseModel):
     )
     is_allowed: bool = Field(
         ...,
-        description="True if provider matches project policy (Gemini or Groq only).",
+        description="True if provider matches project policy (Groq only).",
     )
     is_healthy: bool = Field(
         default=True,
@@ -160,8 +160,12 @@ class AIQualityReport(BaseModel):
         description="ISO 8601 UTC timestamp of evaluation.",
     )
     total_samples: int = Field(default=0, ge=0, description="Total code samples analyzed.")
-    clean_samples_count: int = Field(default=0, ge=0, description="Number of clean baseline samples.")
-    defect_samples_count: int = Field(default=0, ge=0, description="Number of defect fixture samples.")
+    clean_samples_count: int = Field(
+        default=0, ge=0, description="Number of clean baseline samples."
+    )
+    defect_samples_count: int = Field(
+        default=0, ge=0, description="Number of defect fixture samples."
+    )
     false_positive_count: int = Field(
         default=0,
         ge=0,

@@ -10,7 +10,8 @@
 | Redis | 7 (`docker compose` provides `redis:7-alpine` on 6379) |
 | Docker | Optional; required for the `container` sandbox backend |
 | GitHub App | Required for OAuth login and repository access |
-| Gemini API key | Required for chat and embeddings; Groq key optional (fallback) |
+| Groq API key | Required for all chat, planning, analysis, and agent LLM calls |
+| Jina AI API key | Required for 768-d code & query embeddings (`jina-embeddings-v2-base-code`) |
 
 ## 1. Clone and install
 
@@ -51,8 +52,8 @@ Minimum values for local development:
 | `REDIS_URL` | `redis://localhost:6379/0` |
 | `JWT_SECRET` | 32+ random characters |
 | `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY`, `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `GITHUB_WEBHOOK_SECRET` | From the GitHub App |
-| `GEMINI_API_KEY` (or `GEMINI_API_KEYS`) | Gemini key(s) |
-| `GROQ_API_KEY` | Optional fallback |
+| `GROQ_API_KEY` (or `GROQ_API_KEYS`) | Groq key(s) for LLM inference (`GROQ_CHAT_MODEL=openai/gpt-oss-120b`) |
+| `JINA_API_KEY` (or `JINA_API_KEYS`) | Jina AI key(s) for 768-d embeddings (`JINA_EMBEDDING_MODEL=jina-embeddings-v2-base-code`) |
 | `FRONTEND_URL`, `CORS_ALLOWED_ORIGINS` | `http://localhost:5173` |
 | `ENABLE_DEV_LOGIN` | `true` only if you want the local login shortcut (also set `VITE_DEV_LOGIN=true`) |
 

@@ -51,10 +51,7 @@ def _probe_scanner_runtime(tool: str) -> bool:
         return False
 
     cache_key = (tool, cmd_path, sys.executable)
-    use_cache = (
-        subprocess.run is _ORIG_SUBPROCESS_RUN
-        and shutil.which is _ORIG_SHUTIL_WHICH
-    )
+    use_cache = subprocess.run is _ORIG_SUBPROCESS_RUN and shutil.which is _ORIG_SHUTIL_WHICH
     now = time.monotonic()
     if use_cache:
         cached = _SCANNER_PROBE_CACHE.get(cache_key)
@@ -98,7 +95,9 @@ def _collect_worker_heartbeat_keys(redis_client: Any) -> list[Any]:
     if callable(scan_iter_fn):
         try:
             raw_scan = scan_iter_fn(match="worker:heartbeat:*", count=100)
-            if not type(raw_scan).__module__.startswith("unittest.mock") and hasattr(raw_scan, "__iter__"):
+            if not type(raw_scan).__module__.startswith("unittest.mock") and hasattr(
+                raw_scan, "__iter__"
+            ):
                 return list(raw_scan)
         except Exception as exc:
             health_log.warning("health_redis_scan_iter_fallback", extra={"error": str(exc)})
@@ -116,10 +115,18 @@ def _collect_worker_heartbeat_keys(redis_client: Any) -> list[Any]:
 async def _sandbox_backend_ready(settings: Settings) -> bool:
     backend = settings.sandbox_backend.strip().lower()
     if backend == "runner":
-        if not settings.task_workspace_root or not settings.runner_base_url or not settings.runner_auth_secret:
+        if (
+            not settings.task_workspace_root
+            or not settings.runner_base_url
+            or not settings.runner_auth_secret
+        ):
             return False
         root = Path(settings.task_workspace_root)
-        if not root.is_absolute() or not root.is_dir() or not os.access(root, os.R_OK | os.W_OK | os.X_OK):
+        if (
+            not root.is_absolute()
+            or not root.is_dir()
+            or not os.access(root, os.R_OK | os.W_OK | os.X_OK)
+        ):
             return False
         try:
             async with httpx.AsyncClient(timeout=2.0) as client:
@@ -143,8 +150,12 @@ async def _sandbox_backend_ready(settings: Settings) -> bool:
 def _count_webhook_backlog() -> int:
     with SessionLocal() as db:
         raw = db.scalar(
-            select(func.count()).select_from(GitHubWebhookEvent).where(
-                GitHubWebhookEvent.status.in_((WebhookEventStatus.PENDING, WebhookEventStatus.RETRY))
+            select(func.count())
+            .select_from(GitHubWebhookEvent)
+            .where(
+                GitHubWebhookEvent.status.in_(
+                    (WebhookEventStatus.PENDING, WebhookEventStatus.RETRY)
+                )
             )
         )
         return int(raw) if isinstance(raw, int) and not isinstance(raw, bool) else 0
@@ -199,6 +210,7 @@ async def health_readiness(request: Request, response: Response) -> ReadinessRes
 
     # 1. Database check (non-blocking thread with resilient timeout for cloud pools)
     db_health = ComponentHealth(status="unhealthy")
+
     def _sync_db_check() -> None:
         with SessionLocal() as db:
             db.execute(text("SELECT 1"))
@@ -215,6 +227,7 @@ async def health_readiness(request: Request, response: Response) -> ReadinessRes
 
     # 2. Redis check (non-blocking thread with resilient timeout)
     redis_health = ComponentHealth(status="unhealthy")
+
     def _sync_redis_check() -> bool:
         redis_client = get_redis()
         return bool(redis_client.ping())
@@ -230,7 +243,9 @@ async def health_readiness(request: Request, response: Response) -> ReadinessRes
         redis_health = ComponentHealth(status="degraded", message="Redis ping timed out")
     except Exception as exc:
         logger.warning("readiness_check_redis_failed", extra={"error": str(exc)})
-        redis_health = ComponentHealth(status="degraded", message="Redis unavailable (caching/rate-limiting degraded)")
+        redis_health = ComponentHealth(
+            status="degraded", message="Redis unavailable (caching/rate-limiting degraded)"
+        )
 
     # 3. AI / LLM Gateway check
     readiness_map = getattr(request.app.state, "service_readiness", {})
@@ -247,10 +262,7 @@ async def health_readiness(request: Request, response: Response) -> ReadinessRes
         rag_health = ComponentHealth(status="healthy", message="RAG pipeline initialized")
     else:
         has_retriever = getattr(rag_pipeline, "retriever", None) is not None
-        has_llm = (
-            getattr(rag_pipeline, "llm", None) is not None
-            or llm_gateway is not None
-        )
+        has_llm = getattr(rag_pipeline, "llm", None) is not None or llm_gateway is not None
         if has_retriever and has_llm:
             rag_health = ComponentHealth(
                 status="healthy", message="RAG pipeline ready (retriever and LLM configured)"
@@ -263,7 +275,7 @@ async def health_readiness(request: Request, response: Response) -> ReadinessRes
         elif not has_retriever:
             rag_health = ComponentHealth(
                 status="degraded",
-                message="RAG pipeline degraded (retriever unavailable: missing Gemini API key)",
+                message="RAG pipeline degraded (retriever unavailable: missing Jina API key)",
             )
         else:
             rag_health = ComponentHealth(
@@ -272,10 +284,7 @@ async def health_readiness(request: Request, response: Response) -> ReadinessRes
             )
 
     # 4. Service mapping summary
-    services_summary = {
-        k: ("healthy" if v else "unavailable")
-        for k, v in readiness_map.items()
-    }
+    services_summary = {k: ("healthy" if v else "unavailable") for k, v in readiness_map.items()}
 
     # 5. Operational metrics (OPT-24 & SYNC-002)
     sync_worker_heartbeat_age_s: float | None = None
@@ -289,7 +298,9 @@ async def health_readiness(request: Request, response: Response) -> ReadinessRes
 
     if db_health.status == "healthy":
         try:
-            webhook_backlog = await asyncio.wait_for(asyncio.to_thread(_count_webhook_backlog), timeout=2.0)
+            webhook_backlog = await asyncio.wait_for(
+                asyncio.to_thread(_count_webhook_backlog), timeout=2.0
+            )
         except Exception:
             logger.debug("readiness_check_webhook_backlog_failed")
         try:
@@ -318,12 +329,18 @@ async def health_readiness(request: Request, response: Response) -> ReadinessRes
                         continue
                     hb_age = max(0.0, now_ts - hb_time)
                     commit_sha = hb_data.get("commit_sha")
-                    if isinstance(commit_sha, str) and commit_sha and commit_sha not in worker_versions:
+                    if (
+                        isinstance(commit_sha, str)
+                        and commit_sha
+                        and commit_sha not in worker_versions
+                    ):
                         worker_versions.append(commit_sha)
                     raw_job_started = hb_data.get("job_started_at")
                     job_started_at: float | None = None
                     job_age_s: float | None = None
-                    if isinstance(raw_job_started, (int, float)) and not isinstance(raw_job_started, bool):
+                    if isinstance(raw_job_started, (int, float)) and not isinstance(
+                        raw_job_started, bool
+                    ):
                         job_started_at = float(raw_job_started)
                         job_age_s = max(0.0, now_ts - job_started_at)
                     active_workers.append(
@@ -337,7 +354,9 @@ async def health_readiness(request: Request, response: Response) -> ReadinessRes
                                 if hb_data.get("current_job_id") is not None
                                 else None
                             ),
-                            stage=str(hb_data["stage"]) if hb_data.get("stage") is not None else None,
+                            stage=str(hb_data["stage"])
+                            if hb_data.get("stage") is not None
+                            else None,
                             job_started_at=job_started_at,
                             job_age_s=job_age_s,
                         )

@@ -66,7 +66,7 @@ def llm_request():
     from ai.llm.schemas import LLMRequest, Message
 
     return LLMRequest(
-        model="gpt-4o",
+        model="openai/gpt-oss-120b",
         messages=[Message(role="user", content="Where is authentication?")],
         temperature=0.0,
         max_tokens=512,
@@ -223,7 +223,7 @@ class TestStructuredOutput:
 
         _, gateway = provider_and_gateway
         request = LLMRequest(
-            model="gpt-4o",
+            model="openai/gpt-oss-120b",
             messages=[Message(role="user", content="Where?")],
             response_schema=MySchema,
         )
@@ -245,7 +245,7 @@ class TestStructuredOutput:
         bad_payload = _groq_success_payload(content="not valid JSON !!!")
         _, gateway = provider_and_gateway
         request = LLMRequest(
-            model="gpt-4o",
+            model="openai/gpt-oss-120b",
             messages=[Message(role="user", content="Where?")],
             response_schema=MySchema,
         )
@@ -270,7 +270,7 @@ class TestStructuredOutput:
 
         _, gateway = provider_and_gateway
         request = LLMRequest(
-            model="gpt-4o",
+            model="openai/gpt-oss-120b",
             messages=[Message(role="user", content="Where?")],
             response_schema=MySchema,
         )
@@ -405,7 +405,7 @@ class TestSDE3GatewayFeatures:
         with pytest.raises(TypeError, match="Expected LLMRequest"):
             await gateway.generate("not-a-request")  # type: ignore[arg-type]
 
-        empty_req = LLMRequest(model="gpt-4o", messages=[])
+        empty_req = LLMRequest(model="openai/gpt-oss-120b", messages=[])
         with pytest.raises(ValueError, match="at least one Message"):
             await gateway.generate(empty_req)
 
@@ -420,8 +420,8 @@ class TestSDE3GatewayFeatures:
 
         provider = GroqProvider(api_keys=["gsk-test"])
         assert provider._resolve_model("openai/gpt-oss-120b") == "openai/gpt-oss-120b"
-        assert provider._resolve_model("llama-3.3-70b-versatile") == "openai/gpt-oss-120b"
-        assert provider._resolve_model("qwen/qwen3.8-27b") == "qwen/qwen3.8-27b"
+        assert provider._resolve_model("llama-3.3-70b-versatile") == "llama-3.3-70b-versatile"
+        assert provider._resolve_model("llama-3.1-8b-instant") == "llama-3.1-8b-instant"
         assert provider._resolve_model("unknown-model") == "openai/gpt-oss-120b"
 
     @pytest.mark.asyncio
@@ -501,7 +501,7 @@ class TestSDE3GatewayFeatures:
             val: str
 
         primary_mock = AsyncMock()
-        primary_mock.provider_name = "gemini"
+        primary_mock.provider_name = "groq"
         primary_mock.generate.side_effect = LLMUnavailableError("503 Overloaded")
 
         fallback_mock = AsyncMock()
@@ -517,7 +517,7 @@ class TestSDE3GatewayFeatures:
         gateway = LLMGateway(provider=primary_mock, fallback_provider=fallback_mock)
 
         req = LLMRequest(
-            model="gemini-flash-latest",
+            model="openai/gpt-oss-120b",
             messages=[Message(role="user", content="ping")],
             temperature=0.2,
             max_tokens=256,

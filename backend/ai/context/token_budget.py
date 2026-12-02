@@ -37,9 +37,6 @@ DEFAULT_SAFETY_FACTOR: float = 1.15
 PROVIDER_ENCODINGS: dict[str, str] = {
     "openai": "cl100k_base",
     "groq": "cl100k_base",
-    # Gemini uses a proprietary SentencePiece tokenizer (~256k vocab).
-    # Local tiktoken is retained for speed as an explicit approximation with safety factor.
-    "gemini": "cl100k_base",
 }
 
 # Model-specific encoding mappings
@@ -56,30 +53,17 @@ MODEL_ENCODINGS: dict[str, str] = {
     "gpt-4": "cl100k_base",
     "gpt-4-turbo": "cl100k_base",
     "gpt-3.5-turbo": "cl100k_base",
-    # Groq models (BPE compatible)
+    # Active Groq models (BPE compatible)
     "openai/gpt-oss-120b": "cl100k_base",
+    "openai/gpt-oss-20b": "cl100k_base",
     "llama-3.3-70b-versatile": "cl100k_base",
     "llama-3.1-8b-instant": "cl100k_base",
-    "qwen/qwen3.8-27b": "cl100k_base",
-    # Gemini models (approximate cl100k_base)
-    "gemini-3.8-flash": "cl100k_base",
-    "gemini-3.8-flash-lite": "cl100k_base",
-    "gemini-2.5-flash": "cl100k_base",
-    "gemini-2.5-flash-lite": "cl100k_base",
-    "gemini-3.5-flash-lite": "cl100k_base",
-    "gemini-3.5-flash": "cl100k_base",
-    "gemini-flash-latest": "cl100k_base",
-    "gemini-flash-lite-latest": "cl100k_base",
-    "gemini-1.5-flash": "cl100k_base",
-    "gemini-2.0-flash": "cl100k_base",
-    "gemini-1.5-pro": "cl100k_base",
 }
 
 # Provider-specific safety factors
 PROVIDER_SAFETY_FACTORS: dict[str, float] = {
-    "gemini": 1.15,  # ~10-20% tokenizer discrepancy margin for SentencePiece vs cl100k_base
-    "groq": 1.05,    # Groq hosts Llama/gpt-oss BPE models, slight variance
-    "openai": 1.0,   # Exact tokenization via tiktoken
+    "groq": 1.05,  # Groq hosts gpt-oss/Llama BPE models, slight framing variance
+    "openai": 1.0,  # Exact tokenization via tiktoken
 }
 
 
@@ -287,7 +271,9 @@ def fit_history(
     kept: list[ChatMessage] = []
     used = 0
     for msg in reversed(history):
-        tokens = count_tokens(formatter(msg), encoding_name=encoding_name, safety_factor=safety_factor)
+        tokens = count_tokens(
+            formatter(msg), encoding_name=encoding_name, safety_factor=safety_factor
+        )
         if used + tokens > budget:
             break
         kept.append(msg)
@@ -323,7 +309,9 @@ def fit_items(
     kept: list[Any] = []
     used = 0
     for item in items:
-        tokens = count_tokens(formatter(item), encoding_name=encoding_name, safety_factor=safety_factor)
+        tokens = count_tokens(
+            formatter(item), encoding_name=encoding_name, safety_factor=safety_factor
+        )
         if used + tokens > budget:
             # Skip this item but keep going: a single large item used to `break` the loop, so one
             # oversized top-ranked chunk could leave the prompt with no code at all even though
@@ -391,7 +379,9 @@ class TokenCalibrationTracker:
 
     def __init__(self, max_samples: int = 1000) -> None:
         self._max_samples = max_samples
-        self._samples: collections.deque[TokenCalibrationSample] = collections.deque(maxlen=max_samples)
+        self._samples: collections.deque[TokenCalibrationSample] = collections.deque(
+            maxlen=max_samples
+        )
         self._lock = threading.Lock()
 
     def record_sample(
@@ -416,7 +406,9 @@ class TokenCalibrationTracker:
                 provider=str(provider or "unknown"),
                 model=str(model or "unknown"),
                 estimated_tokens=int(estimated_tokens) if estimated_tokens is not None else 0,
-                actual_input_tokens=int(actual_input_tokens) if actual_input_tokens is not None else None,
+                actual_input_tokens=int(actual_input_tokens)
+                if actual_input_tokens is not None
+                else None,
                 ratio=ratio,
                 timestamp=ts,
                 feature=feature,
