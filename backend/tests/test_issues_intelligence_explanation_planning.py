@@ -74,13 +74,13 @@ class TestTeammateCommitFixes:
 
         mock_resp = MagicMock()
         mock_resp.content = (
-            '{\n'
+            "{\n"
             '  "explanation": "Fix both func_a and func_b",\n'
             '  "edits": [\n'
             '    {"file": "src/a.py", "search": "    return 1\\n", "replace": "    return 10\\n"},\n'
             '    {"file": "src/b.py", "search": "    return 2\\n", "replace": "    return 20\\n"}\n'
-            '  ]\n'
-            '}'
+            "  ]\n"
+            "}"
         )
         gateway = MagicMock()
         gateway.generate = AsyncMock(return_value=mock_resp)
@@ -226,26 +226,86 @@ class TestIssue1RepositoryIntelligenceCoChangeAndPageRank:
         co_edges = miner.mine_co_changes(commit_history=commit_history)
         assert len(co_edges) >= 1
         top_edge = co_edges[0]
-        assert {top_edge.file_a, top_edge.file_b} == {"backend/app/api.py", "backend/app/service.py"}
+        assert {top_edge.file_a, top_edge.file_b} == {
+            "backend/app/api.py",
+            "backend/app/service.py",
+        }
         assert top_edge.co_change_count == 3
         assert top_edge.jaccard_similarity == 1.0
         assert top_edge.last_co_changed_commit == "c1"
 
         # Build snapshot with symbols, call edges, and commit_history
         files = [
-            SimpleNamespace(id="f1", path="backend/app/api.py", language="python", content_hash="h1", line_count=50, size_bytes=1000),
-            SimpleNamespace(id="f2", path="backend/app/service.py", language="python", content_hash="h2", line_count=80, size_bytes=1600),
-            SimpleNamespace(id="f3", path="backend/app/models.py", language="python", content_hash="h3", line_count=40, size_bytes=800),
+            SimpleNamespace(
+                id="f1",
+                path="backend/app/api.py",
+                language="python",
+                content_hash="h1",
+                line_count=50,
+                size_bytes=1000,
+            ),
+            SimpleNamespace(
+                id="f2",
+                path="backend/app/service.py",
+                language="python",
+                content_hash="h2",
+                line_count=80,
+                size_bytes=1600,
+            ),
+            SimpleNamespace(
+                id="f3",
+                path="backend/app/models.py",
+                language="python",
+                content_hash="h3",
+                line_count=40,
+                size_bytes=800,
+            ),
         ]
         symbols = [
-            SimpleNamespace(id="s1", name="endpoint_handler", kind="function", file_id="f1", file_path="backend/app/api.py", start_line=1, end_line=20, signature="def endpoint_handler()", importance_score=0.0),
-            SimpleNamespace(id="s2", name="run_business_logic", kind="function", file_id="f2", file_path="backend/app/service.py", start_line=1, end_line=40, signature="def run_business_logic()", importance_score=0.0),
-            SimpleNamespace(id="s3", name="UserRecord", kind="class", file_id="f3", file_path="backend/app/models.py", start_line=1, end_line=30, signature="class UserRecord", importance_score=0.0),
+            SimpleNamespace(
+                id="s1",
+                name="endpoint_handler",
+                kind="function",
+                file_id="f1",
+                file_path="backend/app/api.py",
+                start_line=1,
+                end_line=20,
+                signature="def endpoint_handler()",
+                importance_score=0.0,
+            ),
+            SimpleNamespace(
+                id="s2",
+                name="run_business_logic",
+                kind="function",
+                file_id="f2",
+                file_path="backend/app/service.py",
+                start_line=1,
+                end_line=40,
+                signature="def run_business_logic()",
+                importance_score=0.0,
+            ),
+            SimpleNamespace(
+                id="s3",
+                name="UserRecord",
+                kind="class",
+                file_id="f3",
+                file_path="backend/app/models.py",
+                start_line=1,
+                end_line=30,
+                signature="class UserRecord",
+                importance_score=0.0,
+            ),
         ]
         edges = [
-            SimpleNamespace(source_symbol_id="s1", target_symbol_id="s2", edge_type="calls", confidence=1.0),
-            SimpleNamespace(source_symbol_id="s2", target_symbol_id="s3", edge_type="calls", confidence=1.0),
-            SimpleNamespace(source_symbol_id="s1", target_symbol_id="s3", edge_type="uses", confidence=1.0),
+            SimpleNamespace(
+                source_symbol_id="s1", target_symbol_id="s2", edge_type="calls", confidence=1.0
+            ),
+            SimpleNamespace(
+                source_symbol_id="s2", target_symbol_id="s3", edge_type="calls", confidence=1.0
+            ),
+            SimpleNamespace(
+                source_symbol_id="s1", target_symbol_id="s3", edge_type="uses", confidence=1.0
+            ),
         ]
 
         builder = RepositoryIntelligenceBuilder(repository_id=uuid4(), commit_sha="abc1234")
@@ -258,7 +318,9 @@ class TestIssue1RepositoryIntelligenceCoChangeAndPageRank:
 
         # Verify PageRank computed on nodes, files, and modules
         node_map = {n.name: n for n in snapshot.nodes}
-        assert node_map["UserRecord"].importance_score >= node_map["endpoint_handler"].importance_score
+        assert (
+            node_map["UserRecord"].importance_score >= node_map["endpoint_handler"].importance_score
+        )
         assert node_map["UserRecord"].importance_score > 0.0
         assert len(snapshot.top_important_files) == 3
         assert len(snapshot.co_change_edges) >= 1
@@ -282,7 +344,9 @@ class TestIssue1RepositoryIntelligenceCoChangeAndPageRank:
             edges=[],
             commit_history=commit_history_extra,
         )
-        rel_only_cc = RelatedFileDiscoveryService(snapshot=snapshot2).discover_related_files("backend/app/api.py")
+        rel_only_cc = RelatedFileDiscoveryService(snapshot=snapshot2).discover_related_files(
+            "backend/app/api.py"
+        )
         assert any(r.relation == "co_change_coupled" for r in rel_only_cc)
 
         # Verify DependencyImpactAnalyzer reports co_change_coupled_files, high_importance_affected_files, and impact_risk_score
@@ -339,7 +403,15 @@ class TestIssue2ExplanationDepthRubricAndRedaction:
         raw_exp = CodeExplanation(
             purpose="Connects to database using configured credentials.",
             logic_flow=["Reads configuration (L1-L2)", "Returns connection status (L3-L4)"],
-            key_symbols=[SymbolSummary(name="connect", kind="function", role="Initiates connection", start_line=3, end_line=4)],
+            key_symbols=[
+                SymbolSummary(
+                    name="connect",
+                    kind="function",
+                    role="Initiates connection",
+                    start_line=3,
+                    end_line=4,
+                )
+            ],
             inputs_and_outputs="Inputs: none | Outputs: bool",
             dependencies=["open_socket"],
             sources=[AnalysisSourceReference(file_path="src/config.py", start_line=1, end_line=4)],
@@ -367,7 +439,13 @@ class TestIssue2ExplanationDepthRubricAndRedaction:
                 "Delegates signature verification to check_signature (L2-L3).",
             ],
             key_symbols=[
-                SymbolSummary(name="verify_token", kind="function", role="Token verifier", start_line=2, end_line=3)
+                SymbolSummary(
+                    name="verify_token",
+                    kind="function",
+                    role="Token verifier",
+                    start_line=2,
+                    end_line=3,
+                )
             ],
             inputs_and_outputs="Inputs: token (str) | Outputs: bool indicating signature validity.",
             dependencies=["check_signature", "auth_middleware"],
@@ -395,7 +473,7 @@ class TestIssue2ExplanationDepthRubricAndRedaction:
         # 2. LLM-as-judge (P-28) evaluation with permitted provider (Groq)
         mock_judge_resp = MagicMock()
         mock_judge_resp.content = (
-            '{\n'
+            "{\n"
             '  "factual_accuracy": 4.8,\n'
             '  "completeness": 4.7,\n'
             '  "call_graph_context_clarity": 4.6,\n'
@@ -403,10 +481,12 @@ class TestIssue2ExplanationDepthRubricAndRedaction:
             '  "redaction_transparency": 5.0,\n'
             '  "rationale": "Accurate, grounded explanation with clear 1-hop caller/callee context.",\n'
             '  "improvement_suggestions": []\n'
-            '}'
+            "}"
         )
         mock_gateway = MagicMock()
-        mock_gateway.provider = SimpleNamespace(provider_name="groq", default_model="openai/gpt-oss-120b")
+        mock_gateway.provider = SimpleNamespace(
+            provider_name="groq", default_model="openai/gpt-oss-120b"
+        )
         mock_gateway.generate = AsyncMock(return_value=mock_judge_resp)
 
         llm_rubric = await evaluator.evaluate_explanation_quality_async(
@@ -462,9 +542,30 @@ class TestIssue3HierarchicalLocalizationAndStrictProviderSchemas:
 
         # Build a mock snapshot with symbols, PageRank scores, and co-change edges
         files = [
-            SimpleNamespace(id="f1", path="backend/app/auth_session.py", language="python", content_hash="h1", line_count=120, size_bytes=3000),
-            SimpleNamespace(id="f2", path="backend/app/middleware.py", language="python", content_hash="h2", line_count=90, size_bytes=2000),
-            SimpleNamespace(id="f3", path="backend/app/secret_keys.py", language="python", content_hash="h3", line_count=30, size_bytes=500),
+            SimpleNamespace(
+                id="f1",
+                path="backend/app/auth_session.py",
+                language="python",
+                content_hash="h1",
+                line_count=120,
+                size_bytes=3000,
+            ),
+            SimpleNamespace(
+                id="f2",
+                path="backend/app/middleware.py",
+                language="python",
+                content_hash="h2",
+                line_count=90,
+                size_bytes=2000,
+            ),
+            SimpleNamespace(
+                id="f3",
+                path="backend/app/secret_keys.py",
+                language="python",
+                content_hash="h3",
+                line_count=30,
+                size_bytes=500,
+            ),
         ]
         symbols = [
             SimpleNamespace(
@@ -502,7 +603,11 @@ class TestIssue3HierarchicalLocalizationAndStrictProviderSchemas:
 
         targets = localizer.localize(
             task,
-            repo_files=["backend/app/auth_session.py", "backend/app/middleware.py", "backend/app/secret_keys.py"],
+            repo_files=[
+                "backend/app/auth_session.py",
+                "backend/app/middleware.py",
+                "backend/app/secret_keys.py",
+            ],
             snapshot=snapshot,
         )
         assert len(targets) >= 1
@@ -536,7 +641,9 @@ class TestIssue3HierarchicalLocalizationAndStrictProviderSchemas:
         synthesizer = EditSynthesizer(llm_gateway=mock_gw)
         await synthesizer._generate_llm_edits(
             step=plan.steps[1],
-            file_contents={"backend/app/auth_session.py": "def validate_session_token():\n    return False\n"},
+            file_contents={
+                "backend/app/auth_session.py": "def validate_session_token():\n    return False\n"
+            },
             allowed_files=["backend/app/auth_session.py"],
             task_context=None,
             previous_error=None,
@@ -548,25 +655,42 @@ class TestIssue3HierarchicalLocalizationAndStrictProviderSchemas:
         assert "backend/app/auth_session.py" in captured_reqs[0].messages[1].content
 
     def test_strict_provider_level_json_schemas_for_groq(self):
-        # 1. Groq strict json_schema builder
-        groq_format = build_strict_groq_json_schema(PlannerSchema)
-        assert groq_format["type"] == "json_schema"
-        assert groq_format["json_schema"]["name"] == "StructuredPlan"
-        assert groq_format["json_schema"]["strict"] is True
-        root_schema = groq_format["json_schema"]["schema"]
-        assert root_schema["additionalProperties"] is False
-        assert "summary" in root_schema["required"]
-        assert "steps" in root_schema["required"]
+        # 1a. Statically shaped schema (CodeExplanation) enforces strict=True and additionalProperties=False
+        strict_format = build_strict_groq_json_schema(CodeExplanation)
+        assert strict_format["type"] == "json_schema"
+        assert strict_format["json_schema"]["name"] == "CodeExplanation"
+        assert strict_format["json_schema"]["strict"] is True
+        strict_root = strict_format["json_schema"]["schema"]
+        assert strict_root["additionalProperties"] is False
+        assert set(strict_root["properties"].keys()).issubset(set(strict_root["required"]))
+
+        # 1b. Freeform-object schema (PlannerSchema) drops safely to strict=False for Groq compatibility
+        plan_format = build_strict_groq_json_schema(PlannerSchema)
+        assert plan_format["type"] == "json_schema"
+        assert plan_format["json_schema"]["name"] == "StructuredPlan"
+        assert plan_format["json_schema"]["strict"] is False
+        plan_root = plan_format["json_schema"]["schema"]
+        assert "summary" in plan_root["required"]
+        assert "steps" in plan_root["required"]
 
         groq_provider = GroqProvider(api_keys=["gsk_test_key_123456"])
-        req = LLMRequest(
+        strict_req = LLMRequest(
+            model="openai/gpt-oss-120b",
+            messages=[Message(role="user", content="Explain function")],
+            response_schema=CodeExplanation,
+        )
+        strict_payload = groq_provider._build_payload(strict_req, "openai/gpt-oss-120b")
+        assert strict_payload["response_format"]["type"] == "json_schema"
+        assert strict_payload["response_format"]["json_schema"]["strict"] is True
+
+        plan_req = LLMRequest(
             model="openai/gpt-oss-120b",
             messages=[Message(role="user", content="Generate plan")],
             response_schema=PlannerSchema,
         )
-        groq_payload = groq_provider._build_payload(req, "openai/gpt-oss-120b")
-        assert groq_payload["response_format"]["type"] == "json_schema"
-        assert groq_payload["response_format"]["json_schema"]["strict"] is True
+        plan_payload = groq_provider._build_payload(plan_req, "openai/gpt-oss-120b")
+        assert plan_payload["response_format"]["type"] == "json_schema"
+        assert plan_payload["response_format"]["json_schema"]["strict"] is False
 
         # 2. Gemini / legacy non-Groq models rejected by GroqProvider
         with pytest.raises(LLMValidationError, match="Unsupported non-Groq model"):
