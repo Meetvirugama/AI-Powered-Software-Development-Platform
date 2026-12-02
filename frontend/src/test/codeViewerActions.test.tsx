@@ -224,9 +224,9 @@ describe('Studio Routes (P0.1)', () => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(
       <QueryClientProvider client={queryClient}>
-        <MemoryRouter initialEntries={['/app/repositories/repo-test-1/studios/explain']}>
+        <MemoryRouter initialEntries={['/app/repositories/repo-test-1/explain']}>
           <Routes>
-            <Route path="/app/repositories/:id/studios/explain" element={<RepositoryExplainStudio />} />
+            <Route path="/app/repositories/:id/explain" element={<RepositoryExplainStudio />} />
           </Routes>
         </MemoryRouter>
       </QueryClientProvider>
@@ -238,9 +238,9 @@ describe('Studio Routes (P0.1)', () => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(
       <QueryClientProvider client={queryClient}>
-        <MemoryRouter initialEntries={['/app/repositories/repo-test-1/studios/bugs']}>
+        <MemoryRouter initialEntries={['/app/repositories/repo-test-1/bugs']}>
           <Routes>
-            <Route path="/app/repositories/:id/studios/bugs" element={<RepositoryBugStudio />} />
+            <Route path="/app/repositories/:id/bugs" element={<RepositoryBugStudio />} />
           </Routes>
         </MemoryRouter>
       </QueryClientProvider>
@@ -252,9 +252,9 @@ describe('Studio Routes (P0.1)', () => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(
       <QueryClientProvider client={queryClient}>
-        <MemoryRouter initialEntries={['/app/repositories/repo-test-1/studios/tests']}>
+        <MemoryRouter initialEntries={['/app/repositories/repo-test-1/tests']}>
           <Routes>
-            <Route path="/app/repositories/:id/studios/tests" element={<RepositoryTestStudio />} />
+            <Route path="/app/repositories/:id/tests" element={<RepositoryTestStudio />} />
           </Routes>
         </MemoryRouter>
       </QueryClientProvider>
@@ -266,9 +266,9 @@ describe('Studio Routes (P0.1)', () => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(
       <QueryClientProvider client={queryClient}>
-        <MemoryRouter initialEntries={['/app/repositories/repo-test-1/studios/review']}>
+        <MemoryRouter initialEntries={['/app/repositories/repo-test-1/review']}>
           <Routes>
-            <Route path="/app/repositories/:id/studios/review" element={<RepositoryReviewStudio />} />
+            <Route path="/app/repositories/:id/review" element={<RepositoryReviewStudio />} />
           </Routes>
         </MemoryRouter>
       </QueryClientProvider>

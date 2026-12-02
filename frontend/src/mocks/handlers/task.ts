@@ -3492,6 +3492,56 @@ export const taskHandlers = [
   }),
 
   // --------------------------------------------------------------------------
+  // 16a. Missing Week 3 Studio & Workflow MSW Routes (prompt-to-plan, workflow, commit)
+  // --------------------------------------------------------------------------
+  http.post('*/api/v1/tasks/prompt-to-plan', async ({ request }) => {
+    const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+    const repoId = String(body.repository_id || 'repo-1');
+    const prompt = String(body.prompt || 'Implement requested change');
+    return HttpResponse.json({
+      task_id: body.auto_create_task === false ? null : `task-mock-${Date.now()}`,
+      repository_id: repoId,
+      ambiguity_detected: false,
+      clarifications: [],
+      intent_analysis: { primary_intent: 'feature', confidence: 0.9, complexity_score: 0.5, is_ambiguous: false },
+      critic_review: { is_approved: true, score: 0.95, summary: 'Mock critic approved', issues: [], blocking_count: 0, warning_count: 0 },
+      plan: { plan_version: 1, summary: prompt, expected_files: [], steps: [] },
+    });
+  }),
+
+  http.post('*/api/v1/tasks/:taskId/run-workflow', async ({ params }) => {
+    const taskId = String(params.taskId);
+    return HttpResponse.json(
+      { task_id: taskId, workflow_id: `wf-${taskId}`, status: 'QUEUED', durability_mode: 'NATIVE_TRANSIENT' },
+      { status: 202 }
+    );
+  }),
+
+  http.get('*/api/v1/tasks/:taskId/workflow-status', async ({ params }) => {
+    const taskId = String(params.taskId);
+    const task = getTaskFromStore(taskId);
+    return HttpResponse.json({
+      task_id: taskId,
+      workflow_id: `wf-${taskId}`,
+      status: task?.status || 'QUEUED',
+      current_step: null,
+      completed_steps: [],
+      progress_percentage: 0,
+    });
+  }),
+
+  http.post('*/api/v1/tasks/:taskId/commit', async ({ params }) => {
+    const taskId = String(params.taskId);
+    return HttpResponse.json({
+      task_id: taskId,
+      commit_sha: 'mock000000000000000000000000000000000000',
+      files_changed: 1,
+      insertions: 1,
+      deletions: 0,
+    });
+  }),
+
+  // --------------------------------------------------------------------------
   // 16b. POST /api/v1/tasks/:taskId/authorize-publication — Exact-SHA Gate
   // --------------------------------------------------------------------------
   http.post('*/api/v1/tasks/:taskId/authorize-publication', async ({ params }) => {

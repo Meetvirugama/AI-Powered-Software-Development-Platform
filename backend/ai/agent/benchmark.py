@@ -77,7 +77,7 @@ BENCHMARK_DATASET: list[BenchmarkQuestion] = [
 
     # 6. Dependency questions
     BenchmarkQuestion("Q26", "dependency", "What database client library is used for async PostgreSQL connections?", ["backend/requirements.txt", "backend/app/core/database.py"], ["asyncpg"]),
-    BenchmarkQuestion("Q27", "dependency", "Which library powers vector embeddings in the retrieval pipeline?", ["backend/ai/embedding/client.py"], ["fastembed"]),
+    BenchmarkQuestion("Q27", "dependency", "Which library powers vector embeddings in the retrieval pipeline?", ["backend/ai/embeddings/client.py"], ["fastembed"]),
     BenchmarkQuestion("Q28", "dependency", "Which LLM SDKs are used for provider tool calling?", ["backend/ai/llm/gemini_provider.py", "backend/ai/llm/groq_provider.py"], ["google-genai", "groq"]),
     BenchmarkQuestion("Q29", "dependency", "What test framework and mocking utilities are used in the backend?", ["backend/requirements-dev.txt", "pytest.ini"], ["pytest", "pytest-asyncio"]),
     BenchmarkQuestion("Q30", "dependency", "What state management and query libraries are used in the frontend?", ["frontend/package.json"], ["@tanstack/react-query"]),

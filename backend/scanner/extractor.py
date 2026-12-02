@@ -154,11 +154,20 @@ class SymbolExtractor:
                 return
 
             if t == "impl_item":
-                # Rust impl block: resolve existing struct symbol ID if declared in same file
+                # Rust impl block: for `impl Trait for Type`, pick the target Type after `for`
+                # (stop before `declaration_list` so body types do not overwrite impl_name).
                 impl_name = ""
+                saw_for = False
                 for c in node.children:
+                    if c.type == "declaration_list":
+                        break
+                    if c.type == "for":
+                        saw_for = True
+                        impl_name = ""
+                        continue
                     if c.type in ("type_identifier", "identifier"):
-                        impl_name = get_text(c)
+                        if saw_for or not impl_name:
+                            impl_name = get_text(c)
                 matching_parent = next(
                     (s.id for s in symbols if s.name == impl_name and s.kind in ("class", "interface")),
                     parent_id,

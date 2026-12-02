@@ -175,8 +175,13 @@ class StaticReviewer:
         cwd: str | None = None,
     ) -> list[dict[str, Any]]:
         """Parse raw scanner stdout JSON into normalized static review findings."""
+        # Ruff outputs empty stdout on clean files with exit code 0; handle that without failing JSON parsing.
+        if not (stdout or "").strip() and returncode == 0:
+            return []
+
+        default_json = "[]" if scanner == "ruff" else "{}"
         try:
-            payload = json.loads(stdout or "{}")
+            payload = json.loads(stdout or default_json)
         except json.JSONDecodeError as exc:
             detail = redact((stderr or stdout or "").strip())
             if returncode != 0:
