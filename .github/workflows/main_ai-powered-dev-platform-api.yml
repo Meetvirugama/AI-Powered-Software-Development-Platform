@@ -355,6 +355,11 @@ jobs:
           test -f model_cache/reranker/config.json
           du -sh model_cache/reranker
 
+      - name: Stamp release commit SHA marker into artifact
+        run: |
+          printf '%s\n' "${{ github.sha }}" > .commit_sha
+          cat .commit_sha
+
       - name: Upload artifact for deployment
         uses: actions/upload-artifact@v4
         with:
@@ -451,6 +456,7 @@ jobs:
       - name: Ensure correct production app settings on Azure Web App
         env:
           MIGRATE_RAN: ${{ needs.migrate-database.outputs.migrated }}
+          GITHUB_SHA: ${{ github.sha }}
         run: |
           APP_RG=$(az webapp list \
             --query "[?name=='ai-powered-dev-platform-api'].resourceGroup | [0]" \
@@ -471,7 +477,7 @@ jobs:
             --name ai-powered-dev-platform-api \
             --resource-group "$APP_RG" \
             --output json 2>/dev/null || echo "[]")
-          SETTINGS_DRIFT=$(CURRENT_SETTINGS="$CURRENT_SETTINGS" RUN_MIGRATIONS_SETTING="$RUN_MIGRATIONS_SETTING" python3 - <<'PY'
+          SETTINGS_DRIFT=$(CURRENT_SETTINGS="$CURRENT_SETTINGS" RUN_MIGRATIONS_SETTING="$RUN_MIGRATIONS_SETTING" GITHUB_SHA="$GITHUB_SHA" python3 - <<'PY'
           import json, os
           current = {
               item.get("name"): str(item.get("value", ""))
@@ -480,6 +486,8 @@ jobs:
           }
           desired = {
               "APP_ENV": "production",
+              "APP_COMMIT_SHA": os.environ["GITHUB_SHA"],
+              "DISABLE_EMBEDDED_SYNC_WORKER": "false",
               "SANDBOX_BACKEND": "container",
               "RUN_MIGRATIONS_ON_STARTUP": os.environ["RUN_MIGRATIONS_SETTING"],
               "WEBSITES_PORT": "8000",
@@ -504,6 +512,8 @@ jobs:
               --resource-group "$APP_RG" \
               --settings \
                 APP_ENV=production \
+                APP_COMMIT_SHA="$GITHUB_SHA" \
+                DISABLE_EMBEDDED_SYNC_WORKER=false \
                 SANDBOX_BACKEND=container \
                 RUN_MIGRATIONS_ON_STARTUP="$RUN_MIGRATIONS_SETTING" \
                 WEBSITES_PORT=8000 \

@@ -14,6 +14,7 @@ import socket
 import sys
 import time
 import uuid
+from collections.abc import Callable
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -54,25 +55,44 @@ async def _worker_heartbeat_loop(
     stop_event: asyncio.Event,
     interval: float = 15.0,
     ttl: int = 45,
+    state_provider: Callable[[], dict[str, Any]] | None = None,
 ) -> None:
     """Publish periodic worker heartbeat to Redis."""
     key = f"worker:heartbeat:{worker_id}"
     started_at = time.time()
     pid = os.getpid()
     hostname = socket.gethostname()
+    settings = get_settings()
+    commit_sha = getattr(settings, "app_commit_sha", None) or "unknown"
+    app_version = getattr(settings, "app_version", "1.0.0")
 
     while not stop_event.is_set():
         try:
-            payload = json.dumps(
-                {
-                    "worker_id": worker_id,
-                    "hostname": hostname,
-                    "pid": pid,
-                    "started_at": started_at,
-                    "last_heartbeat": time.time(),
-                    "ttl_seconds": ttl,
-                }
-            )
+            state_snapshot: dict[str, Any] = {}
+            if state_provider is not None:
+                try:
+                    raw_state = state_provider()
+                    if isinstance(raw_state, dict):
+                        state_snapshot = raw_state
+                except Exception:
+                    state_snapshot = {}
+
+            payload_dict: dict[str, Any] = {
+                "worker_id": worker_id,
+                "hostname": hostname,
+                "pid": pid,
+                "commit_sha": commit_sha,
+                "app_version": app_version,
+                "started_at": started_at,
+                "last_heartbeat": time.time(),
+                "ttl_seconds": ttl,
+                "state": state_snapshot.get("state") or "idle",
+                "current_job_id": state_snapshot.get("current_job_id"),
+                "current_repo_id": state_snapshot.get("current_repo_id"),
+                "stage": state_snapshot.get("stage"),
+                "job_started_at": state_snapshot.get("job_started_at"),
+            }
+            payload = json.dumps(payload_dict)
             if hasattr(redis, "set"):
                 await redis.set(key, payload, ex=ttl)
         except Exception as exc:  # noqa: BLE001
@@ -163,6 +183,14 @@ async def run_worker(worker_id: str | None = None, *, stop_event: asyncio.Event 
             except NotImplementedError:
                 pass
 
+    worker_state: dict[str, Any] = {
+        "state": "idle",
+        "current_job_id": None,
+        "current_repo_id": None,
+        "stage": None,
+        "job_started_at": None,
+    }
+
     # Start worker heartbeat loop
     heartbeat_task = asyncio.create_task(
         _worker_heartbeat_loop(
@@ -170,7 +198,8 @@ async def run_worker(worker_id: str | None = None, *, stop_event: asyncio.Event 
             worker_id=worker_id,
             stop_event=stop_event,
             interval=float(settings.sync_worker_heartbeat_interval_seconds),
-            ttl=int(settings.sync_worker_heartbeat_interval_seconds * 3),
+            ttl=int(settings.sync_worker_lease_ttl_seconds),
+            state_provider=lambda: dict(worker_state),
         )
     )
 
@@ -188,6 +217,7 @@ async def run_worker(worker_id: str | None = None, *, stop_event: asyncio.Event 
             app_or_service=github_service,
             worker_id=worker_id,
             stop_event=stop_event,
+            worker_state=worker_state,
         )
     )
 
