@@ -376,18 +376,18 @@ class RAGPipeline:
             APIError(503, SERVICE_UNAVAILABLE, retryable=True)  — LLM timeout / down / rate limit.
             APIError(500, INTERNAL_SERVER_ERROR)                 — unrecoverable LLM error.
         """
-        start_time = time.monotonic()
+        start_time = time.perf_counter()
         prepared = await self._prepare_chat(question, repository_id, history, memory, model, system_instruction)
         if isinstance(prepared, RepositoryAnswer):
             return prepared
 
-        llm_start = time.monotonic()
+        llm_start = time.perf_counter()
         raw_answer = await self._generate_with_repair(
             messages=prepared.messages,
             original_question=prepared.question,
             model=prepared.model,
         )
-        llm_latency_ms = (time.monotonic() - llm_start) * 1000
+        llm_latency_ms = (time.perf_counter() - llm_start) * 1000.0
 
         validated = await self._ground_and_redact(raw_answer, prepared)
         self._log_completion(prepared, raw_answer, validated, start_time, llm_latency_ms)
@@ -414,7 +414,7 @@ class RAGPipeline:
         grounding validation. If the provider cannot stream, or the streamed JSON is invalid,
         the method falls back to the normal (non-streaming) generation + repair loop.
         """
-        start_time = time.monotonic()
+        start_time = time.perf_counter()
         yield {"event": "status", "stage": "retrieving"}
         prepared = await self._prepare_chat(question, repository_id, history, memory, model, system_instruction)
         if isinstance(prepared, RepositoryAnswer):
@@ -422,7 +422,7 @@ class RAGPipeline:
             return
 
         yield {"event": "status", "stage": "generating"}
-        llm_start = time.monotonic()
+        llm_start = time.perf_counter()
         raw_answer: RepositoryAnswer | None = None
         stream_fn = getattr(self.llm, "generate_stream", None)
         if callable(stream_fn) and inspect.isasyncgenfunction(getattr(type(self.llm), "generate_stream", None) or stream_fn):
@@ -461,7 +461,7 @@ class RAGPipeline:
                 original_question=prepared.question,
                 model=prepared.model,
             )
-        llm_latency_ms = (time.monotonic() - llm_start) * 1000
+        llm_latency_ms = (time.perf_counter() - llm_start) * 1000.0
 
         yield {"event": "status", "stage": "grounding"}
         validated = await self._ground_and_redact(raw_answer, prepared)
@@ -517,7 +517,7 @@ class RAGPipeline:
         # ---- Step 1: Retrieval & Repo Metadata ---------------------------
         import asyncio
 
-        retrieval_start = time.monotonic()
+        retrieval_start = time.perf_counter()
         try:
             chunks, related_files = await asyncio.gather(
                 self._retrieve(self._retrieval_query(cleaned_question, chat_history), repo_uuid),
@@ -536,7 +536,7 @@ class RAGPipeline:
             ) from exc
         except APIError:
             raise
-        retrieval_latency_ms = (time.monotonic() - retrieval_start) * 1000
+        retrieval_latency_ms = (time.perf_counter() - retrieval_start) * 1000.0
 
         # ---- Step 2: Never fall back to inventory-only speculation --------
         if not chunks:
@@ -715,7 +715,7 @@ class RAGPipeline:
         llm_latency_ms: float,
     ) -> None:
         ctx = prepared.ctx
-        total_ms = (time.monotonic() - start_time) * 1000
+        total_ms = (time.perf_counter() - start_time) * 1000.0
         self.last_metrics = {
             **dict(self.last_metrics),
             "llm_latency_ms": round(llm_latency_ms, 3),
@@ -784,7 +784,7 @@ class RAGPipeline:
         and secret redaction to ensure that agent-generated answers strictly adhere
         to the exact same citation and grounding standards as normal chat.
         """
-        start_time = time.monotonic()
+        start_time = time.perf_counter()
         cleaned_question = (question or "").strip()
         repo_uuid = self._coerce_uuid(repository_id)
         memory = memory or []
@@ -893,7 +893,7 @@ class RAGPipeline:
                 raw_answer, repo_uuid
             )
 
-        total_latency_ms = (time.monotonic() - start_time) * 1000.0
+        total_latency_ms = (time.perf_counter() - start_time) * 1000.0
         context_metrics = self._build_context_metrics(
             ctx=ctx,
             chunks_input=len(normalized_evidence),
@@ -1029,10 +1029,6 @@ class RAGPipeline:
         }
         if db is None:
             return state_info
-        from unittest.mock import Mock
-
-        if isinstance(db, Mock):
-            return state_info
 
         try:
             from app.models.code_chunk import CodeChunk as DBCodeChunk
@@ -1066,10 +1062,14 @@ class RAGPipeline:
 
             if repo_row is not None:
                 raw_status = repo_row[0]
-                state_info["sync_status"] = getattr(raw_status, "value", str(raw_status)) if raw_status else None
-                state_info["last_sync_error"] = repo_row[1]
-            if cnt_val is not None:
-                state_info["chunk_count"] = int(cnt_val)
+                resolved_status = getattr(raw_status, "value", raw_status)
+                if isinstance(resolved_status, str) and resolved_status:
+                    state_info["sync_status"] = resolved_status
+                raw_err = repo_row[1]
+                if isinstance(raw_err, str):
+                    state_info["last_sync_error"] = raw_err
+            if isinstance(cnt_val, int) and not isinstance(cnt_val, bool):
+                state_info["chunk_count"] = cnt_val
         except Exception as exc:  # noqa: BLE001
             logger.debug("rag_pipeline_repo_state_check_skipped", extra={"error": str(exc)})
         return state_info

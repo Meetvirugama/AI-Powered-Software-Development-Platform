@@ -74,11 +74,7 @@ def _candidate_github_paths(
         if stripped and stripped not in candidates:
             candidates.append(stripped)
 
-    if resolved_db_path is None and "/" in norm_clean:
-        _, rest = norm_clean.split("/", 1)
-        if rest and rest not in candidates and repo_name and norm_clean.startswith(f"{repo_name}/"):
-            candidates.append(rest)
-    elif resolved_db_path and repo_name:
+    if resolved_db_path and repo_name:
         norm_resolved = _normalize_rel(resolved_db_path)
         if norm_resolved.startswith(f"{repo_name}/"):
             stripped_db = norm_resolved[len(repo_name) + 1 :]

@@ -134,7 +134,7 @@ def should_reindex(
 def _vec_to_pg_literal(vector: list[float]) -> str:
     """Format Python float list as compact PostgreSQL vector literal using C-level serializer."""
     vec_list = vector if isinstance(vector, list) else list(vector)
-    return json.dumps(vec_list, separators=(",", ":"))
+    return json.dumps(vec_list, separators=(",", ":"), allow_nan=False)
 
 
 def _should_use_embed_documents(embedding_service: Any) -> bool:
@@ -1548,6 +1548,7 @@ class IncrementalIndexer:
         expected_dim: int,
         embedding_model_name: str,
         prof_version: str,
+        chunk_size: int = 200,
     ) -> dict[str, list[float]]:
         """Load persisted valid L2 vectors keyed by index_fingerprint for unchanged chunks on modified files."""
         reusable: dict[str, list[float]] = {}
@@ -1557,9 +1558,13 @@ class IncrementalIndexer:
             "SELECT embedding, metadata FROM code_chunks "
             "WHERE repository_id = :repo_id AND file_id IN :file_ids"
         ).bindparams(bindparam("file_ids", expanding=True))
+        rows: list[Any] = []
         try:
-            res = await self._execute(stmt, {"repo_id": repository_id, "file_ids": file_ids}, sess=session)
-            rows = res.fetchall() if hasattr(res, "fetchall") else []
+            for i in range(0, len(file_ids), chunk_size):
+                slice_ids = file_ids[i : i + chunk_size]
+                res = await self._execute(stmt, {"repo_id": repository_id, "file_ids": slice_ids}, sess=session)
+                if hasattr(res, "fetchall"):
+                    rows.extend(res.fetchall())
         except Exception as exc:
             logger.debug("Reusable chunk vector lookup skipped: %s", exc)
             return reusable

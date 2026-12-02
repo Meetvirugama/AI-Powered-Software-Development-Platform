@@ -53,15 +53,48 @@ TOOL_PARAMETERS = {
 }
 
 
-def _chunks_cover_span(chunks: list[Any], start_line: int, end_line: int) -> bool:
-    """Return True if at least one chunk overlaps `[start_line..end_line]`."""
+def _chunks_cover_span(
+    chunks: list[Any],
+    start_line: int,
+    end_line: int,
+    *,
+    max_boundary_gap: int = 5,
+    max_interior_gap: int = 10,
+) -> bool:
+    """Return True if indexed chunks cover `[start_line..end_line]` without large missing spans."""
+    if end_line < start_line:
+        return False
+
+    intervals: list[tuple[int, int]] = []
     for c in chunks:
         s_ln = getattr(c, "start_line", None)
         e_ln = getattr(c, "end_line", None)
-        if isinstance(s_ln, int) and isinstance(e_ln, int):
-            if e_ln >= start_line and s_ln <= end_line:
-                return True
-    return False
+        if isinstance(s_ln, int) and isinstance(e_ln, int) and e_ln >= start_line and s_ln <= end_line:
+            intervals.append((max(start_line, s_ln), min(end_line, e_ln)))
+
+    if not intervals:
+        return False
+
+    intervals.sort()
+    merged: list[tuple[int, int]] = [intervals[0]]
+    for cur_s, cur_e in intervals[1:]:
+        prev_s, prev_e = merged[-1]
+        if cur_s <= prev_e + 1:
+            merged[-1] = (prev_s, max(prev_e, cur_e))
+        else:
+            merged.append((cur_s, cur_e))
+
+    leading_gap = merged[0][0] - start_line
+    trailing_gap = end_line - merged[-1][1]
+    if leading_gap > max_boundary_gap or trailing_gap > max_boundary_gap:
+        return False
+
+    for idx in range(1, len(merged)):
+        interior_gap = merged[idx][0] - merged[idx - 1][1] - 1
+        if interior_gap > max_interior_gap:
+            return False
+
+    return True
 
 
 async def run_read_file_range(

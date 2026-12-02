@@ -142,6 +142,14 @@ class GeminiEmbeddingProvider(EmbeddingProvider):
             "last_batch_attempts": self._last_batch_attempts,
         }
 
+    def reset_metrics(self) -> None:
+        """Reset cumulative provider request, retry, and failure counters."""
+        self._total_requests = 0
+        self._total_retries = 0
+        self._total_failures = 0
+        self._total_rate_limit_hits = 0
+        self._last_batch_attempts = 0
+
     @classmethod
     def v2(
         cls,

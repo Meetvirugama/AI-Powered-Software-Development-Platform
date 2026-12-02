@@ -295,7 +295,8 @@ async def process_sync_job(
     if redis is None:
         try:
             redis = await get_redis_async()
-        except Exception:
+        except Exception as redis_exc:
+            logger.debug("sync_worker_redis_init_skipped", extra={"error": str(redis_exc)})
             redis = None
 
     # Step 1: Validate entity existence and soft/hard deletion (Issue #183)
