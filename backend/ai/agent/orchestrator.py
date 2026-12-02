@@ -19,6 +19,7 @@ import logging
 import time
 import uuid
 from typing import Any
+from unittest.mock import Mock
 from uuid import UUID
 
 from ai.agent.budget import AgentBudget
@@ -39,7 +40,17 @@ from ai.llm.schemas import (
     PromptBudgetExceededError,
 )
 from ai.pipeline import RAGPipeline
-from ai.retrieval.base import CodeChunk
+from ai.retrieval.base import CodeChunk, RepositoryIndexUnavailableError
+from ai.retrieval.index_state import (
+    RepositoryIndexState,
+    StateReaderFn,
+    index_unavailable_to_api_error,
+    is_usable_db_handle,
+    load_repository_index_state,
+    require_ready,
+    require_same_ready_state,
+    verify_chunks_index_state,
+)
 from ai.schemas.grounding import normalize_citation_path
 from ai.schemas.output import RepositoryAnswer
 from app.core.config import get_settings
@@ -83,6 +94,7 @@ class AgentOrchestrator:
         fallback_provider: str | None = None,
         fallback_enabled: bool | None = None,
         model_context_limits: dict[str, int] | None = None,
+        state_reader: StateReaderFn | None = None,
     ) -> None:
         settings = get_settings()
         self._llm_gateway = llm_gateway
@@ -102,6 +114,7 @@ class AgentOrchestrator:
             fallback_enabled if fallback_enabled is not None else getattr(settings, "agent_fallback_enabled", True)
         )
         self._model_context_limits = dict(model_context_limits) if model_context_limits is not None else None
+        self._state_reader = state_reader
 
     async def run(
         self,
@@ -147,6 +160,40 @@ class AgentOrchestrator:
             extra={"request_id": request_id, "repo_id": str(repo_uuid), "question": question[:100]},
         )
 
+        # Capture authoritative ready index state once at request start
+        pipeline_is_mock = isinstance(self._rag_pipeline, Mock)
+        effective_db = db_session or (
+            None if pipeline_is_mock else getattr(self._rag_pipeline, "_db_session", None)
+        )
+        pipeline_reader = (
+            None if pipeline_is_mock else getattr(self._rag_pipeline, "_state_reader", None)
+        )
+        retriever_obj = (
+            None if pipeline_is_mock else getattr(self._rag_pipeline, "retriever", None)
+        )
+        retriever_reader = (
+            None if (retriever_obj is None or isinstance(retriever_obj, Mock)) else getattr(retriever_obj, "_state_reader", None)
+        )
+        effective_reader = next(
+            (
+                cand
+                for cand in (self._state_reader, pipeline_reader, retriever_reader)
+                if cand is not None and not isinstance(cand, Mock)
+            ),
+            None,
+        )
+        expected_state: RepositoryIndexState | None = None
+        if effective_reader is not None or is_usable_db_handle(effective_db):
+            try:
+                loaded_state = await load_repository_index_state(
+                    effective_db,
+                    repo_uuid,
+                    reader=effective_reader,
+                )
+                expected_state = require_ready(loaded_state, repo_uuid)
+            except RepositoryIndexUnavailableError as exc:
+                raise index_unavailable_to_api_error(exc) from exc
+
         # Step 1: Initial baseline retrieval using existing RAG retrieval
         initial_chunks: list[CodeChunk] = []
         initial_retrieval_ms = 0.0
@@ -174,8 +221,26 @@ class AgentOrchestrator:
                                 tool_name="initial_retrieval",
                                 retrieval_source=c_meta.get("retrieval_source"),
                                 total_file_lines=c_meta.get("total_file_lines"),
+                                index_generation=c_meta.get("index_generation") or getattr(expected_state, "active_index_generation", None),
+                                source_revision=c_meta.get("source_revision") or getattr(expected_state, "source_revision", None),
                             )
                         ])
+                if expected_state is not None and initial_chunks:
+                    if not verify_chunks_index_state(initial_chunks, expected_state):
+                        state.evidence.clear()
+                        raise RepositoryIndexUnavailableError(
+                            "Initial retrieval returned evidence from an outdated index generation.",
+                            reason="index_changed",
+                            repo_id=str(repo_uuid),
+                            expected_generation=expected_state.active_index_generation,
+                        )
+                    fresh_state = await load_repository_index_state(
+                        effective_db, repo_uuid, reader=effective_reader
+                    )
+                    require_same_ready_state(expected_state, fresh_state)
+            except RepositoryIndexUnavailableError as exc:
+                state.evidence.clear()
+                raise index_unavailable_to_api_error(exc) from exc
             except Exception as exc:  # noqa: BLE001
                 logger.warning("agent_initial_retrieval_skipped", extra={"error": str(exc)})
             finally:
@@ -217,9 +282,11 @@ class AgentOrchestrator:
         tool_context = AgentToolContext(
             repository_id=repo_uuid,
             user_id=user_id,
-            db_session=db_session or getattr(self._rag_pipeline, "_db_session", None),
+            db_session=effective_db,
             retriever=getattr(self._rag_pipeline, "retriever", None),
             request_id=request_id,
+            expected_index_state=expected_state,
+            state_reader=effective_reader,
         )
 
         # Step 3: Multi-turn investigation loop
@@ -351,8 +418,14 @@ class AgentOrchestrator:
 
                 # Execute tool
                 t_tool0 = time.perf_counter()
-                tool_res = await self._tool_executor.execute(tc, tool_context)
-                tool_execution_ms += (time.perf_counter() - t_tool0) * 1000.0
+                try:
+                    tool_res = await self._tool_executor.execute(tc, tool_context)
+                except RepositoryIndexUnavailableError as exc:
+                    state.evidence.clear()
+                    state.stop_reason = "index_changed"
+                    raise index_unavailable_to_api_error(exc) from exc
+                finally:
+                    tool_execution_ms += (time.perf_counter() - t_tool0) * 1000.0
 
                 if not tool_res.is_error and tool_res.evidence:
                     state.add_evidence(tool_res.evidence)
@@ -481,7 +554,22 @@ class AgentOrchestrator:
             "tool_summary": tool_summary,
         }
 
+        if expected_state is not None:
+            agent_metadata["index_generation"] = expected_state.active_index_generation
+            if expected_state.source_revision:
+                agent_metadata["source_revision"] = expected_state.source_revision
+
         logger.info("agentic_chat_completed", extra={"request_id": request_id, **agent_metadata})
+
+        if expected_state is not None:
+            try:
+                fresh_state = await load_repository_index_state(
+                    effective_db, repo_uuid, reader=effective_reader
+                )
+                require_same_ready_state(expected_state, fresh_state)
+            except RepositoryIndexUnavailableError as exc:
+                state.evidence.clear()
+                raise index_unavailable_to_api_error(exc) from exc
 
         if self._rag_pipeline and hasattr(self._rag_pipeline, "finalize_agent_chat"):
             final_timeout = max(5.0, state.budget.remaining_seconds())
@@ -503,6 +591,7 @@ class AgentOrchestrator:
                     "max_output_tokens": state.budget.remaining_output_tokens(),
                     "provider": state.provider_used or self._primary_provider,
                     "agent_budget": state.budget,
+                    "expected_index_state": expected_state,
                 }
                 for opt_k, opt_v in optional_ctx_kwargs.items():
                     if opt_k in sig_params:

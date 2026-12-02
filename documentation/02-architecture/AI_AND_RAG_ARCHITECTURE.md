@@ -108,6 +108,13 @@ Untrusted inputs (issue text, repository content, tool output) carry provenance 
 - `quality_gate.py`: metric thresholds; a metric below threshold fails the gate.
 - `fixture_loader.py`: labelled fixtures in `backend/tests/evaluation/fixtures` (defects, clean code, false positives, security, concurrency, performance, resource management, error handling).
 - `mini_swebench/`: 25 small bug-fix tasks (issue, reproduction test, regression test) with an isolated executor and aggregate runner.
-- Nightly CI workflow runs the quality suite on fixtures.
+- `ai/retrieval/evaluation.py` & `backend/tests/fixtures/rag_evidence_cases.json`: opt-in evidence-level RAG evaluator (`evaluate_evidence_pipeline`) scoring verified line-interval coverage, symbol declaration spans vs required body spans, pre-fit vs final context retention ratios, overlap vs strict containment vs gold-target citation rates, abstention correctness, and pinned-commit source provenance alongside legacy `file_*` metrics (`backend/scripts/benchmark_rag.py --mode evidence-fixtures`).
+- Nightly CI workflow runs the quality suite on fixtures plus evidence evaluation fixtures (`--split tuning`).
+
+## 9. Authoritative Index Readiness & Cache Consistency (`backend/ai/retrieval/index_state.py`)
+
+- PostgreSQL (`Repository.sync_status`, `active_index_generation`, `last_indexed_commit_sha`, `active_commit_sha`) is the authoritative source of repository serving readiness and generation epochs; evidence is served only when `sync_status == SYNCED` and a non-empty generation token is committed.
+- Normal chat (`RAGPipeline`), streaming chat (`chat_stream` buffering final answer snapshots until grounding + final freshness pass), agent orchestration (`AgentOrchestrator`), all repository tools via `ToolExecutor`, and pinned-SHA GitHub fallback (`SourceResolver` / `_source_resolution`) capture an immutable read token at start and fail closed (`503 SERVICE_UNAVAILABLE, retryable=True` / retryable SSE `error`) on unready or mid-request changed generations.
+- `HybridRetriever` uses the `dbguard-v1` cache scope keyed by the committed PostgreSQL generation, verifying chunk generation/revision metadata on hits, keeping local L1 usable during Redis outages under verified PostgreSQL readiness, and failing closed whenever PostgreSQL state cannot be checked.
 
 Benchmark numbers and their conditions are in the [Testing guide](../05-testing/TESTING_GUIDE.md#benchmarks).

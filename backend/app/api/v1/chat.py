@@ -154,6 +154,7 @@ def _resolve_orchestrator(request: Request, pipeline: Any) -> Any:
         model=settings.agent_model,
         primary_provider=settings.agent_primary_provider,
         fallback_provider=settings.agent_fallback_provider,
+        state_reader=getattr(pipeline, "_state_reader", None),
     )
 
 
@@ -284,18 +285,26 @@ async def chat_with_repository(
     pipeline = get_rag_chat_pipeline(request)
     history, conv = await run_db(db, _resolve_history, payload, request, repository_id, db)
 
-    if payload.mode == "agentic":
-        answer = await _run_agentic(request, pipeline, payload.question, repository_id, history, db)
-    else:
-        caller_user_id = getattr(getattr(request, "state", None), "user_id", None)
-        answer = await _run_normal(
-            pipeline,
-            payload.question,
-            repository_id,
-            history,
-            db,
-            user_id=caller_user_id,
-        )
+    try:
+        if payload.mode == "agentic":
+            answer = await _run_agentic(request, pipeline, payload.question, repository_id, history, db)
+        else:
+            caller_user_id = getattr(getattr(request, "state", None), "user_id", None)
+            answer = await _run_normal(
+                pipeline,
+                payload.question,
+                repository_id,
+                history,
+                db,
+                user_id=caller_user_id,
+            )
+    except Exception as exc:
+        from ai.retrieval.base import RepositoryIndexUnavailableError
+        from ai.retrieval.index_state import index_unavailable_to_api_error
+
+        if isinstance(exc, RepositoryIndexUnavailableError):
+            raise index_unavailable_to_api_error(exc) from exc
+        raise
 
     sanitized = _sanitize(answer)
     if conv is not None:
@@ -411,12 +420,26 @@ async def chat_with_repository_stream(
                 "error",
                 {"code": str(getattr(exc.code, "value", exc.code)), "message": exc.message, "retryable": exc.retryable},
             )
-        except Exception:  # noqa: BLE001
-            logger.exception("chat_stream_failed", extra={"repo_id": str(repository_id)})
-            yield _sse(
-                "error",
-                {"code": "INTERNAL_SERVER_ERROR", "message": "The answer could not be generated.", "retryable": True},
-            )
+        except Exception as exc:  # noqa: BLE001
+            from ai.retrieval.base import RepositoryIndexUnavailableError
+            from ai.retrieval.index_state import index_unavailable_to_api_error
+
+            if isinstance(exc, RepositoryIndexUnavailableError):
+                api_exc = index_unavailable_to_api_error(exc)
+                yield _sse(
+                    "error",
+                    {
+                        "code": str(getattr(api_exc.code, "value", api_exc.code)),
+                        "message": api_exc.message,
+                        "retryable": api_exc.retryable,
+                    },
+                )
+            else:
+                logger.exception("chat_stream_failed", extra={"repo_id": str(repository_id)})
+                yield _sse(
+                    "error",
+                    {"code": "INTERNAL_SERVER_ERROR", "message": "The answer could not be generated.", "retryable": True},
+                )
         finally:
             if stream_db_gen is not None:
                 stream_db_gen.close()

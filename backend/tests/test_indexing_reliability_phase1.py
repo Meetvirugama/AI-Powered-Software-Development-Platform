@@ -7,6 +7,7 @@ import math
 from types import SimpleNamespace
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
@@ -185,6 +186,48 @@ def _scan_dir(repo_dir: Path, files: dict[str, str]) -> list[Any]:
     return FileWalker().walk(str(repo_dir))
 
 
+class _FakeAsyncRedisForPhase1:
+    """Minimal in-memory async Redis double supporting locks, pubsub, and rate limiter scripts."""
+
+    def __init__(self) -> None:
+        self._kv: dict[str, Any] = {}
+
+    async def set(self, key: str, value: Any, nx: bool = False, ex: int | None = None) -> bool:
+        if nx and key in self._kv:
+            return False
+        self._kv[key] = value
+        return True
+
+    async def get(self, key: str) -> Any:
+        return self._kv.get(key)
+
+    async def mget(self, keys: list[str]) -> list[Any]:
+        return [self._kv.get(k) for k in keys]
+
+    async def delete(self, *keys: str) -> int:
+        deleted = 0
+        for k in keys:
+            if k in self._kv:
+                del self._kv[k]
+                deleted += 1
+        return deleted
+
+    async def eval(self, script: str, numkeys: int, *args: Any) -> Any:
+        if "ZREMRANGEBYSCORE" in script:
+            return [1, "0"]
+        return 1
+
+    async def publish(self, channel: str, message: str) -> int:
+        return 1
+
+    async def scan(self, cursor: int = 0, match: str | None = None, count: int = 100) -> tuple[int, list[str]]:
+        return (0, [])
+
+    async def scan_iter(self, match: str | None = None, count: int = 100):
+        if False:
+            yield ""
+
+
 def _patch_sync_worker_deps(
     monkeypatch: pytest.MonkeyPatch,
     *,
@@ -195,6 +238,7 @@ def _patch_sync_worker_deps(
     monkeypatch.setattr(sync_worker, "SessionLocal", session_factory)
     monkeypatch.setattr(sync_worker, "AsyncSessionLocal", session_factory)
     monkeypatch.setattr(sync_worker, "GeminiEmbeddingProvider", lambda **kwargs: provider)
+    monkeypatch.setattr(sync_worker, "get_redis_async", AsyncMock(return_value=_FakeAsyncRedisForPhase1()))
     monkeypatch.setenv("GEMINI_API_KEY", "test-fake-gemini-key-for-unit-tests")
     base_settings = sync_worker.get_settings()
     settings = base_settings.model_copy(
@@ -335,7 +379,7 @@ async def test_phase1_embedding_api_429_failure_fails_repo_and_preserves_error(t
             ).fetchone()
             assert row is not None
             assert row[0] == "FAILED"
-            assert row[1] == "gen_0"
+            assert isinstance(row[1], str) and row[1].startswith("syncing_") and row[1] != "gen_0"
             assert row[2] is not None and "429" in row[2]
             assert secret_token not in row[2]
 
@@ -825,5 +869,90 @@ async def test_phase1_sync_worker_repo_and_job_status_consistency_on_failures(
             assert repo.sync_status == SyncStatus.FAILED
             assert job.error_message is not None and "Indexing incomplete" in job.error_message
             assert repo.last_indexed_commit_sha is None
+    finally:
+        engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_phase2_update_repository_sync_status_propagates_non_schema_errors() -> None:
+    """_update_repository_sync_status propagates non-schema DB failures rather than masking them."""
+    class _BrokenSession:
+        async def execute(self, *_args: Any, **_kwargs: Any) -> Any:
+            raise RuntimeError("primary database connection lost")
+
+        async def commit(self) -> None:
+            return None
+
+    indexer = IncrementalIndexer(db_session=_BrokenSession(), embedding_service=_FakeEmbeddingService())
+    with pytest.raises(RuntimeError, match="connection lost"):
+        await indexer._update_repository_sync_status(
+            session=_BrokenSession(),
+            repository_id=uuid4(),
+            sync_status="SYNCING",
+            active_index_generation="syncing_test_1",
+        )
+
+
+@pytest.mark.asyncio
+async def test_phase2_sync_worker_refuses_without_lock_and_survives_cache_invalidation_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """process_sync_job refuses DB mutation without Redis lock and keeps SYNCED if cache flush fails."""
+    engine, session_factory = _make_sqlite_session_factory()
+    try:
+        with session_factory() as db:
+            user, _, repo, job = _seed_repo_entities(db, sync_status=SyncStatus.NOT_SYNCED)
+            u_id, r_id, j_id = user.id, repo.id, job.id
+
+        provider = _FakeProviderForWorker()
+        _patch_sync_worker_deps(monkeypatch, session_factory=session_factory, provider=provider, tmp_path=tmp_path)
+        gh = _FakeGitHubService({"app.py": "def run():\n    return 42\n"}, head_sha="lock-test-sha")
+
+        # 1. Missing Redis refuses cleanly before any DB mutation or indexing
+        monkeypatch.setattr(sync_worker, "get_redis_async", AsyncMock(return_value=None))
+        sync_spy = AsyncMock()
+        monkeypatch.setattr(sync_worker, "IncrementalIndexer", lambda **_kw: type("S", (), {"sync": sync_spy})())
+        with pytest.raises(RuntimeError, match="exclusive sync lock"):
+            await sync_worker.process_sync_job(
+                job_id=j_id,
+                repository_id=r_id,
+                user_id=u_id,
+                github_service=gh,
+                target_commit_sha="lock-test-sha",
+            )
+        assert sync_spy.await_count == 0
+        with session_factory() as db:
+            repo_row = db.get(Repository, r_id)
+            assert repo_row is not None
+            assert repo_row.sync_status == SyncStatus.NOT_SYNCED
+
+        # 2. Post-commit cache invalidation outage keeps SYNCED + published generation
+        monkeypatch.undo()
+        with session_factory() as db:
+            user2, _, repo2, job2 = _seed_repo_entities(db, sync_status=SyncStatus.NOT_SYNCED)
+            u2_id, r2_id, j2_id = user2.id, repo2.id, job2.id
+
+        _patch_sync_worker_deps(monkeypatch, session_factory=session_factory, provider=provider, tmp_path=tmp_path)
+
+        async def _broken_invalidate(*_args: Any, **_kwargs: Any) -> int:
+            raise RuntimeError("redis flush timeout")
+
+        monkeypatch.setattr("ai.retrieval.cache.TwoLevelRetrievalCache.invalidate_repository", _broken_invalidate)
+        ok_cache_err = await sync_worker.process_sync_job(
+            job_id=j2_id,
+            repository_id=r2_id,
+            user_id=u2_id,
+            github_service=gh,
+            target_commit_sha="cache-outage-sha",
+        )
+        assert ok_cache_err is True
+        with session_factory() as db:
+            repo2_row = db.get(Repository, r2_id)
+            job2_row = db.get(SyncJob, j2_id)
+            assert repo2_row is not None and job2_row is not None
+            assert repo2_row.sync_status == SyncStatus.SYNCED
+            assert isinstance(repo2_row.active_index_generation, str) and bool(repo2_row.active_index_generation)
+            assert job2_row.status == SyncJobStatus.COMPLETED
     finally:
         engine.dispose()

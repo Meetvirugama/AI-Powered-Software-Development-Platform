@@ -316,7 +316,10 @@ async def test_agent_orchestrator_records_grounding_metadata_and_source_provenan
         owner=test_user.login,
         name=f"orch-res-{uuid4().hex[:6]}",
         default_branch="main",
-        sync_status=SyncStatus.NOT_SYNCED,
+        sync_status=SyncStatus.SYNCED,
+        active_index_generation="gen_test",
+        last_indexed_commit_sha="f" * 40,
+        active_commit_sha="f" * 40,
     )
     db_session.add(repo)
     db_session.commit()

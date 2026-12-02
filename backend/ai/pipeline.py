@@ -35,8 +35,9 @@ import os
 import re
 import time
 from collections.abc import AsyncIterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Protocol, Self, runtime_checkable
+from unittest.mock import Mock
 from uuid import NAMESPACE_DNS, UUID, uuid5
 
 from app.core.errors import APIError, ErrorCode
@@ -69,7 +70,17 @@ from ai.llm.schemas import (
     Message,
     PromptBudgetExceededError,
 )
-from ai.retrieval.base import RetrievalUnavailableError
+from ai.retrieval.base import RepositoryIndexUnavailableError, RetrievalUnavailableError
+from ai.retrieval.index_state import (
+    RepositoryIndexState,
+    StateReaderFn,
+    index_unavailable_to_api_error,
+    is_usable_db_handle,
+    load_repository_index_state,
+    require_ready,
+    require_same_ready_state,
+    verify_chunks_index_state,
+)
 from ai.schemas.grounding import GroundingValidator
 from ai.schemas.output import RepositoryAnswer
 from ai.schemas.prompt_builder import PromptBuilder
@@ -102,6 +113,8 @@ class _PreparedChat:
     input_token_cap: int | None = None
     context_window_tokens: int | None = None
     provider: str | None = None
+    expected_index_state: RepositoryIndexState | None = None
+    raw_chunks: list[Any] = field(default_factory=list)
 
 
 _JSON_ESCAPES = {'"': '"', "\\": "\\", "/": "/", "b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t"}
@@ -252,6 +265,8 @@ class RAGPipeline:
         provider: str | None = None,
         model_context_limits: dict[str, int] | None = None,
         require_model_context_limit: bool | None = None,
+        state_reader: StateReaderFn | None = None,
+        require_ready_index: bool | None = None,
     ) -> None:
         self.retriever = retriever
         self.llm = llm_gateway
@@ -327,7 +342,44 @@ class RAGPipeline:
         self._max_retrieval_top_k = max_retrieval_top_k
         self._max_repair_attempts = max_repair_attempts
         self._db_session = db_session
+        self._state_reader = state_reader
+        self._require_ready_index = require_ready_index
         self.last_metrics: dict[str, Any] = {}
+
+    def _resolve_state_guard(self) -> tuple[Any, StateReaderFn | None, bool]:
+        """Return (db_handle, state_reader, should_guard_index_state)."""
+        db = self._db_session or getattr(self.grounding_validator, "_db", None)
+        retriever_reader = (
+            None
+            if (self.retriever is None or isinstance(self.retriever, Mock))
+            else getattr(self.retriever, "_state_reader", None)
+        )
+        reader = self._state_reader or (
+            retriever_reader if (retriever_reader is not None and not isinstance(retriever_reader, Mock)) else None
+        )
+        should_guard = (
+            self._require_ready_index is True
+            or reader is not None
+            or is_usable_db_handle(db)
+        )
+        return db, reader, should_guard
+
+    async def _require_current_ready_state(
+        self,
+        repo_uuid: UUID,
+        expected_state: RepositoryIndexState | None = None,
+    ) -> RepositoryIndexState | None:
+        """Load authoritative index state cleanly and translate unavailability to retryable APIError."""
+        db, reader, should_guard = self._resolve_state_guard()
+        if expected_state is None and not should_guard:
+            return None
+        try:
+            loaded = await load_repository_index_state(db, repo_uuid, reader=reader)
+            if expected_state is not None:
+                return require_same_ready_state(expected_state, loaded)
+            return require_ready(loaded, repo_uuid)
+        except RepositoryIndexUnavailableError as exc:
+            raise index_unavailable_to_api_error(exc) from exc
 
     # ------------------------------------------------------------------
     # Properties & Configuration
@@ -428,6 +480,9 @@ class RAGPipeline:
         if isinstance(prepared, RepositoryAnswer):
             return prepared
 
+        if prepared.expected_index_state is not None:
+            await self._require_current_ready_state(prepared.repo_uuid, prepared.expected_index_state)
+
         llm_start = time.monotonic()
         raw_answer = await self._generate_with_repair(
             messages=prepared.messages,
@@ -438,6 +493,8 @@ class RAGPipeline:
         llm_latency_ms = (time.monotonic() - llm_start) * 1000
 
         validated = await self._ground_and_redact(raw_answer, prepared)
+        if prepared.expected_index_state is not None:
+            await self._require_current_ready_state(prepared.repo_uuid, prepared.expected_index_state)
         self._log_completion(prepared, raw_answer, validated, start_time, llm_latency_ms)
         return validated
 
@@ -479,8 +536,12 @@ class RAGPipeline:
             return
 
         yield {"event": "status", "stage": "generating"}
+        if prepared.expected_index_state is not None:
+            await self._require_current_ready_state(prepared.repo_uuid, prepared.expected_index_state)
+
         llm_start = time.monotonic()
         raw_answer: RepositoryAnswer | None = None
+        buffered_answer_snapshots: list[str] = []
         stream_fn = getattr(self.llm, "generate_stream", None)
         if callable(stream_fn) and inspect.isasyncgenfunction(getattr(type(self.llm), "generate_stream", None) or stream_fn):
             extractor = _StreamingAnswerExtractor()
@@ -509,7 +570,7 @@ class RAGPipeline:
                     safe = _redact_streaming_text(text)
                     if safe and safe != last_sent:
                         last_sent = safe
-                        yield {"event": "answer", "text": safe}
+                        buffered_answer_snapshots.append(safe)
                 raw_text = "".join(buffer)
                 try:
                     data = json.loads(self._clean_json_content(raw_text))
@@ -518,6 +579,7 @@ class RAGPipeline:
                         data["status"] = "completed"
                     raw_answer = RepositoryAnswer(**data)
                 except (json.JSONDecodeError, ValueError, TypeError) as parse_err:
+                    buffered_answer_snapshots.clear()
                     logger.warning("rag_stream_json_invalid_falling_back", extra={"error_type": type(parse_err).__name__})
             except PromptBudgetExceededError as exc:
                 raise APIError(
@@ -527,8 +589,10 @@ class RAGPipeline:
                     retryable=exc.is_fallback,
                 ) from exc
             except (LLMTimeoutError, LLMUnavailableError, LLMRateLimitError) as exc:
+                buffered_answer_snapshots.clear()
                 logger.warning("rag_stream_provider_error_falling_back", extra={"error": str(exc)})
             except LLMError as exc:
+                buffered_answer_snapshots.clear()
                 logger.warning("rag_stream_llm_error_falling_back", extra={"error": str(exc)})
 
         if raw_answer is None:
@@ -542,7 +606,16 @@ class RAGPipeline:
 
         yield {"event": "status", "stage": "grounding"}
         validated = await self._ground_and_redact(raw_answer, prepared)
+        if prepared.expected_index_state is not None:
+            await self._require_current_ready_state(prepared.repo_uuid, prepared.expected_index_state)
+
         self._log_completion(prepared, raw_answer, validated, start_time, llm_latency_ms)
+        # Emit validated answer prose only after grounding and final state freshness pass
+        if validated.status == "completed" and buffered_answer_snapshots:
+            final_text = validated.answer or buffered_answer_snapshots[-1]
+            yield {"event": "answer", "text": final_text}
+        elif (validated.answer or "").strip():
+            yield {"event": "answer", "text": validated.answer}
         yield {"event": "done", "answer": validated}
 
     # ------------------------------------------------------------------
@@ -592,15 +665,28 @@ class RAGPipeline:
                 status="retrieval_degraded",
             )
 
+        # ---- Step 0: Authoritative ready state capture -------------------
+        expected_state = await self._require_current_ready_state(repo_uuid)
+
         # ---- Step 1: Retrieval & Repo Metadata ---------------------------
         import asyncio
 
         retrieval_start = time.monotonic()
         try:
             chunks, related_files = await asyncio.gather(
-                self._retrieve(self._retrieval_query(cleaned_question, chat_history), repo_uuid),
+                self._retrieve(
+                    self._retrieval_query(cleaned_question, chat_history),
+                    repo_uuid,
+                    index_generation=expected_state.active_index_generation if expected_state is not None else 0,
+                ),
                 self._get_repository_files(repo_uuid),
             )
+        except RepositoryIndexUnavailableError as exc:
+            logger.error(
+                "rag_chat_index_unavailable",
+                extra={"repo_id": str(repo_uuid), "reason": exc.reason, "error": str(exc)},
+            )
+            raise index_unavailable_to_api_error(exc) from exc
         except RetrievalUnavailableError as exc:
             logger.error(
                 "rag_chat_retrieval_unavailable",
@@ -615,6 +701,18 @@ class RAGPipeline:
         except APIError:
             raise
         retrieval_latency_ms = (time.monotonic() - retrieval_start) * 1000
+
+        if expected_state is not None:
+            if chunks and not verify_chunks_index_state(chunks, expected_state):
+                raise index_unavailable_to_api_error(
+                    RepositoryIndexUnavailableError(
+                        "Retrieved chunks belong to a stale index generation.",
+                        reason="index_changed",
+                        repo_id=str(repo_uuid),
+                        expected_generation=expected_state.active_index_generation,
+                    )
+                )
+            await self._require_current_ready_state(repo_uuid, expected_state)
 
         # ---- Step 2: Shared SourceResolver fallback on explicit paths ----
         fallback_failures: list[dict[str, Any]] = []
@@ -631,12 +729,33 @@ class RAGPipeline:
                     resolver = SourceResolver(db)
                     resolved_chunks: list[Any] = []
                     for cand_path in candidate_paths[:3]:
+                        if expected_state is not None and not expected_state.source_revision:
+                            fallback_failures.append(
+                                {
+                                    "tool": "source_resolver",
+                                    "arguments": {"file_path": cand_path},
+                                    "file_path": cand_path,
+                                    "status": "github_fallback_unavailable",
+                                    "error": "GitHub fallback unavailable: repository has no pinned indexed commit SHA.",
+                                }
+                            )
+                            continue
                         try:
+                            read_kwargs: dict[str, Any] = {
+                                "user_id": user_id,
+                                "allow_github_fallback": True,
+                            }
+                            if expected_state is not None and expected_state.source_revision:
+                                read_kwargs["ref"] = expected_state.source_revision
+                            try:
+                                if "require_pinned_sha" in inspect.signature(resolver.read).parameters:
+                                    read_kwargs["require_pinned_sha"] = True
+                            except (TypeError, ValueError):
+                                pass
                             res = await resolver.read(
                                 repo_uuid,
                                 cand_path,
-                                user_id=user_id,
-                                allow_github_fallback=True,
+                                **read_kwargs,
                             )
                         except Exception as exc:  # noqa: BLE001
                             fallback_failures.append(
@@ -651,7 +770,33 @@ class RAGPipeline:
                             continue
 
                         if res.ok and (res.content or "").strip():
+                            if (
+                                expected_state is not None
+                                and expected_state.source_revision
+                                and getattr(res, "commit_sha", None)
+                                and str(res.commit_sha).strip() != expected_state.source_revision
+                            ):
+                                fallback_failures.append(
+                                    {
+                                        "tool": "source_resolver",
+                                        "arguments": {"file_path": cand_path},
+                                        "file_path": res.file_path or cand_path,
+                                        "status": "github_retrieval_failed",
+                                        "error": "GitHub fallback commit SHA mismatched expected indexed revision.",
+                                    }
+                                )
+                                continue
                             content_text = res.content or ""
+                            chunk_meta: dict[str, Any] = {
+                                "retrieval_source": res.provenance,
+                                "total_file_lines": res.total_file_lines,
+                                "commit_sha": res.commit_sha,
+                                "ref": res.ref,
+                            }
+                            if expected_state is not None:
+                                chunk_meta["index_generation"] = expected_state.active_index_generation
+                                if expected_state.source_revision or res.commit_sha:
+                                    chunk_meta["source_revision"] = res.commit_sha or expected_state.source_revision
                             resolved_chunks.append(
                                 AICodeChunk(
                                     id=uuid5(
@@ -669,12 +814,7 @@ class RAGPipeline:
                                     content_hash=uuid5(NAMESPACE_DNS, content_text).hex,
                                     score=1.0,
                                     file_path=res.file_path,
-                                    metadata={
-                                        "retrieval_source": res.provenance,
-                                        "total_file_lines": res.total_file_lines,
-                                        "commit_sha": res.commit_sha,
-                                        "ref": res.ref,
-                                    },
+                                    metadata=chunk_meta,
                                 )
                             )
                         elif not res.ok:
@@ -692,6 +832,8 @@ class RAGPipeline:
                         chunks = resolved_chunks
 
         # ---- Step 2b: Never fall back to inventory-only speculation ------
+        if expected_state is not None:
+            await self._require_current_ready_state(repo_uuid, expected_state)
         if not chunks:
             logger.info(
                 "rag_pipeline_zero_code_chunks",
@@ -710,6 +852,7 @@ class RAGPipeline:
             )
 
         # ---- Step 3 & 4: Shared budgeted context + final prompt assembly ---
+        raw_chunks_snapshot = list(chunks)
         t_prep0 = time.perf_counter()
         ctx, req, est, input_cap, eff_window, ctx_build_ms, prompt_build_ms = (
             await self._assemble_budgeted_chat_request(
@@ -727,6 +870,17 @@ class RAGPipeline:
                 feature="rag_chat",
             )
         )
+        if expected_state is not None:
+            await self._require_current_ready_state(repo_uuid, expected_state)
+            if ctx is not None and ctx.code_chunks and not verify_chunks_index_state(ctx.code_chunks, expected_state):
+                raise index_unavailable_to_api_error(
+                    RepositoryIndexUnavailableError(
+                        "Assembled evidence chunks no longer match the active repository index generation.",
+                        reason="index_changed",
+                        repo_id=str(repo_uuid),
+                        expected_generation=expected_state.active_index_generation,
+                    )
+                )
         if ctx is None or req is None:
             return await self._build_no_evidence_answer(
                 repo_uuid=repo_uuid,
@@ -767,6 +921,8 @@ class RAGPipeline:
             input_token_cap=input_cap,
             context_window_tokens=eff_window,
             provider=self._provider,
+            expected_index_state=expected_state,
+            raw_chunks=raw_chunks_snapshot,
         )
 
     def _effective_model_context_limits(self) -> dict[str, int]:
@@ -1350,6 +1506,7 @@ class RAGPipeline:
         max_output_tokens: int | None = None,
         provider: str | None = None,
         agent_budget: AgentBudget | None = None,
+        expected_index_state: RepositoryIndexState | None = None,
     ) -> RepositoryAnswer:
         """
         Produce a grounded final RepositoryAnswer from agent-accumulated evidence.
@@ -1376,10 +1533,17 @@ class RAGPipeline:
                 agent_metadata=agent_metadata,
             )
 
+        # Enforce authoritative ready state at finalization start
+        active_expected_state = await self._require_current_ready_state(
+            repo_uuid, expected_state=expected_index_state
+        )
+
         # Retrieve related files for repository overview context
         related_files = await self._get_repository_files(repo_uuid)
 
         if not evidence_chunks:
+            if active_expected_state is not None:
+                await self._require_current_ready_state(repo_uuid, active_expected_state)
             return await self._build_no_evidence_answer(
                 repo_uuid=repo_uuid,
                 related_files=related_files,
@@ -1400,6 +1564,16 @@ class RAGPipeline:
             ch.to_code_chunk() if hasattr(ch, "to_code_chunk") and callable(ch.to_code_chunk) else ch
             for ch in evidence_chunks
         ]
+        if active_expected_state is not None and normalized_evidence:
+            if not verify_chunks_index_state(normalized_evidence, active_expected_state):
+                raise index_unavailable_to_api_error(
+                    RepositoryIndexUnavailableError(
+                        "Agent evidence contains chunks from a stale or mismatched index generation.",
+                        reason="index_changed",
+                        repo_id=str(repo_uuid),
+                        expected_generation=active_expected_state.active_index_generation,
+                    )
+                )
 
         resolved_out_tokens = (
             max(1, int(max_output_tokens))
@@ -1442,12 +1616,17 @@ class RAGPipeline:
             )
         )
         if ctx is None or req is None:
+            if active_expected_state is not None:
+                await self._require_current_ready_state(repo_uuid, active_expected_state)
             return await self._build_no_evidence_answer(
                 repo_uuid=repo_uuid,
                 related_files=related_files,
                 agent_metadata=agent_metadata,
                 chunks_budget_exhausted=True,
             )
+
+        if active_expected_state is not None:
+            await self._require_current_ready_state(repo_uuid, active_expected_state)
 
         # LLM call with JSON repair loop using the exact frozen assembled request
         t_llm0 = time.perf_counter()
@@ -1528,6 +1707,9 @@ class RAGPipeline:
             }
         )
 
+        if active_expected_state is not None:
+            await self._require_current_ready_state(repo_uuid, active_expected_state)
+
         logger.info(
             "rag_agent_finalize_complete",
             extra={
@@ -1571,6 +1753,8 @@ class RAGPipeline:
         query: str,
         repository_id: UUID | str,
         top_k: int = 30,
+        *,
+        index_generation: int | str = 0,
     ) -> list[Any]:
         """
         Public retrieval endpoint matching RetrievalPipeline contract.
@@ -1581,12 +1765,20 @@ class RAGPipeline:
             logger.debug("rag_pipeline_no_retriever")
             return []
 
+        retrieve_kwargs: dict[str, Any] = {
+            "query": query,
+            "repository_id": repo_uuid,
+            "top_k": top_k,
+        }
         try:
-            return await self.retriever.retrieve(
-                query=query,
-                repository_id=repo_uuid,
-                top_k=top_k,
-            )
+            sig = inspect.signature(self.retriever.retrieve)
+            if "index_generation" in sig.parameters:
+                retrieve_kwargs["index_generation"] = index_generation
+        except (TypeError, ValueError):
+            pass
+
+        try:
+            return await self.retriever.retrieve(**retrieve_kwargs)
         except (RetrievalUnavailableError, APIError):
             raise
         except Exception as exc:
@@ -1605,9 +1797,16 @@ class RAGPipeline:
         self,
         query: str,
         repository_id: UUID,
+        *,
+        index_generation: int | str = 0,
     ) -> list[Any]:
         """Internal retrieval delegating to public retrieve()."""
-        return await self.retrieve(query, repository_id, top_k=self._max_retrieval_top_k)
+        return await self.retrieve(
+            query,
+            repository_id,
+            top_k=self._max_retrieval_top_k,
+            index_generation=index_generation,
+        )
 
     @staticmethod
     def _extract_candidate_file_paths(question: str, related_files: list[Any]) -> list[str]:

@@ -21,6 +21,7 @@ from ai.agent.db import run_db_query
 from ai.agent.errors import AgentToolExecutionError
 from ai.agent.policy import sanitize_relative_path, validate_line_range
 from ai.agent.schemas import AgentEvidenceItem, AgentToolContext, AgentToolResult
+from ai.retrieval.base import RepositoryIndexUnavailableError
 from ai.agent.tools._source_resolution import (
     fetch_github_fallback,
     resolve_repository_file,
@@ -209,6 +210,7 @@ async def run_read_file_range(
                 )
                 if reconstructed or (total_lines == 0):
                     actual_end = target_end if total_lines > 0 else end_line
+                    expected_state = getattr(context, "expected_index_state", None)
                     evidence = [
                         AgentEvidenceItem(
                             repository_id=str(context.repository_id),
@@ -221,6 +223,8 @@ async def run_read_file_range(
                             tool_name=TOOL_NAME,
                             retrieval_source="db_chunk",
                             total_file_lines=total_lines,
+                            index_generation=getattr(expected_state, "active_index_generation", None),
+                            source_revision=getattr(expected_state, "source_revision", None),
                         )
                     ]
                     return AgentToolResult(
@@ -252,6 +256,7 @@ async def run_read_file_range(
         )
         if fb.ok:
             ev_path = resolved_db_path or fb.file_path
+            expected_state = getattr(context, "expected_index_state", None)
             evidence = [
                 AgentEvidenceItem(
                     repository_id=str(context.repository_id),
@@ -264,6 +269,8 @@ async def run_read_file_range(
                     tool_name=TOOL_NAME,
                     retrieval_source="github_fallback",
                     total_file_lines=fb.total_file_lines,
+                    index_generation=getattr(expected_state, "active_index_generation", None),
+                    source_revision=fb.commit_sha or getattr(expected_state, "source_revision", None),
                 )
             ]
             return AgentToolResult(
@@ -304,7 +311,7 @@ async def run_read_file_range(
             error_message=err_msg,
         )
 
-    except AgentToolExecutionError:
+    except (AgentToolExecutionError, RepositoryIndexUnavailableError):
         raise
     except Exception as exc:
         logger.error("agent_tool_read_file_range_failed", extra={"error": str(exc), "file": clean_path})

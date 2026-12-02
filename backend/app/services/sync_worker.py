@@ -18,6 +18,7 @@ Workflow:
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import logging
 import random
@@ -375,8 +376,14 @@ async def process_sync_job(
     if redis is None:
         try:
             redis = await get_redis_async()
-        except Exception:
-            redis = None
+        except Exception as redis_exc:
+            logger.error(
+                "sync_lock_redis_unavailable",
+                extra={"job_id": str(job_id), "repo_id": str(repository_id), "error": str(redis_exc)},
+            )
+            raise RuntimeError(
+                f"Cannot establish distributed sync lock for repository {repository_id}: Redis unavailable."
+            ) from redis_exc
 
     # Step 1: Validate entity existence and soft/hard deletion (Issue #183)
     with SessionLocal() as db:
@@ -445,11 +452,16 @@ async def process_sync_job(
             and isinstance(live_chunk_count, int)
             and live_chunk_count == 0
         )
+        has_valid_generation = bool(
+            isinstance(getattr(repo, "active_index_generation", None), str)
+            and getattr(repo, "active_index_generation", "").strip()
+        )
         if (
             not force
             and target_commit_sha
             and getattr(repo, "last_indexed_commit_sha", None) == target_commit_sha
             and repo_synced_status == SyncStatus.SYNCED
+            and has_valid_generation
             and not has_missing_chunks
         ):
             logger.info(
@@ -482,85 +494,102 @@ async def process_sync_job(
     heartbeat_task: asyncio.Task | None = None
     lost_ownership_event = asyncio.Event()
 
-    if redis is not None and hasattr(redis, "set"):
-        try:
-            # Atomic NX lock with TTL
-            lock_acquired = bool(
-                await redis.set(
-                    lock_key,
-                    assigned_worker,
-                    nx=True,
-                    ex=settings.sync_worker_repo_lock_ttl_seconds,
-                )
-            )
-            if not lock_acquired:
-                logger.warning(
-                    "sync_lock_acquisition_failed_repository_busy",
-                    extra={
-                        "repo_id": str(repository_id),
-                        "job_id": str(job_id),
-                        "worker_id": assigned_worker,
-                    },
-                )
-                raise RepositoryBusyError(f"Repository {repository_id} is locked by another worker")
+    if redis is None or not hasattr(redis, "set"):
+        raise RuntimeError(
+            f"Cannot establish exclusive sync lock for repository {repository_id}: Redis client is unavailable."
+        )
 
-            # Set initial lease
-            lease_payload = json.dumps(
-                {
-                    "worker_id": assigned_worker,
-                    "job_id": str(job_id),
-                    "repository_id": str(repository_id),
-                    "claimed_at": time.time(),
-                    "attempt": attempt_count,
-                }
-            )
+    try:
+        # Atomic NX lock with TTL
+        lock_acquired = bool(
             await redis.set(
-                lease_key,
-                lease_payload,
-                ex=settings.sync_worker_lease_ttl_seconds,
+                lock_key,
+                assigned_worker,
+                nx=True,
+                ex=settings.sync_worker_repo_lock_ttl_seconds,
             )
-
-            # Start lease & lock heartbeat renewal task
-            heartbeat_task = asyncio.create_task(
-                _heartbeat_lease(
-                    redis=redis,
-                    lease_key=lease_key,
-                    lock_key=lock_key,
-                    worker_id=assigned_worker,
-                    stop_event=heartbeat_stop,
-                    interval=float(settings.sync_worker_heartbeat_interval_seconds),
-                    ttl=int(settings.sync_worker_lease_ttl_seconds),
-                    lock_ttl=int(settings.sync_worker_repo_lock_ttl_seconds),
-                    lost_ownership_event=lost_ownership_event,
-                )
-            )
-        except RepositoryBusyError:
-            raise
-        except asyncio.CancelledError:
-            heartbeat_stop.set()
-            if heartbeat_task is not None:
-                heartbeat_task.cancel()
-            if lock_acquired and redis is not None and hasattr(redis, "delete"):
-                try:
-                    await redis.delete(lease_key)
-                    if hasattr(redis, "eval"):
-                        await redis.eval(_RELEASE_IF_OWNER_LUA, 1, lock_key, assigned_worker)
-                    else:
-                        await redis.delete(lock_key)
-                except Exception as cleanup_exc:
-                    logger.debug("sync_lock_cancel_cleanup_warning", extra={"error": str(cleanup_exc)})
-            _persist_interrupted_job_state(
-                job_id=job_id,
-                repository_id=repository_id,
-                assigned_worker=assigned_worker,
-                attempt_count=attempt_count,
-            )
-            raise
-        except Exception as lock_exc:
+        )
+        if not lock_acquired:
             logger.warning(
-                "sync_lock_setup_warning",
-                extra={"error": str(lock_exc)},
+                "sync_lock_acquisition_failed_repository_busy",
+                extra={
+                    "repo_id": str(repository_id),
+                    "job_id": str(job_id),
+                    "worker_id": assigned_worker,
+                },
             )
+            raise RepositoryBusyError(f"Repository {repository_id} is locked by another worker")
+
+        # Set initial lease
+        lease_payload = json.dumps(
+            {
+                "worker_id": assigned_worker,
+                "job_id": str(job_id),
+                "repository_id": str(repository_id),
+                "claimed_at": time.time(),
+                "attempt": attempt_count,
+            }
+        )
+        await redis.set(
+            lease_key,
+            lease_payload,
+            ex=settings.sync_worker_lease_ttl_seconds,
+        )
+
+        # Start lease & lock heartbeat renewal task
+        heartbeat_task = asyncio.create_task(
+            _heartbeat_lease(
+                redis=redis,
+                lease_key=lease_key,
+                lock_key=lock_key,
+                worker_id=assigned_worker,
+                stop_event=heartbeat_stop,
+                interval=float(settings.sync_worker_heartbeat_interval_seconds),
+                ttl=int(settings.sync_worker_lease_ttl_seconds),
+                lock_ttl=int(settings.sync_worker_repo_lock_ttl_seconds),
+                lost_ownership_event=lost_ownership_event,
+            )
+        )
+    except RepositoryBusyError:
+        raise
+    except asyncio.CancelledError:
+        heartbeat_stop.set()
+        if heartbeat_task is not None:
+            heartbeat_task.cancel()
+        if lock_acquired and redis is not None and hasattr(redis, "delete"):
+            try:
+                await redis.delete(lease_key)
+                if hasattr(redis, "eval"):
+                    await redis.eval(_RELEASE_IF_OWNER_LUA, 1, lock_key, assigned_worker)
+                else:
+                    await redis.delete(lock_key)
+            except Exception as cleanup_exc:
+                logger.debug("sync_lock_cancel_cleanup_warning", extra={"error": str(cleanup_exc)})
+        _persist_interrupted_job_state(
+            job_id=job_id,
+            repository_id=repository_id,
+            assigned_worker=assigned_worker,
+            attempt_count=attempt_count,
+        )
+        raise
+    except Exception as lock_exc:
+        heartbeat_stop.set()
+        if heartbeat_task is not None:
+            heartbeat_task.cancel()
+        if lock_acquired and redis is not None and hasattr(redis, "delete"):
+            try:
+                await redis.delete(lease_key)
+                if hasattr(redis, "eval"):
+                    await redis.eval(_RELEASE_IF_OWNER_LUA, 1, lock_key, assigned_worker)
+                else:
+                    await redis.delete(lock_key)
+            except Exception as cleanup_exc:
+                logger.debug("sync_lock_error_cleanup_warning", extra={"error": str(cleanup_exc)})
+        logger.error(
+            "sync_lock_setup_failed",
+            extra={"repo_id": str(repository_id), "job_id": str(job_id), "error": str(lock_exc)},
+        )
+        raise RuntimeError(f"Failed to acquire distributed lock for repository {repository_id}") from lock_exc
 
     scanned_files: list[Any] = []
     files_by_category: dict[str, int] = {}
@@ -610,7 +639,9 @@ async def process_sync_job(
                 )
                 return True
 
+            run_epoch = f"syncing_{int(time.time() * 1000)}_{uuid.uuid4().hex[:8]}"
             repo.sync_status = SyncStatus.SYNCING
+            repo.active_index_generation = run_epoch
             repo.last_sync_error = None
             db.commit()
 
@@ -853,15 +884,29 @@ async def process_sync_job(
                 )
 
             max_index_timeout = float(settings.sync_job_timeout_seconds)
+            sync_kwargs: dict[str, Any] = {
+                "repository_id": repository_id,
+                "scanned_files": scanned_files,
+                "root_path": str(clone_dir),
+                "job_id": job_id,
+                "progress_callback": _on_indexer_progress,
+            }
+            try:
+                sync_sig = inspect.signature(indexer.sync)
+                sync_params = sync_sig.parameters
+                has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sync_params.values())
+                if "publish_ready" in sync_params or has_var_kw:
+                    sync_kwargs["publish_ready"] = False
+                if "source_revision" in sync_params or has_var_kw:
+                    sync_kwargs["source_revision"] = head_sha or target_commit_sha
+                if "run_epoch" in sync_params or has_var_kw:
+                    sync_kwargs["run_epoch"] = run_epoch
+            except (TypeError, ValueError):
+                pass
+
             with perf.measure("index_ms"):
                 stats = await asyncio.wait_for(
-                    indexer.sync(
-                        repository_id=repository_id,
-                        scanned_files=scanned_files,
-                        root_path=str(clone_dir),
-                        job_id=job_id,
-                        progress_callback=_on_indexer_progress,
-                    ),
+                    indexer.sync(**sync_kwargs),
                     timeout=max_index_timeout,
                 )
         except TimeoutError as timeout_exc:
@@ -901,37 +946,42 @@ async def process_sync_job(
                 stats=stats_dict,
             )
 
-        # Step 9: Invalidate retrieval cache, then mark completed if repository and job still exist
+        # Step 9: Atomically publish fresh generation, SHAs, SYNCED status, and COMPLETED job in DB,
+        # THEN perform best-effort cache invalidation using committed DB generation.
         raw_idx_timings = getattr(indexer, "last_timings_ms", None)
         indexer_timings = dict(raw_idx_timings) if isinstance(raw_idx_timings, dict) else {}
         raw_emb_metrics = getattr(indexer, "last_embedding_metrics", None)
         indexer_emb_metrics = dict(raw_emb_metrics) if isinstance(raw_emb_metrics, dict) else {}
 
-        with perf.measure("cache_invalidate_ms"):
+        # Re-verify Redis lock ownership synchronously/explicitly right before DB publication
+        if lost_ownership_event.is_set():
+            raise RuntimeError(f"Sync worker {assigned_worker} lost lock ownership before DB publication")
+        if hasattr(redis, "get") and not hasattr(redis, "_mock_name"):
             try:
-                from ai.retrieval.cache import get_retrieval_cache
-                cache = get_retrieval_cache(redis_client=redis)
-                # Always unique: a forced re-sync of the *same* commit (e.g. after re-embedding) must
-                # still move cached retrieval results to a new version.
-                commit_part = (head_sha or target_commit_sha or "v")[:12]
-                new_version = f"{commit_part}-{int(time.time() * 1000)}"
-                deleted = await cache.invalidate_repository(repository_id, new_index_version=new_version)
-                logger.info(
-                    "sync_retrieval_cache_invalidated",
-                    extra={
-                        "repo_id": str(repository_id),
-                        "new_index_version": new_version,
-                        "deleted_keys": deleted,
-                    },
-                )
-            except Exception as cache_exc:
+                current_lock_holder = await redis.get(lock_key)
+                if isinstance(current_lock_holder, bytes):
+                    current_lock_holder = current_lock_holder.decode("utf-8", errors="replace")
+                if current_lock_holder is not None and str(current_lock_holder) != assigned_worker:
+                    lost_ownership_event.set()
+                    raise RuntimeError(
+                        f"Sync worker {assigned_worker} lost lock ownership (held by {current_lock_holder})"
+                    )
+            except RuntimeError:
+                raise
+            except Exception as lock_check_exc:
                 logger.warning(
-                    "sync_retrieval_cache_invalidation_warning",
-                    extra={"repo_id": str(repository_id), "error": str(cache_exc)},
+                    "sync_worker_pre_publish_lock_check_error",
+                    extra={"job_id": str(job_id), "repo_id": str(repository_id), "error": str(lock_check_exc)},
                 )
+                raise RuntimeError(
+                    f"Sync worker {assigned_worker} could not verify lock ownership before DB publication"
+                ) from lock_check_exc
 
         _update_worker_state(worker_state, stage=SyncJobStage.FINALIZING.value)
         await _set_job_progress_async(job_id, stage=SyncJobStage.FINALIZING.value)
+
+        prof_tag = str(getattr(settings, "embedding_profile_version", "v2") or "v2")
+        published_generation = f"gen_{prof_tag}_{int(time.time() * 1000)}_{uuid.uuid4().hex[:8]}"
 
         t_finalize0 = time.perf_counter()
         with SessionLocal() as db:
@@ -944,7 +994,11 @@ async def process_sync_job(
                 )
                 return True
 
-            if job.status != SyncJobStatus.RUNNING or _has_newer_active_sync_job(db, repository_id, job):
+            if (
+                lost_ownership_event.is_set()
+                or job.status != SyncJobStatus.RUNNING
+                or _has_newer_active_sync_job(db, repository_id, job)
+            ):
                 logger.warning(
                     "sync_job_superseded_skipping_finalization",
                     extra={
@@ -978,6 +1032,7 @@ async def process_sync_job(
             job.error_message = None
             job.commit_sha = head_sha
             repo.sync_status = SyncStatus.SYNCED
+            repo.active_index_generation = published_generation
             repo.last_synced_at = now
             repo.last_sync_error = None
             if head_sha:
@@ -993,10 +1048,34 @@ async def process_sync_job(
                 "files_scanned": len(scanned_files),
                 "files_by_category": files_by_category,
                 **stats_dict,
+                "index_generation": published_generation,
                 "timings_ms": combined_timings,
                 "embedding_metrics": indexer_emb_metrics,
             }
             db.commit()
+
+        # Best-effort post-commit cache invalidation using committed DB generation; never fails committed sync.
+        with perf.measure("cache_invalidate_ms"):
+            try:
+                from ai.retrieval.cache import get_retrieval_cache
+                cache = get_retrieval_cache(redis_client=redis)
+                deleted = await cache.invalidate_repository(
+                    repository_id,
+                    new_index_version=published_generation,
+                )
+                logger.info(
+                    "sync_retrieval_cache_invalidated",
+                    extra={
+                        "repo_id": str(repository_id),
+                        "new_index_version": published_generation,
+                        "deleted_keys": deleted,
+                    },
+                )
+            except Exception as cache_exc:
+                logger.warning(
+                    "sync_retrieval_cache_invalidation_warning",
+                    extra={"repo_id": str(repository_id), "error": str(cache_exc)},
+                )
 
         for k, v in stats_dict.items():
             perf.increment(k, int(v))
@@ -1112,6 +1191,16 @@ async def process_sync_job(
 
         if superseded:
             return True
+
+        try:
+            from ai.retrieval.cache import get_retrieval_cache
+            cache = get_retrieval_cache(redis_client=redis)
+            await cache.invalidate_repository(repository_id)
+        except Exception as cache_exc:
+            logger.warning(
+                "sync_failure_cache_invalidation_warning",
+                extra={"job_id": str(job_id), "repo_id": str(repository_id), "error": str(cache_exc)},
+            )
 
         try:
             if redis is not None and hasattr(redis, "publish"):

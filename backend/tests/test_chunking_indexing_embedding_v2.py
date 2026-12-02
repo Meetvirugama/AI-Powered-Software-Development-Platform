@@ -167,6 +167,7 @@ class TestP1GeminiTaskTypesAndProfileV2:
         finally:
             await client.aclose()
 
+
     @pytest.mark.asyncio
     async def test_embedding_service_and_cache_separate_v1_v2_and_task_types(self) -> None:
         captured_task_types: list[str | None] = []
@@ -1096,3 +1097,64 @@ class TestAdversarialAuditInvariants:
             await client.aclose()
 
 
+@pytest.mark.asyncio
+async def test_reembedding_migration_manager_factory_session_and_fresh_rollback_token(tmp_path: Path) -> None:
+    """activate_v2 and rollback_to_v1 use one explicit session and always publish brand-new generation tokens."""
+    from sqlalchemy import create_engine, text as sql_text
+    from sqlalchemy.orm import sessionmaker
+    from indexer.incremental import IncrementalIndexer, ReembeddingMigrationManager
+    from scanner.walker import FileWalker
+
+    db_file = tmp_path / "mgr.db"
+    eng = create_engine(f"sqlite:///{db_file}", connect_args={"check_same_thread": False})
+    SessionFactory = sessionmaker(bind=eng)
+    repo_id = uuid4()
+    with eng.begin() as conn:
+        conn.execute(sql_text("CREATE TABLE repositories (id TEXT PRIMARY KEY, sync_status TEXT, active_index_generation TEXT, last_synced_at TEXT, last_sync_error TEXT, last_indexed_commit_sha TEXT, active_commit_sha TEXT)"))
+        conn.execute(sql_text("CREATE TABLE repository_files (id TEXT PRIMARY KEY, repository_id TEXT, path TEXT, language TEXT, size_bytes INTEGER, line_count INTEGER, content_hash TEXT, last_indexed_at TEXT)"))
+        conn.execute(sql_text("CREATE TABLE code_symbols (id TEXT PRIMARY KEY, file_id TEXT, repository_id TEXT, name TEXT, kind TEXT, start_line INTEGER, end_line INTEGER, signature TEXT, parent_id TEXT)"))
+        conn.execute(sql_text("CREATE TABLE code_chunks (id TEXT PRIMARY KEY, repository_id TEXT, file_id TEXT, symbol_id TEXT, content TEXT, code_search_text TEXT, token_count INTEGER, embedding TEXT, start_line INTEGER, end_line INTEGER, content_hash TEXT, metadata TEXT)"))
+        conn.execute(sql_text("INSERT INTO repositories (id, sync_status, active_index_generation) VALUES (:rid, 'NOT_SYNCED', 'gen_0')"), {"rid": repo_id.hex})
+
+    repo_dir = tmp_path / "src"
+    repo_dir.mkdir()
+    (repo_dir / "mod.py").write_text("def hello():\n    return 'world'\n", encoding="utf-8")
+    scanned = FileWalker().walk(str(repo_dir))
+
+    class _MockEmb:
+        def __init__(self, prof: str) -> None:
+            self.provider_name = "gemini"
+            self.model_name = "models/gemini-embedding-001"
+            self.dimensions = 4
+            self.profile_version = prof
+            self.profile = None
+
+        async def embed_documents(self, texts: list[str]) -> list[list[float]]:
+            return [[0.6, 0.8, 0.0, 0.0] for _ in texts]
+
+        async def embed_batch(self, texts: list[str]) -> list[list[float]]:
+            return await self.embed_documents(texts)
+
+    v1_indexer = IncrementalIndexer(db_session=SessionFactory, embedding_service=_MockEmb("v1"))
+    await v1_indexer.sync(repository_id=repo_id, scanned_files=scanned, root_path=str(repo_dir))
+
+    with SessionFactory() as db:
+        gen_a = db.execute(sql_text("SELECT active_index_generation FROM repositories WHERE id = :rid"), {"rid": repo_id.hex}).scalar_one()
+
+    mgr = ReembeddingMigrationManager(db_session=SessionFactory, embedding_service=_MockEmb("v2"))
+    await mgr.stage_v2_migration(repo_id, scanned, root_path=str(repo_dir))
+    await mgr.activate_v2(repo_id)
+    with SessionFactory() as db:
+        row_b = db.execute(sql_text("SELECT sync_status, active_index_generation FROM repositories WHERE id = :rid"), {"rid": repo_id.hex}).fetchone()
+        assert row_b[0] == "SYNCED"
+        gen_b = row_b[1]
+        assert gen_b and gen_b != gen_a
+
+    await mgr.rollback_to_v1(repo_id)
+    with SessionFactory() as db:
+        row_rb = db.execute(sql_text("SELECT sync_status, active_index_generation FROM repositories WHERE id = :rid"), {"rid": repo_id.hex}).fetchone()
+        assert row_rb[0] == "SYNCED"
+        gen_rb = row_rb[1]
+        assert gen_rb and gen_rb != gen_a and gen_rb != gen_b
+
+    eng.dispose()

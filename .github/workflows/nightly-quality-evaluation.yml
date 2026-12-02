@@ -47,6 +47,7 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Set up Python 3.11
@@ -73,9 +74,16 @@ jobs:
             --output-json reports/quality-metrics.json \
             --output-md reports/quality_benchmark_report.md
 
-      - name: Run Gate Evaluator Unit Tests
+      - name: Run Evidence Evaluation Fixtures
         run: |
-          pytest backend/tests/test_benchmark_gate_evaluator.py backend/tests/test_evaluation_fixtures.py -v
+          python backend/scripts/benchmark_rag.py \
+            --mode evidence-fixtures \
+            --split tuning \
+            --output-json reports/evidence-evaluation-tuning.json
+
+      - name: Run Gate Evaluator & Evidence Unit Tests
+        run: |
+          pytest backend/tests/test_benchmark_gate_evaluator.py backend/tests/test_evaluation_fixtures.py backend/tests/test_rag_evidence_evaluation.py -v
 
       - name: Upload Quality Evaluation Artifacts
         if: always()
@@ -85,3 +93,4 @@ jobs:
           path: |
             reports/quality_benchmark_report.md
             reports/quality-metrics.json
+            reports/evidence-evaluation-tuning.json

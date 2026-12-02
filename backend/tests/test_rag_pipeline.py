@@ -1027,3 +1027,112 @@ class TestPromptBudgetEndToEndInvariants:
             await pipeline.chat("Where is auth?", uuid.uuid4(), [], model="unreviewed-model-x")
         assert exc_info.value.code == ErrorCode.SERVICE_UNAVAILABLE
         mock_llm.generate.assert_not_awaited()
+
+
+class TestIndexConsistencyAndStreamingBuffering:
+    @pytest.mark.asyncio
+    async def test_stream_buffers_answer_until_final_state_check_and_rejects_overlap(self):
+        from types import SimpleNamespace
+        from ai.retrieval.index_state import RepositoryIndexState
+        from app.core.errors import APIError, ErrorCode
+
+        repo_id = uuid.uuid4()
+        gen_holder = ["gen_1"]
+
+        async def _flip_after_stream(_rid):
+            return RepositoryIndexState(
+                repository_id=repo_id,
+                sync_status="SYNCED",
+                active_index_generation=gen_holder[0],
+                last_indexed_commit_sha="sha_1",
+            )
+
+        retriever = AsyncMock()
+        chunk_1 = _make_chunk(
+            file_path="src/auth.py",
+            content="def verify_token():\n    return True",
+            start_line=1,
+            end_line=5,
+        )
+        chunk_1.repository_id = repo_id
+        chunk_1.metadata = {"index_generation": "gen_1"}
+        retriever.retrieve.return_value = [chunk_1]
+
+        stream_called = False
+
+        class _FlippingStreamLLM:
+            async def generate_stream(self, _req):
+                nonlocal stream_called
+                stream_called = True
+                yield SimpleNamespace(delta='{"answer": "Token stays secret stale prose', model="gemini-3.8-flash")
+                yield SimpleNamespace(delta='.", "sources": [{"file": "src/auth.py", "start_line": 1, "end_line": 5}], "confidence": "high"}', model="gemini-3.8-flash")
+                gen_holder[0] = "gen_2"
+
+        mock_gv = AsyncMock(spec=GroundingValidator)
+        mock_gv.validate_sources.side_effect = lambda ans, *_a, **_kw: ans
+
+        pipeline = RAGPipeline(
+            retriever=retriever,
+            llm_gateway=_FlippingStreamLLM(),
+            grounding_validator=mock_gv,
+            state_reader=_flip_after_stream,
+            require_ready_index=True,
+        )
+        emitted: list[dict[str, Any]] = []
+        with pytest.raises(APIError) as err:
+            async for ev in pipeline.chat_stream("How does auth work?", repo_id, []):
+                emitted.append(ev)
+
+        assert stream_called is True
+        assert err.value.code == ErrorCode.SERVICE_UNAVAILABLE
+        assert err.value.retryable is True
+        # Status events stay live, but ZERO answer prose or done event leaked before final state pass!
+        assert [e.get("event") for e in emitted if e.get("event") == "answer"] == []
+        assert [e.get("event") for e in emitted if e.get("event") == "done"] == []
+        assert any(e.get("event") == "status" for e in emitted)
+
+    @pytest.mark.asyncio
+    async def test_stream_emits_answer_and_done_when_final_state_is_consistent(self):
+        from types import SimpleNamespace
+        from ai.retrieval.index_state import RepositoryIndexState
+
+        repo_id = uuid.uuid4()
+
+        async def _steady_state(_rid):
+            return RepositoryIndexState(
+                repository_id=repo_id,
+                sync_status="SYNCED",
+                active_index_generation="gen_steady",
+                last_indexed_commit_sha="sha_steady",
+            )
+
+        retriever = AsyncMock()
+        chunk_steady = _make_chunk(
+            file_path="src/auth.py",
+            content="def verify_token():\n    return True",
+            start_line=1,
+            end_line=5,
+        )
+        chunk_steady.repository_id = repo_id
+        chunk_steady.metadata = {"index_generation": "gen_steady"}
+        retriever.retrieve.return_value = [chunk_steady]
+
+        class _SteadyStreamLLM:
+            async def generate_stream(self, _req):
+                yield SimpleNamespace(delta='{"answer": "Auth uses verify_token.", "sources": [{"file": "src/auth.py", "start_line": 1, "end_line": 5}], "confidence": "high"}', model="gemini-3.8-flash")
+
+        mock_gv = AsyncMock(spec=GroundingValidator)
+        mock_gv.validate_sources.side_effect = lambda ans, *_a, **_kw: ans
+
+        pipeline = RAGPipeline(
+            retriever=retriever,
+            llm_gateway=_SteadyStreamLLM(),
+            grounding_validator=mock_gv,
+            state_reader=_steady_state,
+            require_ready_index=True,
+        )
+        emitted = [ev async for ev in pipeline.chat_stream("How does auth work?", repo_id, [])]
+        kinds = [ev["event"] for ev in emitted]
+        assert "answer" in kinds
+        assert kinds[-1] == "done"
+        assert emitted[-1]["answer"].status == "completed"

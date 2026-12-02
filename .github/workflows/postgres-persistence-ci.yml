@@ -6,9 +6,13 @@ on:
     paths:
       - "backend/app/models/**"
       - "backend/app/repositories/**"
-      - "backend/app/core/database.py"
+      - "backend/app/services/**"
+      - "backend/app/core/**"
+      - "backend/app/api/v1/chat.py"
       - "backend/migrations/**"
-      - "backend/ai/retrieval/**"
+      - "backend/ai/**"
+      - "backend/indexer/**"
+      - "backend/scripts/**"
       - "backend/tests/**"
       - "backend/requirements*.txt"
       - ".github/workflows/postgres-persistence-ci.yml"
@@ -17,9 +21,13 @@ on:
     paths:
       - "backend/app/models/**"
       - "backend/app/repositories/**"
-      - "backend/app/core/database.py"
+      - "backend/app/services/**"
+      - "backend/app/core/**"
+      - "backend/app/api/v1/chat.py"
       - "backend/migrations/**"
-      - "backend/ai/retrieval/**"
+      - "backend/ai/**"
+      - "backend/indexer/**"
+      - "backend/scripts/**"
       - "backend/tests/**"
       - "backend/requirements*.txt"
       - ".github/workflows/postgres-persistence-ci.yml"
@@ -66,6 +74,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Set up Python 3.11
@@ -109,3 +118,142 @@ jobs:
       - name: Run PostgreSQL migration lifecycle, schema drift & persistence tests
         run: |
           pytest -v --no-cov @backend/tests/postgres-persistence-selectors.txt
+
+  rag-unit-and-contract:
+    name: RAG Prompt Budget, Consistency & Evidence Unit Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      ENVIRONMENT: test
+      JWT_SECRET: ci-ephemeral-jwt-secret-key-not-for-production-use-32b
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+          cache-dependency-path: "backend/requirements*.txt"
+
+      - name: Install backend dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r backend/requirements-dev.txt
+
+      - name: Run RAG unit and contract suites (SQLite & deterministic fakes)
+        run: |
+          pytest -v --no-cov -m "not integration" \
+            backend/tests/test_context_builder.py \
+            backend/tests/test_token_budget_calibration.py \
+            backend/tests/test_rag_pipeline.py \
+            backend/tests/test_grounding_validator.py \
+            backend/tests/test_grounding_regression.py \
+            backend/tests/test_llm_gateway.py \
+            backend/tests/test_gemini_provider.py \
+            backend/tests/test_llm_tool_calling.py \
+            backend/tests/test_agent_tools.py \
+            backend/tests/test_agent_security_and_budget.py \
+            backend/tests/test_hybrid_retriever_pipeline.py \
+            backend/tests/test_retrieval_cache_invalidation.py \
+            backend/tests/test_distributed_retrieval_cache_f37.py \
+            backend/tests/test_retrieval_benchmark.py \
+            backend/tests/test_rag_evidence_evaluation.py \
+            backend/tests/test_index_readiness_and_integrity.py \
+            backend/tests/test_indexing_reliability_phase1.py \
+            backend/tests/test_chunking_indexing_embedding_v2.py \
+            backend/tests/test_reliable_worker_architecture.py \
+            backend/tests/test_ai_consumers_source_resolver.py \
+            backend/tests/test_agent_source_retrieval_investigation.py \
+            backend/tests/test_no_evidence_and_grounding.py
+
+  rag-consistency-integration:
+    name: PostgreSQL + Redis Index & Cache Consistency Integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres_ci_password
+          POSTGRES_DB: platform_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d platform_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      ENVIRONMENT: development
+      DATABASE_URL: postgresql+psycopg://postgres:postgres_ci_password@localhost:5432/platform_ci
+      TEST_DATABASE_URL: postgresql+psycopg://postgres:postgres_ci_password@localhost:5432/platform_ci
+      SECRET_KEY: ci-ephemeral-secret-key-not-for-production-use-32b
+      JWT_SECRET_KEY: ci-ephemeral-jwt-key-not-for-production-use-32b
+      JWT_SECRET: ci-ephemeral-jwt-key-not-for-production-use-32b
+      REDIS_URL: redis://localhost:6379/0
+      GITHUB_TOKEN_ENCRYPTION_KEY: ""
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+          cache-dependency-path: "backend/requirements*.txt"
+
+      - name: Install backend dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r backend/requirements-dev.txt
+
+      - name: Verify PostgreSQL, pgvector, and Redis
+        run: |
+          python -c "
+          import os, redis
+          from sqlalchemy import create_engine, text
+          engine = create_engine(os.environ['DATABASE_URL'])
+          with engine.begin() as conn:
+              conn.execute(text('CREATE EXTENSION IF NOT EXISTS vector'))
+              ver = conn.execute(text(\"SELECT extversion FROM pg_extension WHERE extname = 'vector'\")).scalar_one()
+              print(f'PG+pgvector ready: {ver}')
+          engine.dispose()
+          assert redis.Redis.from_url(os.environ['REDIS_URL']).ping() is True
+          print('Redis ready')
+          "
+
+      - name: Run Alembic migrations (single head check)
+        working-directory: backend
+        run: |
+          python -c "
+          import subprocess
+          heads = [l for l in subprocess.check_output(['alembic', 'heads'], text=True).strip().splitlines() if l.strip()]
+          assert len(heads) == 1, f'Expected 1 Alembic head, got {heads}'
+          "
+          alembic upgrade head
+
+      - name: Run real PostgreSQL + Redis consistency integration suite
+        run: |
+          pytest -v --no-cov -m integration backend/tests/test_rag_index_consistency_integration.py

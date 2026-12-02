@@ -166,6 +166,8 @@ class IncrementalIndexer:
         embedding_service: Any = None,
         extractor: SymbolExtractor | None = None,
         file_batch_size: int = 64,
+        invalidate_cache: Any = None,
+        lock_provider: Any = None,
     ) -> None:
         self._db = db_session
         self.chunker = chunker or SymbolChunker()
@@ -173,10 +175,89 @@ class IncrementalIndexer:
         self.detector = LanguageDetector()
         self.extractor = extractor or SymbolExtractor()
         self._file_batch_size = max(1, int(file_batch_size))
+        self._invalidate_cache = invalidate_cache
+        self._lock_provider = lock_provider
         self._graph_is_complete = False
+        self.last_published_generation: str | None = None
         self.last_timings_ms: dict[str, float] = {}
         self.last_embedding_metrics: dict[str, Any] = {}
         self.last_metrics: dict[str, Any] = {}
+
+    def _new_generation(self, prefix: str = "gen") -> str:
+        """Create a globally unique index generation/epoch identifier."""
+        prof_tag = getattr(self.embedding_service, "profile_version", "v1")
+        if not isinstance(prof_tag, str) or not prof_tag.strip():
+            prof_tag = "v1"
+        return f"{prefix}_{prof_tag}_{int(time.time() * 1000)}_{uuid.uuid4().hex[:8]}"
+
+    @staticmethod
+    def _is_optional_column_error(exc: Exception) -> bool:
+        msg = str(exc).lower()
+        return (
+            "no such column" in msg
+            or "undefinedcolumn" in msg
+            or "has no column named" in msg
+            or ("column" in msg and "does not exist" in msg)
+        )
+
+    async def _invalidate_cache_best_effort(
+        self,
+        repository_id: UUID,
+        *,
+        new_generation: str | None = None,
+        invalidate_cb: Any = None,
+    ) -> None:
+        """Best-effort repository cache invalidation after DB commit/failure."""
+        cb = invalidate_cb or self._invalidate_cache
+        try:
+            if cb is not None:
+                res = cb(repository_id, new_generation)
+                if inspect.isawaitable(res):
+                    await res
+                return
+            from ai.retrieval import cache as cache_mod
+
+            global_cache = getattr(cache_mod, "_GLOBAL_RETRIEVAL_CACHE", None)
+            if global_cache is not None:
+                await global_cache.invalidate_repository(
+                    repository_id,
+                    new_index_version=new_generation,
+                )
+        except Exception as cache_exc:  # noqa: BLE001
+            logger.warning(
+                "indexer_cache_invalidation_warning",
+                extra={"repo_id": str(repository_id), "error": str(cache_exc)},
+            )
+
+    async def _acquire_writer_lock(self, repository_id: UUID) -> Any:
+        """Acquire optional exclusive writer lock; fail closed if lock setup or acquisition fails."""
+        if self._lock_provider is None:
+            return None
+        cm = self._lock_provider(repository_id) if callable(self._lock_provider) else self._lock_provider
+        if hasattr(cm, "__aenter__"):
+            acquired = await cm.__aenter__()
+            if acquired is False:
+                await cm.__aexit__(None, None, None)
+                raise RuntimeError(f"Could not acquire exclusive writer lock for repository {repository_id}")
+            return cm
+        if hasattr(cm, "__enter__"):
+            acquired = cm.__enter__()
+            if acquired is False:
+                cm.__exit__(None, None, None)
+                raise RuntimeError(f"Could not acquire exclusive writer lock for repository {repository_id}")
+            return cm
+        return None
+
+    async def _release_writer_lock(self, lock_handle: Any, exc_info_tuple: tuple[Any, Any, Any] = (None, None, None)) -> None:
+        if lock_handle is None:
+            return
+        try:
+            if hasattr(lock_handle, "__aexit__"):
+                await lock_handle.__aexit__(*exc_info_tuple)
+            elif hasattr(lock_handle, "__exit__"):
+                lock_handle.__exit__(*exc_info_tuple)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("indexer_writer_lock_release_warning", extra={"error": str(exc)})
 
     async def _merge_unchanged_graph_inputs(
         self,
@@ -301,9 +382,15 @@ class IncrementalIndexer:
                 return await target_session.execute(stmt, bound_params)
             return target_session.execute(stmt, bound_params)
         else:
-            async with target_session() as session:
-                res = await session.execute(stmt, bound_params)
-                await session.commit()
+            candidate = target_session()
+            if hasattr(candidate, "__aenter__"):
+                async with candidate as session:
+                    res = await session.execute(stmt, bound_params)
+                    await session.commit()
+                    return res
+            with candidate as session:
+                res = session.execute(stmt, bound_params)
+                session.commit()
                 return res
 
     async def _execute_batch(
@@ -363,15 +450,22 @@ class IncrementalIndexer:
                 else:
                     target_session.execute(base_stmt, cleaned_batch)
             else:
-                async with target_session() as session:
-                    if inspect.iscoroutinefunction(session.execute):
-                        await session.execute(base_stmt, cleaned_batch)
-                    else:
-                        session.execute(base_stmt, cleaned_batch)
-                    if hasattr(session, "commit"):
-                        if inspect.iscoroutinefunction(session.commit):
-                            await session.commit()
+                candidate = target_session()
+                if hasattr(candidate, "__aenter__"):
+                    async with candidate as session:
+                        if inspect.iscoroutinefunction(session.execute):
+                            await session.execute(base_stmt, cleaned_batch)
                         else:
+                            session.execute(base_stmt, cleaned_batch)
+                        if hasattr(session, "commit"):
+                            if inspect.iscoroutinefunction(session.commit):
+                                await session.commit()
+                            else:
+                                session.commit()
+                else:
+                    with candidate as session:
+                        session.execute(base_stmt, cleaned_batch)
+                        if hasattr(session, "commit"):
                             session.commit()
 
             total_inserted += len(cleaned_batch)
@@ -403,6 +497,11 @@ class IncrementalIndexer:
         root_path: str = "",
         job_id: UUID | None = None,
         progress_callback: Any = None,
+        *,
+        publish_ready: bool = True,
+        source_revision: str | None = None,
+        invalidate_cache: Any = None,
+        run_epoch: str | None = None,
     ) -> dict[str, int]:
         """
         Incrementally index scanned repository files in cross-file batches.
@@ -414,6 +513,7 @@ class IncrementalIndexer:
             len(scanned_files),
         )
 
+        lock_handle = await self._acquire_writer_lock(repository_id)
         session = None
         is_managed_session = False
         if hasattr(self._db, "execute"):
@@ -422,6 +522,7 @@ class IncrementalIndexer:
             session = self._db()
             is_managed_session = True
 
+        exc_tuple: tuple[Any, Any, Any] = (None, None, None)
         try:
             return await self._run_sync(
                 session=session,
@@ -430,15 +531,46 @@ class IncrementalIndexer:
                 root_path=root_path,
                 job_id=job_id,
                 progress_callback=progress_callback,
+                publish_ready=publish_ready,
+                source_revision=source_revision,
+                invalidate_cache=invalidate_cache,
+                run_epoch=run_epoch,
             )
-        except Exception:
+        except asyncio.CancelledError as cancel_exc:
+            exc_tuple = (type(cancel_exc), cancel_exc, cancel_exc.__traceback__)
             if session is not None and hasattr(session, "rollback"):
-                if inspect.iscoroutinefunction(session.rollback):
-                    await session.rollback()
-                else:
-                    session.rollback()
+                await self._rollback(sess=session)
+            raise
+        except IndexingError as idx_exc:
+            exc_tuple = (type(idx_exc), idx_exc, idx_exc.__traceback__)
+            if session is not None and hasattr(session, "rollback"):
+                await self._rollback(sess=session)
+            raise
+        except Exception as exc:
+            exc_tuple = (type(exc), exc, exc.__traceback__)
+            if session is not None and hasattr(session, "rollback"):
+                await self._rollback(sess=session)
+            try:
+                if session is not None:
+                    await self._update_repository_sync_status(
+                        session=session,
+                        repository_id=repository_id,
+                        sync_status="FAILED",
+                        last_sync_error=f"{type(exc).__name__}: {redact(str(exc))}",
+                    )
+                    await self._commit(sess=session)
+            except Exception as status_exc:
+                logger.warning(
+                    "incremental_sync_failure_status_persist_failed",
+                    extra={"repo_id": str(repository_id), "error": str(status_exc)},
+                )
+            await self._invalidate_cache_best_effort(
+                repository_id,
+                invalidate_cb=invalidate_cache,
+            )
             raise
         finally:
+            await self._release_writer_lock(lock_handle, exc_tuple)
             if is_managed_session and session is not None and hasattr(session, "close"):
                 if inspect.iscoroutinefunction(session.close):
                     await session.close()
@@ -515,19 +647,42 @@ class IncrementalIndexer:
         sync_status: str,
         active_index_generation: str | None = None,
         last_sync_error: str | None = None,
+        source_revision: str | None = None,
     ) -> None:
-        """Update repository sync status cleanly, falling back if test schemas omit last_sync_error."""
-        if sync_status == "SYNCED":
+        """Update repository sync status/generation and propagate non-schema DB failures."""
+        normalized_status = str(sync_status or "").strip().upper()
+        cleaned_rev = source_revision.strip() if isinstance(source_revision, str) and source_revision.strip() else None
+
+        if normalized_status == "SYNCING":
             primary_sql = text(
-                "UPDATE repositories SET active_index_generation = :gen, sync_status = 'SYNCED', "
-                "last_synced_at = CURRENT_TIMESTAMP, last_sync_error = NULL WHERE id = :repo_id"
+                "UPDATE repositories SET sync_status = 'SYNCING', active_index_generation = :gen, "
+                "last_sync_error = NULL WHERE id = :repo_id"
             )
             primary_params: dict[str, Any] = {"gen": active_index_generation, "repo_id": repository_id}
+            fallback_sql = text(
+                "UPDATE repositories SET sync_status = 'SYNCING', active_index_generation = :gen "
+                "WHERE id = :repo_id"
+            )
+            fallback_params: dict[str, Any] = {"gen": active_index_generation, "repo_id": repository_id}
+        elif normalized_status == "SYNCED":
+            if cleaned_rev is not None:
+                primary_sql = text(
+                    "UPDATE repositories SET active_index_generation = :gen, sync_status = 'SYNCED', "
+                    "last_synced_at = CURRENT_TIMESTAMP, last_sync_error = NULL, "
+                    "last_indexed_commit_sha = :rev, active_commit_sha = :rev WHERE id = :repo_id"
+                )
+                primary_params = {"gen": active_index_generation, "rev": cleaned_rev, "repo_id": repository_id}
+            else:
+                primary_sql = text(
+                    "UPDATE repositories SET active_index_generation = :gen, sync_status = 'SYNCED', "
+                    "last_synced_at = CURRENT_TIMESTAMP, last_sync_error = NULL WHERE id = :repo_id"
+                )
+                primary_params = {"gen": active_index_generation, "repo_id": repository_id}
             fallback_sql = text(
                 "UPDATE repositories SET active_index_generation = :gen, sync_status = 'SYNCED', "
                 "last_synced_at = CURRENT_TIMESTAMP WHERE id = :repo_id"
             )
-            fallback_params: dict[str, Any] = {"gen": active_index_generation, "repo_id": repository_id}
+            fallback_params = {"gen": active_index_generation, "repo_id": repository_id}
         else:
             safe_err = redact(last_sync_error or "")[:512] or "Repository indexing failed"
             primary_sql = text(
@@ -544,14 +699,17 @@ class IncrementalIndexer:
                 session,
                 lambda: self._execute(primary_sql, primary_params, sess=session),
             )
-        except Exception:
-            try:
-                await self._run_in_optional_savepoint(
-                    session,
-                    lambda: self._execute(fallback_sql, fallback_params, sess=session),
+        except Exception as primary_exc:
+            if not self._is_optional_column_error(primary_exc):
+                logger.error(
+                    "repository_sync_status_update_failed",
+                    extra={"repo_id": str(repository_id), "status": normalized_status, "error": str(primary_exc)},
                 )
-            except Exception as status_exc:
-                logger.warning("Repository sync status update failed: %s", status_exc)
+                raise
+            await self._run_in_optional_savepoint(
+                session,
+                lambda: self._execute(fallback_sql, fallback_params, sess=session),
+            )
 
     async def _run_sync(
         self,
@@ -561,6 +719,11 @@ class IncrementalIndexer:
         root_path: str = "",
         job_id: UUID | None = None,
         progress_callback: Any = None,
+        *,
+        publish_ready: bool = True,
+        source_revision: str | None = None,
+        invalidate_cache: Any = None,
+        run_epoch: str | None = None,
     ) -> dict[str, int]:
         """Internal worker executing cross-file batched indexing and deletion reconciliation."""
         perf = PipelinePerformanceTracker(
@@ -579,6 +742,16 @@ class IncrementalIndexer:
         if not repo_exists:
             logger.warning("indexing_aborted_repository_deleted", extra={"repo_id": str(repository_id)})
             return {"indexed": 0, "skipped": 0, "reconciled_removed": 0, "graph_edges": 0}
+
+        # Mark SYNCING and commit a unique invalidation epoch BEFORE first derived-data mutation
+        invalidation_epoch = run_epoch or self._new_generation("syncing")
+        await self._update_repository_sync_status(
+            session=session,
+            repository_id=repository_id,
+            sync_status="SYNCING",
+            active_index_generation=invalidation_epoch,
+        )
+        await self._commit(sess=session)
 
         # 1. Fetch existing hashes from DB
         query = text(
@@ -1593,6 +1766,7 @@ class IncrementalIndexer:
                 f"Indexing incomplete: {files_failed_count} file(s) and {chunks_failed_count} chunk(s) failed "
                 f"(persisted {chunks_persisted_count}/{chunks_generated_count} chunks). {detail_part}"
             )
+            await self._rollback(sess=session)
             with perf.measure("db_commit_ms"):
                 await self._update_repository_sync_status(
                     session=session,
@@ -1601,6 +1775,10 @@ class IncrementalIndexer:
                     last_sync_error=failure_msg,
                 )
                 await self._commit(sess=session)
+            await self._invalidate_cache_best_effort(
+                repository_id,
+                invalidate_cb=invalidate_cache,
+            )
             self._finalize_metrics(perf, stats)
             logger.error(
                 "Incremental sync failed for repo %s: %s",
@@ -1609,21 +1787,28 @@ class IncrementalIndexer:
             )
             raise IndexingError(failure_msg, stats=stats, errors=failure_reasons)
 
-        # R04: Advance active index generation atomically upon successful sync completion
-        prof_tag = getattr(self.embedding_service, "profile_version", "v1")
-        if not isinstance(prof_tag, str):
-            prof_tag = "v1"
-        new_generation = f"gen_{prof_tag}_{int(time.time())}_{uuid.uuid4().hex[:8]}"
+        # Finalize derived-data commit; publish readiness here only for standalone callers (publish_ready=True)
+        published_gen: str | None = None
         with perf.measure("db_commit_ms"):
-            await self._update_repository_sync_status(
-                session=session,
-                repository_id=repository_id,
-                sync_status="SYNCED",
-                active_index_generation=new_generation,
-                last_sync_error=None,
-            )
-
+            if publish_ready:
+                published_gen = self._new_generation("gen")
+                await self._update_repository_sync_status(
+                    session=session,
+                    repository_id=repository_id,
+                    sync_status="SYNCED",
+                    active_index_generation=published_gen,
+                    last_sync_error=None,
+                    source_revision=source_revision,
+                )
             await self._commit(sess=session)
+
+        if publish_ready and published_gen is not None:
+            self.last_published_generation = published_gen
+            await self._invalidate_cache_best_effort(
+                repository_id,
+                new_generation=published_gen,
+                invalidate_cb=invalidate_cache,
+            )
         self._finalize_metrics(perf, stats)
         logger.info(
             "Incremental sync complete: %d indexed, %d skipped, %d reconciled removed, %d graph edges, %d chunks embedded, %d chunks persisted",
@@ -1776,17 +1961,23 @@ class ReembeddingMigrationManager:
         embedding_service: Any,
         chunker: SymbolChunker | None = None,
         extractor: SymbolExtractor | None = None,
+        invalidate_cache: Any = None,
+        lock_provider: Any = None,
     ) -> None:
         self._db = db_session
         self.embedding_service = embedding_service
         self.chunker = chunker or SymbolChunker()
         self.detector = LanguageDetector()
         self.extractor = extractor or SymbolExtractor()
+        self._invalidate_cache = invalidate_cache
+        self._lock_provider = lock_provider
         self._indexer = IncrementalIndexer(
             db_session=db_session,
             chunker=self.chunker,
             embedding_service=embedding_service,
             extractor=self.extractor,
+            invalidate_cache=invalidate_cache,
+            lock_provider=lock_provider,
         )
         # Per-repository staged state: repo_id -> {path: list[dict[str, Any]]}
         self._staged_chunks_by_repo: dict[UUID, dict[str, list[dict[str, Any]]]] = {}
@@ -2006,8 +2197,8 @@ class ReembeddingMigrationManager:
     async def activate_v2(self, repository_id: UUID) -> ReembeddingProgress:
         """
         Atomically cut over `code_chunks` from `v1` to `v2` after verifying that the staged
-        `v2` index is complete and validated. Preserves a `v1` backup for rollback and frees
-        in-memory staged buffers upon commit.
+        `v2` index is complete and validated. Uses a single explicit session and publishes
+        a fresh unique generation token after marking SYNCING before replacement.
         """
         progress = self._progress_by_repo.get(repository_id)
         if progress is None or progress.status != "STAGED_VALIDATED":
@@ -2025,55 +2216,79 @@ class ReembeddingMigrationManager:
                 retryable=False,
             )
 
-        # Backup existing v1 chunks and active generation before replacing
-        existing_res = await self._indexer._execute(
-            text(
-                "SELECT id, repository_id, file_id, symbol_id, content, code_search_text, "
-                "token_count, embedding, start_line, end_line, content_hash, metadata "
-                "FROM code_chunks WHERE repository_id = :rid"
-            ),
-            {"rid": repository_id},
-        )
-        old_rows = existing_res.fetchall() if hasattr(existing_res, "fetchall") else []
-        backup_records: list[dict[str, Any]] = []
-        for r in old_rows:
-            emb_val = r[7]
-            if isinstance(emb_val, list):
-                emb_str = _vec_to_pg_literal(emb_val)
-            else:
-                emb_str = str(emb_val)
-            meta_val = r[11]
-            meta_str = meta_val if isinstance(meta_val, str) else json.dumps(meta_val or {})
-            backup_records.append(
-                {
-                    "id": UUID(str(r[0])) if not isinstance(r[0], UUID) else r[0],
-                    "repo_id": repository_id,
-                    "file_id": UUID(str(r[2])) if not isinstance(r[2], UUID) else r[2],
-                    "symbol_id": (UUID(str(r[3])) if r[3] and not isinstance(r[3], UUID) else r[3]),
-                    "content": r[4],
-                    "code_search_text": r[5],
-                    "tokens": r[6],
-                    "embedding": emb_str,
-                    "start": r[8],
-                    "end": r[9],
-                    "hash": r[10],
-                    "metadata": meta_str,
-                }
-            )
-        self._v1_backup_by_repo[repository_id] = backup_records
+        lock_handle = await self._indexer._acquire_writer_lock(repository_id)
+        session = None
+        is_managed_session = False
+        if hasattr(self._db, "execute"):
+            session = self._db
+        elif callable(self._db):
+            session = self._db()
+            is_managed_session = True
 
-        gen_res = await self._indexer._execute(
-            text("SELECT active_index_generation FROM repositories WHERE id = :rid"),
-            {"rid": repository_id},
-        )
-        gen_row = gen_res.first() if hasattr(gen_res, "first") else None
-        self._v1_generation_by_repo[repository_id] = gen_row[0] if gen_row else None
-
+        exc_tuple: tuple[Any, Any, Any] = (None, None, None)
+        activated_generation = self._indexer._new_generation("gen_v2")
+        invalidation_epoch = self._indexer._new_generation("syncing_v2")
         try:
-            # Atomically replace active chunks with validated v2 chunks
+            # Backup existing v1 chunks and active generation in the same explicit session
+            existing_res = await self._indexer._execute(
+                text(
+                    "SELECT id, repository_id, file_id, symbol_id, content, code_search_text, "
+                    "token_count, embedding, start_line, end_line, content_hash, metadata "
+                    "FROM code_chunks WHERE repository_id = :rid"
+                ),
+                {"rid": repository_id},
+                sess=session,
+            )
+            old_rows = existing_res.fetchall() if hasattr(existing_res, "fetchall") else []
+            backup_records: list[dict[str, Any]] = []
+            for r in old_rows:
+                emb_val = r[7]
+                if isinstance(emb_val, list):
+                    emb_str = _vec_to_pg_literal(emb_val)
+                else:
+                    emb_str = str(emb_val)
+                meta_val = r[11]
+                meta_str = meta_val if isinstance(meta_val, str) else json.dumps(meta_val or {})
+                backup_records.append(
+                    {
+                        "id": UUID(str(r[0])) if not isinstance(r[0], UUID) else r[0],
+                        "repo_id": repository_id,
+                        "file_id": UUID(str(r[2])) if not isinstance(r[2], UUID) else r[2],
+                        "symbol_id": (UUID(str(r[3])) if r[3] and not isinstance(r[3], UUID) else r[3]),
+                        "content": r[4],
+                        "code_search_text": r[5],
+                        "tokens": r[6],
+                        "embedding": emb_str,
+                        "start": r[8],
+                        "end": r[9],
+                        "hash": r[10],
+                        "metadata": meta_str,
+                    }
+                )
+            self._v1_backup_by_repo[repository_id] = backup_records
+
+            gen_res = await self._indexer._execute(
+                text("SELECT active_index_generation FROM repositories WHERE id = :rid"),
+                {"rid": repository_id},
+                sess=session,
+            )
+            gen_row = gen_res.first() if hasattr(gen_res, "first") else None
+            self._v1_generation_by_repo[repository_id] = gen_row[0] if gen_row else None
+
+            # Mark SYNCING + unique run epoch BEFORE mutating code_chunks
+            await self._indexer._update_repository_sync_status(
+                session=session,
+                repository_id=repository_id,
+                sync_status="SYNCING",
+                active_index_generation=invalidation_epoch,
+            )
+            await self._indexer._commit(sess=session)
+
+            # Atomically replace active chunks with validated v2 chunks and publish fresh generation
             await self._indexer._execute(
                 text("DELETE FROM code_chunks WHERE repository_id = :rid"),
                 {"rid": repository_id},
+                sess=session,
             )
             insert_stmt = text(
                 """
@@ -2082,40 +2297,87 @@ class ReembeddingMigrationManager:
                 VALUES (:id, :repo_id, :file_id, :symbol_id, :content, :code_search_text, :tokens, CAST(:embedding AS vector), :start, :end, :hash, CAST(:metadata AS jsonb))
                 """
             )
-            # Batch insert staged v2 chunks in multi-row batches for high throughput
             if staged_rows:
-                await self._indexer._execute_batch(insert_stmt, staged_rows, batch_size=250)
+                await self._indexer._execute_batch(insert_stmt, staged_rows, sess=session, batch_size=250)
 
-            await self._indexer._execute(
-                text(
-                    "UPDATE repositories SET active_index_generation = :gen, last_synced_at = CURRENT_TIMESTAMP WHERE id = :rid"
-                ),
-                {"gen": progress.staged_generation, "rid": repository_id},
+            await self._indexer._update_repository_sync_status(
+                session=session,
+                repository_id=repository_id,
+                sync_status="SYNCED",
+                active_index_generation=activated_generation,
+                last_sync_error=None,
             )
-            await self._indexer._commit()
-        except Exception:
-            await self._indexer._rollback()
+            await self._indexer._commit(sess=session)
+        except Exception as exc:
+            exc_tuple = (type(exc), exc, exc.__traceback__)
+            await self._indexer._rollback(sess=session)
+            try:
+                if session is not None:
+                    await self._indexer._update_repository_sync_status(
+                        session=session,
+                        repository_id=repository_id,
+                        sync_status="FAILED",
+                        last_sync_error=f"{type(exc).__name__}: {redact(str(exc))}",
+                    )
+                    await self._indexer._commit(sess=session)
+            except Exception as status_exc:
+                logger.warning("activate_v2_failure_status_persist_failed", extra={"error": str(status_exc)})
+            await self._indexer._invalidate_cache_best_effort(repository_id)
             raise
+        finally:
+            await self._indexer._release_writer_lock(lock_handle, exc_tuple)
+            if is_managed_session and session is not None and hasattr(session, "close"):
+                if inspect.iscoroutinefunction(session.close):
+                    await session.close()
+                else:
+                    session.close()
 
-        # Free staged memory immediately after successful commit
+        # Free staged memory immediately and invalidate caches best-effort AFTER DB commit
         self._staged_chunks_by_repo.pop(repository_id, None)
+        progress.staged_generation = activated_generation
         progress.status = "ACTIVE"
+        await self._indexer._invalidate_cache_best_effort(
+            repository_id,
+            new_generation=activated_generation,
+        )
         return progress
 
     async def rollback_to_v1(self, repository_id: UUID) -> ReembeddingProgress:
         """
-        Roll back an activated or staged `v2` migration to the preserved `v1` index.
+        Roll back an activated or staged `v2` migration to the preserved `v1` index content
+        under a brand-new unique generation token (never reusing stale tokens).
         """
         progress = self._progress_by_repo.get(repository_id) or ReembeddingProgress(
             repository_id=repository_id
         )
         backup = self._v1_backup_by_repo.get(repository_id)
+        rollback_generation = self._indexer._new_generation("gen_rb_v1")
 
         if backup is not None:
+            lock_handle = await self._indexer._acquire_writer_lock(repository_id)
+            session = None
+            is_managed_session = False
+            if hasattr(self._db, "execute"):
+                session = self._db
+            elif callable(self._db):
+                session = self._db()
+                is_managed_session = True
+
+            exc_tuple: tuple[Any, Any, Any] = (None, None, None)
+            invalidation_epoch = self._indexer._new_generation("syncing_rb")
             try:
+                await self._indexer._update_repository_sync_status(
+                    session=session,
+                    repository_id=repository_id,
+                    sync_status="SYNCING",
+                    active_index_generation=invalidation_epoch,
+                )
+                await self._indexer._commit(sess=session)
+
                 await self._indexer._execute(
                     text("DELETE FROM code_chunks WHERE repository_id = :rid"),
                     {"rid": repository_id},
+                    sess=session,
                 )
                 insert_stmt = text(
                     """
@@ -2124,23 +2386,50 @@ class ReembeddingMigrationManager:
                     VALUES (:id, :repo_id, :file_id, :symbol_id, :content, :code_search_text, :tokens, CAST(:embedding AS vector), :start, :end, :hash, CAST(:metadata AS jsonb))
                     """
                 )
-                # Batch restore previous v1 chunks in multi-row batches for high throughput
                 if backup:
-                    await self._indexer._execute_batch(insert_stmt, backup, batch_size=250)
+                    await self._indexer._execute_batch(insert_stmt, backup, sess=session, batch_size=250)
 
-                prev_gen = self._v1_generation_by_repo.get(repository_id)
-                await self._indexer._execute(
-                    text("UPDATE repositories SET active_index_generation = :gen WHERE id = :rid"),
-                    {"gen": prev_gen, "rid": repository_id},
+                await self._indexer._update_repository_sync_status(
+                    session=session,
+                    repository_id=repository_id,
+                    sync_status="SYNCED",
+                    active_index_generation=rollback_generation,
+                    last_sync_error=None,
                 )
-                await self._indexer._commit()
-            except Exception:
-                await self._indexer._rollback()
+                await self._indexer._commit(sess=session)
+            except Exception as exc:
+                exc_tuple = (type(exc), exc, exc.__traceback__)
+                await self._indexer._rollback(sess=session)
+                try:
+                    if session is not None:
+                        await self._indexer._update_repository_sync_status(
+                            session=session,
+                            repository_id=repository_id,
+                            sync_status="FAILED",
+                            last_sync_error=f"{type(exc).__name__}: {redact(str(exc))}",
+                        )
+                        await self._indexer._commit(sess=session)
+                except Exception as status_exc:
+                    logger.warning("rollback_to_v1_failure_status_persist_failed", extra={"error": str(status_exc)})
+                await self._indexer._invalidate_cache_best_effort(repository_id)
                 raise
+            finally:
+                await self._indexer._release_writer_lock(lock_handle, exc_tuple)
+                if is_managed_session and session is not None and hasattr(session, "close"):
+                    if inspect.iscoroutinefunction(session.close):
+                        await session.close()
+                    else:
+                        session.close()
+
+            await self._indexer._invalidate_cache_best_effort(
+                repository_id,
+                new_generation=rollback_generation,
+            )
 
         self._staged_chunks_by_repo.pop(repository_id, None)
         self._v1_backup_by_repo.pop(repository_id, None)
         self._v1_generation_by_repo.pop(repository_id, None)
+        progress.staged_generation = rollback_generation
         progress.status = "ROLLED_BACK"
         self._progress_by_repo[repository_id] = progress
         return progress

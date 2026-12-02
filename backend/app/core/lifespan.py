@@ -201,12 +201,18 @@ def init_rag_pipeline(app: FastAPI) -> bool:
             except Exception as g_exc:  # noqa: BLE001
                 logger.error("graph_expander_init_failed", extra={"error": str(g_exc)})
 
+        from ai.retrieval.index_state import make_db_state_reader
+
+        state_reader = make_db_state_reader(AsyncSessionLocal)
+
         retriever = HybridRetriever(
             vector_retriever=vector_retriever,
             lexical_retriever=lexical_retriever,
             reranker=reranker,
             graph_expander=graph_expander,
             cache=cache,
+            state_reader=state_reader,
+            require_state_reader=True,
         )
 
         grounding_validator = GroundingValidator(db_session=AsyncSessionLocal)
@@ -237,6 +243,8 @@ def init_rag_pipeline(app: FastAPI) -> bool:
             db_session=AsyncSessionLocal,
             model_context_limits=model_limits,
             require_model_context_limit=True,
+            state_reader=state_reader,
+            require_ready_index=True,
         )
         has_retriever = retriever is not None
         has_llm = llm_gateway is not None
@@ -253,6 +261,7 @@ def init_rag_pipeline(app: FastAPI) -> bool:
                     primary_provider=settings.agent_primary_provider,
                     fallback_provider=settings.agent_fallback_provider,
                     model_context_limits=model_limits,
+                    state_reader=state_reader,
                 )
             except Exception as a_exc:  # noqa: BLE001
                 logger.warning("agent_orchestrator_init_failed", extra={"error": str(a_exc)})

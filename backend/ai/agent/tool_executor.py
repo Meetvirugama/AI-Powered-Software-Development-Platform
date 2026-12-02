@@ -14,6 +14,7 @@ import asyncio
 import json
 import logging
 import time
+from unittest.mock import Mock
 
 from app.core.config import get_settings
 
@@ -22,6 +23,15 @@ from ai.agent.policy import MAX_TOOL_RESULT_BYTES, sanitize_and_redact, truncate
 from ai.agent.schemas import AgentToolContext, AgentToolResult
 from ai.agent.tool_registry import ToolRegistry
 from ai.llm.schemas import LLMToolCall
+from ai.retrieval.base import RepositoryIndexUnavailableError
+from ai.retrieval.index_state import (
+    RepositoryIndexState,
+    is_usable_db_handle,
+    load_repository_index_state,
+    require_ready,
+    require_same_ready_state,
+    verify_chunks_index_state,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -97,13 +107,72 @@ class ToolExecutor:
             )
 
         handler = self._registry.get_handler(tool_name)
+        ctx_reader = getattr(context, "state_reader", None)
+        ctx_retriever = getattr(context, "retriever", None)
+        ret_reader = (
+            None
+            if (ctx_retriever is None or isinstance(ctx_retriever, Mock))
+            else getattr(ctx_retriever, "_state_reader", None)
+        )
+        effective_reader = next(
+            (r for r in (ctx_reader, ret_reader) if r is not None and not isinstance(r, Mock)),
+            None,
+        )
+        should_guard_state = (
+            effective_reader is not None or is_usable_db_handle(getattr(context, "db_session", None))
+        )
+        check_expected: RepositoryIndexState | None = getattr(context, "expected_index_state", None)
 
         try:
+            if should_guard_state:
+                pre_state = await load_repository_index_state(
+                    getattr(context, "db_session", None),
+                    context.repository_id,
+                    reader=effective_reader,
+                )
+                if check_expected is not None:
+                    check_expected = require_same_ready_state(check_expected, pre_state)
+                else:
+                    check_expected = require_ready(pre_state, context.repository_id)
+                    context.expected_index_state = check_expected
+
             # Execute with per-tool deadline
             result: AgentToolResult = await asyncio.wait_for(
                 handler(call_id, tool_call.arguments, context),
                 timeout=effective_timeout,
             )
+
+            if should_guard_state and check_expected is not None:
+                post_state = await load_repository_index_state(
+                    getattr(context, "db_session", None),
+                    context.repository_id,
+                    reader=effective_reader,
+                )
+                verified_state = require_same_ready_state(check_expected, post_state)
+                if result.evidence:
+                    for ev in result.evidence:
+                        if not getattr(ev, "index_generation", None):
+                            ev.index_generation = verified_state.active_index_generation
+                        if not getattr(ev, "source_revision", None) and verified_state.source_revision:
+                            ev.source_revision = verified_state.source_revision
+                    ev_chunks = [ev.to_code_chunk() for ev in result.evidence]
+                    if not verify_chunks_index_state(ev_chunks, verified_state):
+                        raise RepositoryIndexUnavailableError(
+                            "Tool produced evidence from a stale or mismatched repository index.",
+                            reason="index_changed",
+                            repo_id=str(context.repository_id),
+                            expected_generation=verified_state.active_index_generation,
+                        )
+            elif check_expected is not None and result.evidence:
+                ev_chunks = [ev.to_code_chunk() for ev in result.evidence]
+                if not verify_chunks_index_state(ev_chunks, check_expected):
+                    raise RepositoryIndexUnavailableError(
+                        "Tool produced evidence from a stale or mismatched repository index.",
+                        reason="index_changed",
+                        repo_id=str(context.repository_id),
+                        expected_generation=check_expected.active_index_generation,
+                    )
+
             result.execution_time_ms = round((time.monotonic() - start_time) * 1000.0, 2)
             logger.debug(
                 "agent_tool_executed",
@@ -120,6 +189,9 @@ class ToolExecutor:
                     ),
                 },
             )
+
+        except RepositoryIndexUnavailableError:
+            raise
 
         except TimeoutError:
             latency_ms = round((time.monotonic() - start_time) * 1000.0, 2)

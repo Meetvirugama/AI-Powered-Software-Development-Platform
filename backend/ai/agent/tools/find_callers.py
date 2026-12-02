@@ -19,6 +19,7 @@ from ai.agent.db import run_db_query
 from ai.agent.errors import AgentToolExecutionError
 from ai.agent.policy import sanitize_relative_path, validate_symbol_name
 from ai.agent.schemas import AgentEvidenceItem, AgentToolContext, AgentToolResult
+from ai.retrieval.base import RepositoryIndexUnavailableError
 
 logger = logging.getLogger(__name__)
 
@@ -126,6 +127,7 @@ async def run_find_callers(
         callers: list[dict[str, Any]] = []
         evidence: list[AgentEvidenceItem] = []
 
+        expected_state = getattr(context, "expected_index_state", None)
         for row in rows:
             edge_type, c_name, c_kind, s_line, e_line, f_path, file_id = row
             callers.append({
@@ -148,6 +150,8 @@ async def run_find_callers(
                     content=f"Caller '{c_name}' ({c_kind}) invokes '{clean_name}' at {f_path}:{s_line}-{e_line}",
                     file_id=str(file_id),
                     tool_name=TOOL_NAME,
+                    index_generation=getattr(expected_state, "active_index_generation", None),
+                    source_revision=getattr(expected_state, "source_revision", None),
                 )
             )
 
@@ -163,6 +167,8 @@ async def run_find_callers(
             is_error=False,
         )
 
+    except RepositoryIndexUnavailableError:
+        raise
     except Exception as exc:
         logger.error("agent_tool_find_callers_failed", extra={"error": str(exc), "symbol": clean_name})
         raise AgentToolExecutionError(f"Failed to find callers for symbol '{clean_name}': {exc}") from exc

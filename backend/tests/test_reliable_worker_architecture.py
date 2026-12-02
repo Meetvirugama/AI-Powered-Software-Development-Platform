@@ -505,6 +505,7 @@ async def test_process_sync_job_skips_redundant_already_indexed_commit():
     repo = Repository(
         id=repo_id,
         sync_status=SyncStatus.SYNCED,
+        active_index_generation="gen_initial",
         last_indexed_commit_sha=target_sha,
         owner="org",
         name="repo",

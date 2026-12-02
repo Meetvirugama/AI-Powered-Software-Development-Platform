@@ -40,6 +40,8 @@ class AgentEvidenceItem(BaseModel):
     redaction_applied: bool = False
     retrieval_source: str | None = None
     total_file_lines: int | None = None
+    index_generation: str | None = None
+    source_revision: str | None = None
 
     def to_code_chunk(self) -> CodeChunk:
         """Convert evidence item into CodeChunk for existing RAG ContextBuilder compatibility."""
@@ -65,6 +67,10 @@ class AgentEvidenceItem(BaseModel):
             chunk_meta["total_file_lines"] = self.total_file_lines
         if self.tool_name:
             chunk_meta["tool_name"] = self.tool_name
+        if self.index_generation:
+            chunk_meta["index_generation"] = self.index_generation
+        if self.source_revision:
+            chunk_meta["source_revision"] = self.source_revision
 
         return CodeChunk(
             id=chunk_uuid,
@@ -99,6 +105,8 @@ class AgentToolContext:
     db_session: Any = None
     retriever: Any = None
     request_id: str = Field(default_factory=lambda: uuid.uuid4().hex[:12])
+    expected_index_state: Any = None
+    state_reader: Any = None
 
 
 class AgentToolCall(BaseModel):

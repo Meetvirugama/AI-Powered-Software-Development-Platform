@@ -481,8 +481,17 @@ class TwoLevelRetrievalCache(RetrievalCache):
         # 1. Invalidate local L1 entries
         l1_del = await self.l1.invalidate_repository(repository_id)
 
-        # 2. Advance repository index version
-        client = getattr(self.l2, "_get_client", lambda: None)() if self.l2 else None
+        # 2. Advance repository index version (best-effort Redis hint; never authoritative)
+        client = None
+        if self.l2 is not None and hasattr(self.l2, "_get_client"):
+            try:
+                client = self.l2._get_client()
+            except Exception as client_exc:
+                self._errors += 1
+                logger.warning(
+                    "two_level_cache_l2_client_unavailable",
+                    extra={"repo_id": repo_str, "error": str(client_exc)},
+                )
         if new_index_version is not None:
             await set_repository_index_version_async(repo_str, new_index_version, client)
         else:

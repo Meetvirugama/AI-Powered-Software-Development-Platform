@@ -22,17 +22,26 @@ from uuid import UUID
 
 from app.core.stage_metrics import PipelinePerformanceTracker
 
-from .base import CodeChunk, RetrievalUnavailableError, Retriever
+from .base import CodeChunk, RepositoryIndexUnavailableError, RetrievalUnavailableError, Retriever
 from .cache import RetrievalResultCache
-from .cache_keys import build_retrieval_cache_key
+from .cache_keys import DB_GUARDED_CACHE_SCOPE, build_retrieval_cache_key
 from .fusion import RRFFusion
 from .graph_expansion import SymbolGraphExpander
+from .index_state import (
+    RepositoryIndexState,
+    StateReaderFn,
+    load_repository_index_state,
+    require_ready,
+    require_same_ready_state,
+    tag_chunks_with_index_state,
+    verify_chunks_index_state,
+)
 from .reranker import CrossEncoderReranker
 from .vector import resolve_hnsw_profile
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["HybridRetriever", "RetrievalUnavailableError"]
+__all__ = ["HybridRetriever", "RepositoryIndexUnavailableError", "RetrievalUnavailableError"]
 
 
 class HybridRetriever(Retriever):
@@ -54,6 +63,8 @@ class HybridRetriever(Retriever):
         cache: RetrievalResultCache | None = None,
         vector_top_k: int = _DEFAULT_CANDIDATE_TOP_K,
         lexical_top_k: int = _DEFAULT_CANDIDATE_TOP_K,
+        state_reader: StateReaderFn | None = None,
+        require_state_reader: bool = False,
     ) -> None:
         self._vector_retriever = vector_retriever
         self._lexical_retriever = lexical_retriever
@@ -63,6 +74,8 @@ class HybridRetriever(Retriever):
         self._cache = cache
         self._vector_top_k = vector_top_k
         self._lexical_top_k = lexical_top_k
+        self._state_reader = state_reader
+        self._require_state_reader = bool(require_state_reader)
         self.last_metrics: dict[str, Any] = {}
 
     @property
@@ -122,13 +135,42 @@ class HybridRetriever(Retriever):
         perf.set_meta("intent", str(intent))
         perf.set_meta("cache_hit", False)
 
-        # Step 2: Check Two-Level / Distributed Cache
-        effective_index_gen = index_generation
-        if (effective_index_gen == 0 or effective_index_gen == "0") and self._cache is not None:
-            from .cache_keys import get_repository_index_version_async
-            get_client_fn = getattr(self._cache, "_get_client", None)
-            client = get_client_fn() if callable(get_client_fn) else None
-            effective_index_gen = await get_repository_index_version_async(repo_uuid, client)
+        # Step 2: Enforce authoritative index state (when guarded) & check cache
+        expected_state: RepositoryIndexState | None = None
+        if self._state_reader is None:
+            if self._require_state_reader:
+                raise RepositoryIndexUnavailableError(
+                    "Repository index state reader is not configured.",
+                    reason="state_unavailable",
+                    repo_id=str(repo_uuid),
+                )
+        else:
+            loaded_state = await load_repository_index_state(None, repo_uuid, reader=self._state_reader)
+            expected_state = require_ready(loaded_state, repo_uuid)
+            if index_generation not in (0, "0", None, "") and str(index_generation) != expected_state.active_index_generation:
+                raise RepositoryIndexUnavailableError(
+                    "Requested index generation does not match active repository generation.",
+                    reason="index_changed",
+                    repo_id=str(repo_uuid),
+                    sync_status=expected_state.sync_status,
+                    expected_generation=str(index_generation),
+                    actual_generation=expected_state.active_index_generation,
+                )
+            perf.set_meta("index_generation", expected_state.active_index_generation)
+            if expected_state.source_revision:
+                perf.set_meta("source_revision", expected_state.source_revision)
+
+        if expected_state is not None:
+            effective_index_gen: int | str = expected_state.active_index_generation or ""
+            cache_scope = DB_GUARDED_CACHE_SCOPE
+        else:
+            effective_index_gen = index_generation
+            if (effective_index_gen == 0 or effective_index_gen == "0") and self._cache is not None:
+                from .cache_keys import get_repository_index_version_async
+                get_client_fn = getattr(self._cache, "_get_client", None)
+                client = get_client_fn() if callable(get_client_fn) else None
+                effective_index_gen = await get_repository_index_version_async(repo_uuid, client)
+            cache_scope = "default"
 
         cache_key = build_retrieval_cache_key(
             query=query,
@@ -138,6 +180,7 @@ class HybridRetriever(Retriever):
             top_k=top_k,
             vector_top_k=self._vector_top_k,
             lexical_top_k=self._lexical_top_k,
+            scope=cache_scope,
         )
 
         if self._cache is not None:
@@ -145,14 +188,29 @@ class HybridRetriever(Retriever):
             cached_results = await self._cache.get(cache_key)
             perf.record_stage("cache_lookup_ms", (time.perf_counter() - t_cache0) * 1000.0)
             if cached_results is not None:
-                perf.set_meta("cache_hit", True)
-                perf.increment("final_count", len(cached_results))
-                self.last_metrics = perf.log_summary(event_name="hybrid_retrieval_metrics", debug_only=True)
-                logger.debug(
-                    "hybrid_retrieval_cache_hit",
-                    extra={"repo_id": str(repo_uuid), "key": cache_key, "count": len(cached_results)},
-                )
-                return cached_results
+                if expected_state is not None:
+                    if not isinstance(cached_results, list) or not verify_chunks_index_state(
+                        cached_results, expected_state, require_generation_tag=True
+                    ):
+                        logger.warning(
+                            "hybrid_retrieval_cache_entry_rejected",
+                            extra={"repo_id": str(repo_uuid), "key": cache_key},
+                        )
+                        cached_results = None
+                    else:
+                        fresh_state = await load_repository_index_state(
+                            None, repo_uuid, reader=self._state_reader
+                        )
+                        require_same_ready_state(expected_state, fresh_state)
+                if cached_results is not None:
+                    perf.set_meta("cache_hit", True)
+                    perf.increment("final_count", len(cached_results))
+                    self.last_metrics = perf.log_summary(event_name="hybrid_retrieval_metrics", debug_only=True)
+                    logger.debug(
+                        "hybrid_retrieval_cache_hit",
+                        extra={"repo_id": str(repo_uuid), "key": cache_key, "count": len(cached_results)},
+                    )
+                    return cached_results
 
         # Step 3: Run vector and lexical retrieval concurrently (timed independently)
         vector_chunks: list[CodeChunk] = []
@@ -211,6 +269,8 @@ class HybridRetriever(Retriever):
         if tasks:
             results = await asyncio.gather(*(t[1] for t in tasks), return_exceptions=True)
             for (kind, _), res in zip(tasks, results):
+                if isinstance(res, RepositoryIndexUnavailableError):
+                    raise res
                 if kind == "vector":
                     if isinstance(res, Exception):
                         vector_failed = True
@@ -274,6 +334,9 @@ class HybridRetriever(Retriever):
 
         # Legitimate empty result: at least one source succeeded without error, but 0 matches were found.
         if not vector_chunks and not lexical_chunks:
+            if expected_state is not None:
+                fresh_state = await load_repository_index_state(None, repo_uuid, reader=self._state_reader)
+                require_same_ready_state(expected_state, fresh_state)
             self.last_metrics = perf.log_summary(event_name="hybrid_retrieval_metrics", debug_only=True)
             logger.debug(
                 "hybrid_retrieval_empty",
@@ -298,6 +361,9 @@ class HybridRetriever(Retriever):
             )
 
         if not fused:
+            if expected_state is not None:
+                fresh_state = await load_repository_index_state(None, repo_uuid, reader=self._state_reader)
+                require_same_ready_state(expected_state, fresh_state)
             self.last_metrics = perf.log_summary(event_name="hybrid_retrieval_metrics", debug_only=True)
             return []
 
@@ -318,6 +384,8 @@ class HybridRetriever(Retriever):
                             graph_results=graph_chunks,
                             top_n=candidate_n,
                         )
+                except RepositoryIndexUnavailableError:
+                    raise
                 except Exception as graph_exc:  # noqa: BLE001
                     logger.warning(
                         "hybrid_retrieval_graph_expansion_error",
@@ -343,6 +411,8 @@ class HybridRetriever(Retriever):
                         candidates=deduped_fused,
                         top_n=top_k,
                     )
+                except RepositoryIndexUnavailableError:
+                    raise
                 except Exception as rerank_exc:  # noqa: BLE001
                     # The reranker is an optional precision step (e.g. ONNX session or model download
                     # failure); it must never turn a successful retrieval into a failed chat request.
@@ -354,6 +424,11 @@ class HybridRetriever(Retriever):
                     final_results = deduped_fused[:top_k]
         else:
             final_results = deduped_fused[:top_k]
+
+        if expected_state is not None:
+            fresh_state = await load_repository_index_state(None, repo_uuid, reader=self._state_reader)
+            require_same_ready_state(expected_state, fresh_state)
+            final_results = tag_chunks_with_index_state(final_results, expected_state)
 
         # Step 7: Store Final Results in Cache (never cache empty, degraded fallback, or failed rerank results)
         has_incomplete = any(

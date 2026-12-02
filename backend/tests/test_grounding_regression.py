@@ -73,6 +73,9 @@ def _seed_repo_with_files(
         default_branch="main",
         language="Python",
         sync_status=SyncStatus.SYNCED,
+        active_index_generation="gen_0",
+        last_indexed_commit_sha="f" * 40,
+        active_commit_sha="f" * 40,
     )
     db_session.add(repo)
     db_session.flush()

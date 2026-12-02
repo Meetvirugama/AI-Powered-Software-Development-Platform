@@ -156,13 +156,22 @@ async def test_normal_chat_falls_back_to_github_source_resolver_on_chunkless_rep
     db_session: Session,
     test_user: User,
 ) -> None:
-    """Normal Chat resolves explicit file path via SourceResolver github_fallback and grounds citations."""
-    repo, _ = _seed_chunkless_repo(
+    """Normal Chat fails closed on NOT_SYNCED repos and uses pinned SourceResolver github_fallback when SYNCED."""
+    unready_repo, _ = _seed_chunkless_repo(
         db_session,
         test_user,
         file_paths=("src/auth_helper.py",),
         sync_status=SyncStatus.NOT_SYNCED,
     )
+    synced_repo, _ = _seed_chunkless_repo(
+        db_session,
+        test_user,
+        file_paths=("src/auth_helper.py",),
+        sync_status=SyncStatus.SYNCED,
+    )
+    synced_repo.active_index_generation = "gen_synced_1"
+    synced_repo.last_indexed_commit_sha = "a" * 40
+    db_session.commit()
 
     retriever = MagicMock()
     retriever.retrieve = AsyncMock(return_value=[])
@@ -192,7 +201,7 @@ async def test_normal_chat_falls_back_to_github_source_resolver_on_chunkless_rep
 
     fallback_res = SourceResolutionResult(
         ok=True,
-        repository_id=repo.id,
+        repository_id=synced_repo.id,
         file_path="src/auth_helper.py",
         content="def verify_token(tok):\n    return bool(tok)\n",
         start_line=1,
@@ -203,14 +212,26 @@ async def test_normal_chat_falls_back_to_github_source_resolver_on_chunkless_rep
     )
 
     pipeline = RAGPipeline(retriever=retriever, llm_gateway=llm_gateway, db_session=db_session)
-    with patch("app.services.source_resolver.SourceResolver.read", new=AsyncMock(return_value=fallback_res)):
+    with pytest.raises(APIError) as err_unready:
+        await pipeline.chat(
+            question="Explain verify_token in src/auth_helper.py",
+            repository_id=unready_repo.id,
+            history=[],
+            user_id=test_user.id,
+        )
+    assert err_unready.value.code == ErrorCode.SERVICE_UNAVAILABLE
+    assert err_unready.value.retryable is True
+    assert llm_gateway.generate.await_count == 0
+
+    with patch("app.services.source_resolver.SourceResolver.read", new=AsyncMock(return_value=fallback_res)) as read_mock:
         answer = await pipeline.chat(
             question="Explain verify_token in src/auth_helper.py",
-            repository_id=repo.id,
+            repository_id=synced_repo.id,
             history=[],
             user_id=test_user.id,
         )
 
+    assert read_mock.await_args.kwargs.get("ref") == "a" * 40
     assert answer.status == "completed"
     assert len(answer.sources) == 1
     assert answer.sources[0].file == "src/auth_helper.py"
