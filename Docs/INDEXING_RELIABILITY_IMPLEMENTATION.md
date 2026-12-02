@@ -541,3 +541,35 @@ Treat any credentials previously shared in local files, chat logs, or diagnostic
 - [ ] **Gemini & Groq API Keys (`GEMINI_API_KEYS`, `GROQ_API_KEYS`):** Revoke and reissue keys in Google AI Studio / GCP Console and Groq Console; update Azure App Settings.
 - [ ] **Azure Service Principal / OIDC:** Verify federated OIDC credentials in Microsoft Entra ID (`AZUREAPPSERVICE_*` GitHub variables) have least-privilege scope restricted to `rg-ai-powered-dev-platform`.
 - [ ] **Post-Rotation Verification:** Restart `ai-powered-dev-platform-api`, verify `commit=<sha>` in Azure Log Stream, and confirm `/api/v1/health/live` returns `200` and `/api/v1/health/ready` reports `database.status == "healthy"`, `redis.status == "healthy"`, `worker_liveness_ok == true`, and matching `app_commit_sha` / `worker_versions`.
+
+
+---
+
+## Skeptical Review Fixes & Final Verification
+
+Independent skeptical review of branch `fix/indexing-sync-reliability` (starting from `1126743`) identified and fixed the following remaining defects:
+
+1. **SYNC-007 Superseded job status isolation (`backend/app/services/sync_worker.py`)**:
+   - Added `_has_newer_active_sync_job` and guarded job finalization, `except Exception`, retry scheduling (`should_requeue_retry`), and dead-letter DB persistence so a running job superseded mid-flight never overwrites a newer `SyncJob` or clobbers `Repository.sync_status` (`SYNCED`/`FAILED` over active `SYNCING`), and never resets itself back to `QUEUED`.
+2. **SYNC-003 / SYNC-007 `force` flag propagation (`backend/app/repositories/repository_repository.py`, `backend/app/services/repository_sync.py`, `backend/app/services/sync_worker.py`)**:
+   - Persisted `{"force": True}` on forced `SyncJob.stats` in `create_sync_job_and_mark_syncing` and forwarded `"force": True` through `RedisSyncJobQueue.enqueue`, `RepositorySyncService._enqueue_job`, `request_sync`, and `sync_worker_loop` startup re-enqueue so forced re-indexes are never skipped when `target_commit_sha == last_indexed_commit_sha`.
+3. **SYNC-006 Startup lease recovery & Step-3 `CancelledError` handling (`backend/app/services/sync_worker.py`)**:
+   - Extracted `_persist_interrupted_job_state` and handled `asyncio.CancelledError` during Step-3 Redis lock/lease setup (`QUEUED` jobs with `Repository.sync_status == SYNCING`) as well as Step-4+ (`RUNNING`), clearing Redis locks/leases and avoiding stuck `SYNCING` repositories.
+   - Invoked `await recover_stale_processing_jobs(...)` at `sync_worker_loop` startup before `_collect_existing_redis_job_ids`.
+4. **SYNC-012 Contiguous chunk coverage & GitHub App installation classification (`backend/app/services/source_resolver.py`, `backend/ai/agent/tools/read_file_range.py`)**:
+   - Upgraded `_chunks_cover_span` in both `SourceResolver` and `read_file_range` from single-chunk overlap to merged interval coverage (permitting <= 2 blank lines between adjacent symbol chunks while rejecting interior gaps and uncovered requested ranges).
+   - Updated full-file resolution in `SourceResolver` to prefer authorized GitHub fallback when DB chunks only cover a partial prefix of `file_record.line_count`, degrading to contiguous DB chunks only when GitHub fallback is unreachable (preserving offline test fixtures while never stitching interior gaps).
+   - Classified 404 `"GitHub App installation not found."` responses as `github_auth_failed` rather than `file_not_found`.
+5. **SYNC-003 Zero-byte file exclusion (`backend/app/repositories/repository_repository.py`, `backend/scripts/recover_zero_chunk_repos.py`)**:
+   - Filtered `COALESCE(size_bytes, 0) > 0` in `detect_zero_chunk_synced_repositories` and `ZERO_CHUNK_SYNCED_REPOS_SQL` so repositories with only 0-byte files do not perpetually trigger zero-chunk recovery.
+6. **SYNC-015 / SYNC-018 / SYNC-002 Bug discovery, sync `SessionLocal` support, and health fallback (`backend/app/api/v1/analysis/bugs.py`, `backend/ai/pipeline.py`, `backend/app/api/v1/health.py`)**:
+   - Passed `language`, `scan_mode`, and `changed_files` to `BugCandidateDiscoveryService.analyzers_run(...)` in `bugs.py` (`ChangeRiskAnalyzer` in `change`/`deep` modes).
+   - Added missing `import asyncio` and sync `sessionmaker` (`SessionLocal`) support via `asyncio.to_thread` in `RAGPipeline._get_repository_files` and `_inspect_repository_indexing_state`.
+   - Guarded `scan_iter` and `keys` calls in `health._collect_worker_heartbeat_keys` so Redis scan errors gracefully fall back without breaking health queue depth reporting.
+
+### Verified Check Matrix (Post-Fix)
+
+- **Backend test suite** (`.venv/bin/python -m pytest backend/tests -q --tb=short`): **3500 passed, 35 skipped**, `82.85%` coverage (`10` new regression tests in `test_sync_review_regressions.py`, `test_zero_chunk_recovery.py`, `test_source_resolver.py`, `test_ai_consumers_source_resolver.py`).
+- **E2E test suite** (`.venv/bin/python -m pytest tests/e2e -o addopts= -q --tb=short`): **103 passed**.
+- **Frontend suite** (`cd frontend && npm run lint && npx tsc -b && npm test -- --run && npm run build`): **43/43 test files / 588/588 tests passed**, lint, TypeScript build, and Vite production build succeeded.
+- **Static & migration checks**: `compileall`, Ruff (`E9,F63,F7,F82`), Bandit (`--severity-level high`), `alembic heads` (`p4d5e6f7a8b9`), and `backend/scripts/security_gate.py --skip-db --skip-tests` passed.

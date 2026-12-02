@@ -54,7 +54,7 @@ SELECT
     r.last_indexed_commit_sha,
     r.last_synced_at
 FROM repositories r
-JOIN repository_files rf ON rf.repository_id = r.id
+JOIN repository_files rf ON rf.repository_id = r.id AND COALESCE(rf.size_bytes, 0) > 0
 LEFT JOIN code_chunks cc ON cc.repository_id = r.id
 WHERE r.sync_status = 'SYNCED'
 GROUP BY r.id

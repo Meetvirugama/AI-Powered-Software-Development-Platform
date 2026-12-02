@@ -274,6 +274,77 @@ def _update_worker_state(worker_state: dict[str, Any] | None, **updates: Any) ->
         worker_state.update(updates)
 
 
+def _has_newer_active_sync_job(db: Any, repository_id: UUID, job: SyncJob) -> bool:
+    """Return True when a newer QUEUED or RUNNING job exists for the same repository."""
+    if not hasattr(db, "scalars"):
+        return False
+    other_jobs = list(
+        db.scalars(
+            select(SyncJob).where(
+                SyncJob.repository_id == repository_id,
+                SyncJob.id != job.id,
+                SyncJob.status.in_([SyncJobStatus.QUEUED, SyncJobStatus.RUNNING]),
+            )
+        ).all()
+    )
+    if not other_jobs:
+        return False
+    job_created = getattr(job, "created_at", None)
+    for other in other_jobs:
+        other_created = getattr(other, "created_at", None)
+        if job_created is None or other_created is None or other_created >= job_created:
+            return True
+    return False
+
+
+def _persist_interrupted_job_state(
+    *,
+    job_id: UUID,
+    repository_id: UUID,
+    assigned_worker: str,
+    attempt_count: int,
+) -> None:
+    """Persist retryable/terminal state on SyncJob & Repository after worker cancellation."""
+    logger.warning(
+        "sync_worker_job_cancelled",
+        extra={
+            "job_id": str(job_id),
+            "repo_id": str(repository_id),
+            "worker_id": assigned_worker,
+            "attempt": attempt_count,
+        },
+    )
+    settings = get_settings()
+    max_retries = int(getattr(settings, "sync_worker_max_retries", 3))
+    try:
+        with SessionLocal() as db:
+            repo = db.get(Repository, repository_id)
+            job = db.get(SyncJob, job_id)
+            newer_active = _has_newer_active_sync_job(db, repository_id, job) if job else False
+            if job and job.status in (SyncJobStatus.RUNNING, SyncJobStatus.QUEUED) and not newer_active:
+                if attempt_count < max_retries:
+                    job.status = SyncJobStatus.QUEUED
+                    job.stage = SyncJobStage.QUEUED.value
+                    job.finished_at = None
+                    job.error_message = "Sync interrupted by worker shutdown; queued for retry."
+                    if repo and repo.sync_status == SyncStatus.SYNCING:
+                        repo.sync_status = SyncStatus.NOT_SYNCED
+                else:
+                    job.status = SyncJobStatus.FAILED
+                    job.stage = SyncJobStage.FAILED.value
+                    job.finished_at = datetime.now(timezone.utc)
+                    job.error_message = "Sync interrupted by worker shutdown."
+                    if repo and repo.sync_status == SyncStatus.SYNCING:
+                        repo.sync_status = SyncStatus.FAILED
+                        repo.last_sync_error = job.error_message[:512]
+                db.commit()
+    except Exception as cancel_db_exc:
+        logger.warning(
+            "sync_job_cancel_state_persist_failed",
+            extra={"job_id": str(job_id), "error": str(cancel_db_exc)},
+        )
+
+
 async def process_sync_job(
     job_id: UUID,
     repository_id: UUID,
@@ -464,6 +535,26 @@ async def process_sync_job(
                 )
             )
         except RepositoryBusyError:
+            raise
+        except asyncio.CancelledError:
+            heartbeat_stop.set()
+            if heartbeat_task is not None:
+                heartbeat_task.cancel()
+            if lock_acquired and redis is not None and hasattr(redis, "delete"):
+                try:
+                    await redis.delete(lease_key)
+                    if hasattr(redis, "eval"):
+                        await redis.eval(_RELEASE_IF_OWNER_LUA, 1, lock_key, assigned_worker)
+                    else:
+                        await redis.delete(lock_key)
+                except Exception as cleanup_exc:
+                    logger.debug("sync_lock_cancel_cleanup_warning", extra={"error": str(cleanup_exc)})
+            _persist_interrupted_job_state(
+                job_id=job_id,
+                repository_id=repository_id,
+                assigned_worker=assigned_worker,
+                attempt_count=attempt_count,
+            )
             raise
         except Exception as lock_exc:
             logger.warning(
@@ -853,6 +944,18 @@ async def process_sync_job(
                 )
                 return True
 
+            if job.status != SyncJobStatus.RUNNING or _has_newer_active_sync_job(db, repository_id, job):
+                logger.warning(
+                    "sync_job_superseded_skipping_finalization",
+                    extra={
+                        "repo_id": str(repository_id),
+                        "job_id": str(job_id),
+                        "job_status": str(getattr(job.status, "value", job.status)),
+                    },
+                )
+                db.rollback()
+                return True
+
             repo_repo = RepositoryRepository(db)
             if not hasattr(db, "_mock_name"):
                 file_count, _symbol_count, persisted_chunk_count = repo_repo.refresh_repository_counts(
@@ -942,42 +1045,12 @@ async def process_sync_job(
     except RepositoryBusyError:
         raise
     except asyncio.CancelledError:
-        logger.warning(
-            "sync_worker_job_cancelled",
-            extra={
-                "job_id": str(job_id),
-                "repo_id": str(repository_id),
-                "worker_id": assigned_worker,
-                "attempt": attempt_count,
-            },
+        _persist_interrupted_job_state(
+            job_id=job_id,
+            repository_id=repository_id,
+            assigned_worker=assigned_worker,
+            attempt_count=attempt_count,
         )
-        max_retries = int(getattr(settings, "sync_worker_max_retries", 3))
-        try:
-            with SessionLocal() as db:
-                repo = db.get(Repository, repository_id)
-                job = db.get(SyncJob, job_id)
-                if job and job.status == SyncJobStatus.RUNNING:
-                    if attempt_count < max_retries:
-                        job.status = SyncJobStatus.QUEUED
-                        job.stage = SyncJobStage.QUEUED.value
-                        job.finished_at = None
-                        job.error_message = "Sync interrupted by worker shutdown; queued for retry."
-                        if repo and repo.sync_status == SyncStatus.SYNCING:
-                            repo.sync_status = SyncStatus.NOT_SYNCED
-                    else:
-                        job.status = SyncJobStatus.FAILED
-                        job.stage = SyncJobStage.FAILED.value
-                        job.finished_at = datetime.now(timezone.utc)
-                        job.error_message = "Sync interrupted by worker shutdown."
-                        if repo and repo.sync_status == SyncStatus.SYNCING:
-                            repo.sync_status = SyncStatus.FAILED
-                            repo.last_sync_error = job.error_message[:512]
-                    db.commit()
-        except Exception as cancel_db_exc:
-            logger.warning(
-                "sync_job_cancel_state_persist_failed",
-                extra={"job_id": str(job_id), "error": str(cancel_db_exc)},
-            )
         raise
     except Exception as exc:
         logger.exception(
@@ -986,36 +1059,59 @@ async def process_sync_job(
         )
         user_error = _user_facing_error(exc)
         exc_stats = getattr(exc, "stats", None)
+        superseded = False
         with SessionLocal() as db:
             repo = db.get(Repository, repository_id)
             job = db.get(SyncJob, job_id)
             if repo and job:
-                failure_stats: dict[str, Any] = {
-                    "files_scanned": len(scanned_files),
-                    "files_by_category": files_by_category,
-                }
-                if isinstance(exc_stats, dict):
-                    failure_stats.update(
-                        {k: int(v) for k, v in exc_stats.items() if isinstance(v, (int, float))}
+                is_superseded = (
+                    job.status == SyncJobStatus.COMPLETED
+                    or (
+                        job.status == SyncJobStatus.FAILED
+                        and "superseded" in (getattr(job, "error_message", None) or "").lower()
                     )
-                elif isinstance(job.stats, dict):
-                    failure_stats = {**job.stats, **failure_stats}
-
-                job.status = SyncJobStatus.FAILED
-                job.stage = SyncJobStage.FAILED.value
-                job.error_message = user_error
-                job.finished_at = datetime.now(timezone.utc)
-                job.stats = failure_stats
-                repo.sync_status = SyncStatus.FAILED
-                repo.last_sync_error = user_error[:512] if user_error else None
-                try:
-                    RepositoryRepository(db).refresh_repository_counts(repository_id)
-                except Exception as count_exc:
+                    or _has_newer_active_sync_job(db, repository_id, job)
+                )
+                if is_superseded:
+                    superseded = True
                     logger.warning(
-                        "sync_failure_count_refresh_skipped",
-                        extra={"repository_id": str(repository_id), "error": str(count_exc)},
+                        "sync_job_superseded_skipping_failure_update",
+                        extra={
+                            "repo_id": str(repository_id),
+                            "job_id": str(job_id),
+                            "job_status": str(getattr(job.status, "value", job.status)),
+                        },
                     )
-                db.commit()
+                else:
+                    failure_stats: dict[str, Any] = {
+                        "files_scanned": len(scanned_files),
+                        "files_by_category": files_by_category,
+                    }
+                    if isinstance(exc_stats, dict):
+                        failure_stats.update(
+                            {k: int(v) for k, v in exc_stats.items() if isinstance(v, (int, float))}
+                        )
+                    elif isinstance(job.stats, dict):
+                        failure_stats = {**job.stats, **failure_stats}
+
+                    job.status = SyncJobStatus.FAILED
+                    job.stage = SyncJobStage.FAILED.value
+                    job.error_message = user_error
+                    job.finished_at = datetime.now(timezone.utc)
+                    job.stats = failure_stats
+                    repo.sync_status = SyncStatus.FAILED
+                    repo.last_sync_error = user_error[:512] if user_error else None
+                    try:
+                        RepositoryRepository(db).refresh_repository_counts(repository_id)
+                    except Exception as count_exc:
+                        logger.warning(
+                            "sync_failure_count_refresh_skipped",
+                            extra={"repository_id": str(repository_id), "error": str(count_exc)},
+                        )
+                    db.commit()
+
+        if superseded:
+            return True
 
         try:
             if redis is not None and hasattr(redis, "publish"):
@@ -1323,8 +1419,13 @@ async def sync_worker_loop(
         except Exception as exc:
             logger.warning("sync_worker_github_service_init_warning", extra={"error": str(exc)})
 
-    # Initial recovery: reconcile stale jobs and re-enqueue queued jobs (deduplicated against Redis)
+    # Initial recovery: reclaim expired processing leases, reconcile stale jobs, and re-enqueue queued jobs (deduplicated against Redis)
     try:
+        await recover_stale_processing_jobs(
+            redis,
+            timeout_seconds=int(getattr(settings, "sync_job_timeout_seconds", 600)),
+            lease_ttl_seconds=int(getattr(settings, "sync_worker_lease_ttl_seconds", 60)),
+        )
         existing_job_ids = await _collect_existing_redis_job_ids(redis)
         with SessionLocal() as init_db:
             reconcile_stale_sync_jobs(init_db, timeout_seconds=300)
@@ -1350,6 +1451,8 @@ async def sync_worker_loop(
                     }
                     if getattr(pj, "commit_sha", None):
                         p_load["target_commit_sha"] = pj.commit_sha
+                    if isinstance(getattr(pj, "stats", None), dict) and pj.stats.get("force"):
+                        p_load["force"] = True
                     await redis.rpush("sync_jobs", json.dumps(p_load))
                     existing_job_ids.add(str(pj.id))
                     logger.info(
@@ -1568,41 +1671,61 @@ async def sync_worker_loop(
 
                         if cur_attempt < max_retries:
                             # Reset DB job status to QUEUED before re-enqueueing so attempt >= 2 passes atomic claim
+                            should_requeue_retry = True
                             try:
                                 with SessionLocal() as retry_db:
                                     if "job_id" in payload:
                                         retry_job = retry_db.get(SyncJob, UUID(payload["job_id"]))
-                                        if retry_job is not None and retry_job.status != SyncJobStatus.COMPLETED:
-                                            retry_job.status = SyncJobStatus.QUEUED
-                                            retry_job.stage = SyncJobStage.QUEUED.value
-                                            retry_job.finished_at = None
-                                            retry_db.commit()
+                                        if retry_job is not None:
+                                            is_superseded_retry = (
+                                                retry_job.status == SyncJobStatus.COMPLETED
+                                                or (
+                                                    retry_job.status == SyncJobStatus.FAILED
+                                                    and "superseded" in (getattr(retry_job, "error_message", None) or "").lower()
+                                                )
+                                                or _has_newer_active_sync_job(retry_db, retry_job.repository_id, retry_job)
+                                            )
+                                            if is_superseded_retry:
+                                                should_requeue_retry = False
+                                            else:
+                                                retry_job.status = SyncJobStatus.QUEUED
+                                                retry_job.stage = SyncJobStage.QUEUED.value
+                                                retry_job.finished_at = None
+                                                retry_db.commit()
                             except Exception as retry_db_exc:
                                 logger.warning(
                                     "sync_job_retry_status_reset_warning",
                                     extra={"job_id": payload.get("job_id"), "error": str(retry_db_exc)},
                                 )
 
-                            payload.pop("claimed_at", None)
-                            payload["attempt_count"] = cur_attempt + 1
-                            base_delay = float(getattr(settings, "sync_worker_retry_base_delay_seconds", 2.0))
-                            delay = min(60.0, base_delay * (2 ** (cur_attempt - 1)) + random.uniform(0.1, 0.5))
-                            payload["not_before"] = time.time() + delay
+                            if not should_requeue_retry:
+                                logger.info(
+                                    "sync_job_retry_skipped_superseded",
+                                    extra={"job_id": payload.get("job_id")},
+                                )
+                                if hasattr(redis, "lrem"):
+                                    await redis.lrem("sync_jobs:processing", 1, processing_item)
+                            else:
+                                payload.pop("claimed_at", None)
+                                payload["attempt_count"] = cur_attempt + 1
+                                base_delay = float(getattr(settings, "sync_worker_retry_base_delay_seconds", 2.0))
+                                delay = min(60.0, base_delay * (2 ** (cur_attempt - 1)) + random.uniform(0.1, 0.5))
+                                payload["not_before"] = time.time() + delay
 
-                            logger.warning(
-                                "sync_job_retry_scheduled",
-                                extra={
-                                    "job_id": payload.get("job_id"),
-                                    "next_attempt": cur_attempt + 1,
-                                    "delay_seconds": round(delay, 2),
-                                },
-                            )
-                            # Re-enqueue retry BEFORE acknowledging from processing
-                            retry_payload = json.dumps(payload)
-                            if hasattr(redis, "rpush"):
-                                await redis.rpush("sync_jobs", retry_payload)
-                            if hasattr(redis, "lrem"):
-                                await redis.lrem("sync_jobs:processing", 1, processing_item)
+                                logger.warning(
+                                    "sync_job_retry_scheduled",
+                                    extra={
+                                        "job_id": payload.get("job_id"),
+                                        "next_attempt": cur_attempt + 1,
+                                        "delay_seconds": round(delay, 2),
+                                    },
+                                )
+                                # Re-enqueue retry BEFORE acknowledging from processing
+                                retry_payload = json.dumps(payload)
+                                if hasattr(redis, "rpush"):
+                                    await redis.rpush("sync_jobs", retry_payload)
+                                if hasattr(redis, "lrem"):
+                                    await redis.lrem("sync_jobs:processing", 1, processing_item)
                         else:
                             # Retries exhausted -> Dead Letter Queue
                             payload.pop("claimed_at", None)
@@ -1620,16 +1743,25 @@ async def sync_worker_loop(
                                     if "job_id" in payload:
                                         failed_job = db.get(SyncJob, UUID(payload["job_id"]))
                                         if failed_job:
-                                            failed_job.status = SyncJobStatus.FAILED
-                                            failed_job.stage = SyncJobStage.FAILED.value
-                                            failed_job.finished_at = datetime.now(timezone.utc)
-                                            failed_job.error_message = failed_job.error_message or (
-                                                f"Sync failed after {cur_attempt} attempts."
+                                            superseded_dlq = (
+                                                failed_job.status == SyncJobStatus.COMPLETED
+                                                or (
+                                                    failed_job.status == SyncJobStatus.FAILED
+                                                    and "superseded" in (getattr(failed_job, "error_message", None) or "").lower()
+                                                )
+                                                or _has_newer_active_sync_job(db, failed_job.repository_id, failed_job)
                                             )
-                                            failed_repo = db.get(Repository, failed_job.repository_id)
-                                            if failed_repo and getattr(failed_repo, "sync_status", None) == SyncStatus.SYNCING:
-                                                failed_repo.sync_status = SyncStatus.FAILED
-                                            db.commit()
+                                            if not superseded_dlq:
+                                                failed_job.status = SyncJobStatus.FAILED
+                                                failed_job.stage = SyncJobStage.FAILED.value
+                                                failed_job.finished_at = datetime.now(timezone.utc)
+                                                failed_job.error_message = failed_job.error_message or (
+                                                    f"Sync failed after {cur_attempt} attempts."
+                                                )
+                                                failed_repo = db.get(Repository, failed_job.repository_id)
+                                                if failed_repo and getattr(failed_repo, "sync_status", None) == SyncStatus.SYNCING:
+                                                    failed_repo.sync_status = SyncStatus.FAILED
+                                                db.commit()
                             except Exception as db_err:
                                 logger.warning("sync_job_db_status_failed_warning", extra={"error": str(db_err)})
 

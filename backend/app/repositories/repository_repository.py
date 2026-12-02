@@ -150,6 +150,7 @@ class RepositoryRepository:
         user_id: uuid.UUID,
         *,
         commit_sha: Optional[str] = None,
+        force: bool = False,
     ) -> SyncJob:
         """Atomically create a QUEUED SyncJob and mark the repository SYNCING in one transaction (SYNC-008)."""
         job = SyncJob(
@@ -158,6 +159,7 @@ class RepositoryRepository:
             status=SyncJobStatus.QUEUED,
             stage=SyncJobStage.QUEUED.value,
             commit_sha=commit_sha,
+            stats={"force": True} if force else None,
         )
         try:
             self.session.add(job)
@@ -512,6 +514,7 @@ def detect_zero_chunk_synced_repositories(
             RepositoryFile.repository_id.label("repository_id"),
             func.count(RepositoryFile.id).label("actual_file_count"),
         )
+        .where(func.coalesce(RepositoryFile.size_bytes, 0) > 0)
         .group_by(RepositoryFile.repository_id)
         .subquery()
     )

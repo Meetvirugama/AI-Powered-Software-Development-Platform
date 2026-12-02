@@ -197,18 +197,59 @@ def _normalize_rel(path: str) -> str:
     return path.replace("\\", "/").strip().lstrip("/")
 
 
-def _chunks_cover_span(chunks: list[Any], start_line: int, end_line: int | None) -> bool:
-    """Return True if at least one chunk overlaps `[start_line..end_line]`."""
+def _chunks_cover_span(
+    chunks: list[Any],
+    start_line: int,
+    end_line: int | None,
+    *,
+    total_lines: int | None = None,
+) -> bool:
+    """Return True if chunks contiguously cover `[start_line..end_line]` (allowing <=2 blank lines between chunks)."""
+    intervals: list[tuple[int, int]] = []
     for c in chunks:
         s_ln = getattr(c, "start_line", None)
         e_ln = getattr(c, "end_line", None)
-        if isinstance(s_ln, int) and isinstance(e_ln, int):
-            if end_line is None:
-                if e_ln >= start_line:
-                    return True
-            elif e_ln >= start_line and s_ln <= end_line:
-                return True
-    return False
+        if isinstance(s_ln, int) and isinstance(e_ln, int) and s_ln > 0 and e_ln >= s_ln:
+            intervals.append((s_ln, e_ln))
+    if not intervals:
+        return False
+
+    intervals.sort(key=lambda pair: (pair[0], pair[1]))
+    merged: list[list[int]] = []
+    for s_ln, e_ln in intervals:
+        if not merged or s_ln > merged[-1][1] + 1:
+            merged.append([s_ln, e_ln])
+        elif e_ln > merged[-1][1]:
+            merged[-1][1] = e_ln
+
+    req_start = max(1, start_line)
+    target_end: int | None = end_line
+    if target_end is None:
+        if isinstance(total_lines, int) and total_lines > 0:
+            target_end = total_lines
+        else:
+            return any(e_ln >= req_start for _, e_ln in merged)
+    elif isinstance(total_lines, int) and total_lines > 0:
+        target_end = min(target_end, total_lines)
+
+    if target_end < req_start:
+        return any(s_ln <= req_start <= e_ln for s_ln, e_ln in merged)
+
+    overlapping = [(s_ln, e_ln) for s_ln, e_ln in merged if e_ln >= req_start and s_ln <= target_end]
+    if not overlapping:
+        return False
+
+    # Allow at most 1 uncovered leading/trailing blank line (SymbolChunker strips pure-whitespace edges)
+    if overlapping[0][0] > req_start + 1:
+        return False
+    if overlapping[-1][1] < target_end - 1:
+        return False
+
+    # Allow <= 2 blank lines between adjacent AST symbol chunks (e.g., PEP-8 spacing)
+    for (_, prev_end), (next_start, _) in zip(overlapping, overlapping[1:]):
+        if next_start - prev_end - 1 > 2:
+            return False
+    return True
 
 
 def _build_github_candidates(
@@ -856,27 +897,58 @@ class SourceResolver:
                     latency_ms=_elapsed(),
                 )
 
+            partial_db_fallback: SourceResolutionResult | None = None
             if chunks:
                 if start_line is None and end_line is None:
-                    reconstructed = redact(reconstruct_file_from_chunks(chunks))
-                    if reconstructed:
-                        actual_total = total_lines if total_lines > 0 else len(reconstructed.splitlines())
-                        return SourceResolutionResult(
-                            ok=True,
-                            repository_id=repo_uuid,
-                            file_path=file_record.path,
-                            content=reconstructed,
-                            start_line=1,
-                            end_line=max(1, actual_total),
-                            total_file_lines=actual_total,
-                            provenance="db_chunk",
-                            status="ok",
-                            file_id=file_record.id,
-                            language=getattr(file_record, "language", None),
-                            commit_sha=repo_commit_sha,
-                            ref=ref or repo_default_ref,
-                            latency_ms=_elapsed(),
+                    full_covered = total_lines <= 0 or _chunks_cover_span(
+                        chunks, 1, total_lines, total_lines=total_lines
+                    )
+                    if full_covered:
+                        reconstructed = redact(reconstruct_file_from_chunks(chunks))
+                        if reconstructed:
+                            actual_total = total_lines if total_lines > 0 else len(reconstructed.splitlines())
+                            return SourceResolutionResult(
+                                ok=True,
+                                repository_id=repo_uuid,
+                                file_path=file_record.path,
+                                content=reconstructed,
+                                start_line=1,
+                                end_line=max(1, actual_total),
+                                total_file_lines=actual_total,
+                                provenance="db_chunk",
+                                status="ok",
+                                file_id=file_record.id,
+                                language=getattr(file_record, "language", None),
+                                commit_sha=repo_commit_sha,
+                                ref=ref or repo_default_ref,
+                                latency_ms=_elapsed(),
+                            )
+                    else:
+                        min_chunk_start = min((getattr(c, "start_line", 1) or 1) for c in chunks)
+                        max_chunk_end = max((getattr(c, "end_line", 0) or 0) for c in chunks)
+                        contiguous_prefix = max_chunk_end >= min_chunk_start > 0 and _chunks_cover_span(
+                            chunks, min_chunk_start, max_chunk_end, total_lines=max_chunk_end
                         )
+                        if contiguous_prefix:
+                            reconstructed = redact(reconstruct_file_from_chunks(chunks))
+                            if reconstructed:
+                                rec_lines = len(reconstructed.splitlines())
+                                partial_db_fallback = SourceResolutionResult(
+                                    ok=True,
+                                    repository_id=repo_uuid,
+                                    file_path=file_record.path,
+                                    content=reconstructed,
+                                    start_line=1,
+                                    end_line=max(1, rec_lines),
+                                    total_file_lines=rec_lines,
+                                    provenance="db_chunk",
+                                    status="ok",
+                                    file_id=file_record.id,
+                                    language=getattr(file_record, "language", None),
+                                    commit_sha=repo_commit_sha,
+                                    ref=ref or repo_default_ref,
+                                    latency_ms=_elapsed(),
+                                )
                 else:
                     req_start = start_line or 1
                     req_end = end_line if end_line is not None else (total_lines if total_lines > 0 else None)
@@ -885,7 +957,12 @@ class SourceResolver:
                         if (req_end is not None and total_lines > 0)
                         else req_end
                     )
-                    if _chunks_cover_span(chunks, req_start, target_end):
+                    if _chunks_cover_span(
+                        chunks,
+                        req_start,
+                        target_end,
+                        total_lines=total_lines if total_lines > 0 else None,
+                    ):
                         reconstructed = redact(
                             reconstruct_file_from_chunks(
                                 chunks,
@@ -918,6 +995,8 @@ class SourceResolver:
                             )
 
         # 7. Authorized GitHub fallback
+        if "partial_db_fallback" not in locals():
+            partial_db_fallback = None
         display_path = getattr(file_record, "path", None) or safe_path
         if not allow_github_fallback:
             if file_record is not None:
@@ -981,8 +1060,9 @@ class SourceResolver:
                 )
             except APIError as api_exc:
                 last_api_error = api_exc
+                msg_lower = (api_exc.message or "").lower()
                 if api_exc.status_code == 404:
-                    if "do not have access" in (api_exc.message or "").lower():
+                    if "do not have access" in msg_lower:
                         return SourceResolutionResult(
                             ok=False,
                             repository_id=repo_uuid,
@@ -990,6 +1070,17 @@ class SourceResolver:
                             file_id=getattr(file_record, "id", None),
                             provenance="none",
                             status="unauthorized",
+                            error_message=api_exc.message,
+                            latency_ms=_elapsed(),
+                        )
+                    if "installation not found" in msg_lower:
+                        return SourceResolutionResult(
+                            ok=False,
+                            repository_id=repo_uuid,
+                            file_path=candidate,
+                            file_id=getattr(file_record, "id", None),
+                            provenance="none",
+                            status="github_auth_failed",
                             error_message=api_exc.message,
                             latency_ms=_elapsed(),
                         )
@@ -1015,6 +1106,16 @@ class SourceResolver:
                     or "credentials are not configured" in msg_lower
                     or "do not have access" in msg_lower
                 )
+                if partial_db_fallback is not None:
+                    logger.warning(
+                        "source_resolver_partial_db_fallback_used",
+                        extra={
+                            "repository_id": str(repo_uuid),
+                            "file_path": candidate,
+                            "github_error": api_exc.message,
+                        },
+                    )
+                    return partial_db_fallback
                 return SourceResolutionResult(
                     ok=False,
                     repository_id=repo_uuid,
@@ -1026,6 +1127,12 @@ class SourceResolver:
                     latency_ms=_elapsed(),
                 )
             except TimeoutError:
+                if partial_db_fallback is not None:
+                    logger.warning(
+                        "source_resolver_partial_db_fallback_used",
+                        extra={"repository_id": str(repo_uuid), "file_path": candidate, "github_error": "timeout"},
+                    )
+                    return partial_db_fallback
                 return SourceResolutionResult(
                     ok=False,
                     repository_id=repo_uuid,
@@ -1037,6 +1144,12 @@ class SourceResolver:
                     latency_ms=_elapsed(),
                 )
             except Exception as exc:  # noqa: BLE001
+                if partial_db_fallback is not None:
+                    logger.warning(
+                        "source_resolver_partial_db_fallback_used",
+                        extra={"repository_id": str(repo_uuid), "file_path": candidate, "github_error": str(exc)},
+                    )
+                    return partial_db_fallback
                 return SourceResolutionResult(
                     ok=False,
                     repository_id=repo_uuid,
@@ -1146,14 +1259,20 @@ class SourceResolver:
                 provenance="github_fallback",
                 status="ok",
                 file_id=getattr(file_record, "id", None),
-                language=resp.language or getattr(file_record, "language", None),
-                commit_sha=resp.commit_sha,
-                ref=resp.ref,
-                from_cache=resp.from_cache,
+                language=getattr(resp, "language", None) or getattr(file_record, "language", None),
+                commit_sha=getattr(resp, "commit_sha", None) or getattr(resp, "sha", None),
+                ref=getattr(resp, "ref", None),
+                from_cache=bool(getattr(resp, "from_cache", False)),
                 latency_ms=_elapsed(),
             )
 
         # All candidates returned 404
+        if partial_db_fallback is not None:
+            logger.warning(
+                "source_resolver_partial_db_fallback_used",
+                extra={"repository_id": str(repo_uuid), "file_path": display_path, "github_error": "404"},
+            )
+            return partial_db_fallback
         err_detail = (
             last_api_error.message
             if last_api_error is not None

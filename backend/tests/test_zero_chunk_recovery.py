@@ -416,3 +416,45 @@ def test_recovery_execute_uses_force_and_skips_when_live_chunks_exist_on_refresh
             assert reloaded_healthy.chunk_count == 2
     finally:
         engine.dispose()
+
+
+def test_detect_zero_chunk_synced_repositories_ignores_zero_byte_files() -> None:
+    from scripts.recover_zero_chunk_repos import ZERO_CHUNK_SYNCED_REPOS_SQL
+
+    assert "COALESCE(rf.size_bytes, 0) > 0" in ZERO_CHUNK_SYNCED_REPOS_SQL
+
+    engine, session_factory = _make_sqlite_session_factory()
+    try:
+        with session_factory() as db:
+            user, inst = _seed_user(db)
+            repo_zero_only = Repository(
+                id=uuid4(),
+                user_id=user.id,
+                installation_id=inst.id,
+                github_repo_id=str(uuid4().int % 1_000_000_000),
+                owner="test-org",
+                name="zero-byte-only",
+                default_branch="main",
+                sync_status=SyncStatus.SYNCED,
+                file_count=1,
+                chunk_count=0,
+            )
+            db.add(repo_zero_only)
+            db.flush()
+            db.add(
+                RepositoryFile(
+                    id=uuid4(),
+                    repository_id=repo_zero_only.id,
+                    path="src/__init__.py",
+                    language="python",
+                    size_bytes=0,
+                    line_count=0,
+                    content_hash="empty-file-hash",
+                )
+            )
+            db.commit()
+
+            found = detect_zero_chunk_synced_repositories(db)
+            assert found == []
+    finally:
+        engine.dispose()

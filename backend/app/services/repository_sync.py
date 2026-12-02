@@ -128,8 +128,11 @@ class RedisSyncJobQueue:
         job: SyncJob,
         repository: Repository,
         target_commit_sha: str | None = None,
+        force: bool = False,
     ) -> None:
         commit_sha = target_commit_sha or getattr(job, "commit_sha", None)
+        job_stats = getattr(job, "stats", None)
+        is_forced = bool(force or (isinstance(job_stats, dict) and job_stats.get("force")))
         payload: dict[str, Any] = {
             "job_id": str(job.id),
             "repository_id": str(repository.id),
@@ -143,6 +146,8 @@ class RedisSyncJobQueue:
         }
         if commit_sha:
             payload["target_commit_sha"] = commit_sha
+        if is_forced:
+            payload["force"] = True
         self.redis.rpush(self.queue_name, json.dumps(payload))
 
 
@@ -170,21 +175,25 @@ class RepositorySyncService:
         job: SyncJob,
         repository: Repository,
         target_commit_sha: str | None,
+        force: bool = False,
     ) -> None:
         enqueue_fn = self.queue.enqueue
-        if target_commit_sha:
-            try:
-                sig = inspect.signature(enqueue_fn)
-                params = sig.parameters
-                accepts_sha = "target_commit_sha" in params or any(
-                    p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
-                )
-            except (TypeError, ValueError):
-                accepts_sha = False
-            if accepts_sha:
-                enqueue_fn(job, repository, target_commit_sha=target_commit_sha)
-                return
-        enqueue_fn(job, repository)
+        try:
+            sig = inspect.signature(enqueue_fn)
+            params = sig.parameters
+            has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+            accepts_sha = "target_commit_sha" in params or has_var_kw
+            accepts_force = "force" in params or has_var_kw
+        except (TypeError, ValueError):
+            accepts_sha = False
+            accepts_force = False
+
+        kwargs: dict[str, Any] = {}
+        if target_commit_sha and accepts_sha:
+            kwargs["target_commit_sha"] = target_commit_sha
+        if force and accepts_force:
+            kwargs["force"] = True
+        enqueue_fn(job, repository, **kwargs)
 
     def request_sync(
         self,
@@ -251,14 +260,17 @@ class RepositorySyncService:
                 repository.id,
                 user_id,
                 commit_sha=target_commit_sha,
+                force=force,
             )
         else:
             job = self.repositories.create_sync_job(repository.id, user_id)
             if target_commit_sha and hasattr(job, "commit_sha") and getattr(job, "commit_sha", None) is None:
                 job.commit_sha = target_commit_sha
+            if force and hasattr(job, "stats") and getattr(job, "stats", None) is None:
+                job.stats = {"force": True}
 
         try:
-            self._enqueue_job(job, repository, target_commit_sha)
+            self._enqueue_job(job, repository, target_commit_sha, force=force)
         except Exception as exc:
             # The persisted job is useful for operations/debugging, but it must
             # not look runnable when no worker can receive it.

@@ -91,18 +91,25 @@ def _collect_scanner_availability() -> dict[str, bool]:
 
 def _collect_worker_heartbeat_keys(redis_client: Any) -> list[Any]:
     """Prefer non-blocking Redis SCAN (scan_iter) with safe keys() fallback for test doubles."""
+    import logging
+
+    health_log = logging.getLogger(__name__)
     scan_iter_fn = getattr(redis_client, "scan_iter", None)
     if callable(scan_iter_fn):
-        raw_scan = scan_iter_fn(match="worker:heartbeat:*", count=100)
-        if not type(raw_scan).__module__.startswith("unittest.mock") and hasattr(raw_scan, "__iter__"):
-            return list(raw_scan)
+        try:
+            raw_scan = scan_iter_fn(match="worker:heartbeat:*", count=100)
+            if not type(raw_scan).__module__.startswith("unittest.mock") and hasattr(raw_scan, "__iter__"):
+                return list(raw_scan)
+        except Exception as exc:
+            health_log.warning("health_redis_scan_iter_fallback", extra={"error": str(exc)})
     keys_fn = getattr(redis_client, "keys", None)
-    if callable(keys_fn) and (
-        not callable(scan_iter_fn) or type(redis_client).__module__.startswith("unittest.mock")
-    ):
-        raw_keys = keys_fn("worker:heartbeat:*")
-        if isinstance(raw_keys, (list, tuple, set)):
-            return list(raw_keys)
+    if callable(keys_fn):
+        try:
+            raw_keys = keys_fn("worker:heartbeat:*")
+            if isinstance(raw_keys, (list, tuple, set)):
+                return list(raw_keys)
+        except Exception as exc:
+            health_log.warning("health_redis_keys_fallback_failed", extra={"error": str(exc)})
     return []
 
 

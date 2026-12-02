@@ -286,7 +286,17 @@ async def _execute_detect_bugs_pipeline(
                         extra_static_raw.append(cand.to_dict())
                     disc_analyzers = getattr(discovery_svc, "analyzers_run", None)
                     if callable(disc_analyzers):
-                        analyzers_run.extend(list(disc_analyzers(resolved.target.path)))
+                        import inspect as _inspect
+
+                        sig_params = _inspect.signature(disc_analyzers).parameters
+                        disc_kwargs: dict[str, Any] = {}
+                        if "language" in sig_params:
+                            disc_kwargs["language"] = getattr(resolved.file_record, "language", None)
+                        if "scan_mode" in sig_params:
+                            disc_kwargs["scan_mode"] = getattr(payload, "scan_mode", "standard")
+                        if "changed_files" in sig_params:
+                            disc_kwargs["changed_files"] = list(getattr(payload, "changed_files", None) or [])
+                        analyzers_run.extend(list(disc_analyzers(resolved.target.path, **disc_kwargs)))
                     elif isinstance(disc_analyzers, (list, tuple, set)):
                         analyzers_run.extend(list(disc_analyzers))
                     else:

@@ -386,3 +386,91 @@ async def test_mock_db_fast_path_preserved_in_explain_and_code_review() -> None:
         object(),
     )
     assert rev_res.target.path == "src/app.py"
+
+
+@pytest.mark.asyncio
+async def test_explain_surfaces_503_when_github_auth_fails_for_chunkless_file_in_synced_repo(
+    db_session: Session,
+    test_user: User,
+) -> None:
+    from app.models.code_chunk import CodeChunk
+
+    repo, existing_files = _seed_chunkless_repo(
+        db_session,
+        test_user,
+        file_paths=("src/indexed.py", "src/unchunked_file.py"),
+    )
+    vec = [1.0 / (768 ** 0.5)] * 768
+    db_session.add(
+        CodeChunk(
+            id=uuid4(),
+            repository_id=repo.id,
+            file_id=existing_files[0].id,
+            content="def ok(): return 1",
+            token_count=4,
+            embedding=vec,
+            start_line=1,
+            end_line=1,
+            content_hash="indexed-chunk-1",
+        )
+    )
+    db_session.commit()
+
+    gh_auth_fail = SimpleNamespace(
+        get_file_content=AsyncMock(
+            side_effect=APIError(404, ErrorCode.NOT_FOUND, "GitHub App installation not found.")
+        )
+    )
+    req = ExplainCodeRequest(target=AnalysisTarget(type="file", path="src/unchunked_file.py"))
+    with pytest.raises(APIError) as exc_info:
+        await resolve_target_and_build_context_async(
+            repo.id,
+            repo,
+            req,
+            db_session,
+            user_id=test_user.id,
+            github_source_service=gh_auth_fail,
+        )
+    assert exc_info.value.status_code == 503
+    assert "installation not found" in (exc_info.value.message or "").lower()
+
+
+def test_bugs_endpoint_passes_language_and_change_mode_to_discovery_analyzers_run(
+    client: TestClient,
+    db_session: Session,
+    test_user: User,
+    auth_headers: dict[str, str],
+) -> None:
+    from app.models.code_chunk import CodeChunk
+
+    repo, files = _seed_chunkless_repo(db_session, test_user, file_paths=("src/risky.py",))
+    files[0].line_count = 2
+    vec = [1.0 / (768 ** 0.5)] * 768
+    db_session.add(
+        CodeChunk(
+            id=uuid4(),
+            repository_id=repo.id,
+            file_id=files[0].id,
+            content="def compute(x):\n    return x + 1",
+            token_count=8,
+            embedding=vec,
+            start_line=1,
+            end_line=2,
+            content_hash="risky-chunk-1",
+        )
+    )
+    db_session.commit()
+
+    resp = client.post(
+        f"/api/v1/repositories/{repo.id}/detect-bugs",
+        json={
+            "target": {"type": "file", "path": "src/risky.py"},
+            "include_ai": False,
+            "scan_mode": "change",
+            "changed_files": ["src/risky.py"],
+        },
+        headers=auth_headers,
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert "ChangeRiskAnalyzer" in (body.get("analyzers_run") or [])

@@ -602,3 +602,212 @@ def test_explorer_endpoint_uses_source_resolver_and_repository_readiness(
         headers={"Authorization": f"Bearer {other_token}"},
     )
     assert res_denied.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_partial_and_gapped_chunks_fall_back_to_github_and_installation_404_is_auth_failed(
+    db_session: Session,
+    test_user: User,
+) -> None:
+    from types import SimpleNamespace
+    from app.core.errors import APIError, ErrorCode
+    from app.models.code_chunk import CodeChunk
+    from app.models.repository_file import RepositoryFile
+    from app.services.source_resolver import SourceResolver
+
+    inst = GitHubInstallation(
+        id=uuid4(),
+        user_id=test_user.id,
+        installation_id="inst-partial-1",
+        account_login=test_user.login,
+        permissions={"contents": "read"},
+    )
+    db_session.add(inst)
+    db_session.flush()
+
+    repo = Repository(
+        id=uuid4(),
+        user_id=test_user.id,
+        installation_id=inst.id,
+        github_repo_id="gh-partial-1",
+        owner=test_user.login,
+        name="partial-chunk-repo",
+        default_branch="main",
+        sync_status=SyncStatus.SYNCED,
+        last_indexed_commit_sha="b" * 40,
+    )
+    db_session.add(repo)
+    db_session.flush()
+
+    vec = [1.0 / (768 ** 0.5)] * 768
+
+    # 1. File with 5 lines on disk, only lines 1-2 persisted as chunks
+    partial_file = RepositoryFile(
+        id=uuid4(),
+        repository_id=repo.id,
+        path="src/partial_only.py",
+        language="python",
+        size_bytes=80,
+        line_count=5,
+        content_hash="partial-hash-1",
+    )
+    db_session.add(partial_file)
+    db_session.flush()
+    db_session.add(
+        CodeChunk(
+            id=uuid4(),
+            repository_id=repo.id,
+            file_id=partial_file.id,
+            content="line1 = 1\nline2 = 2",
+            token_count=6,
+            embedding=vec,
+            start_line=1,
+            end_line=2,
+            content_hash="partial-chunk-1",
+        )
+    )
+
+    # 2. File with a 7-line gap between chunks [1..2] and [10..12]
+    gapped_file = RepositoryFile(
+        id=uuid4(),
+        repository_id=repo.id,
+        path="src/gapped_only.py",
+        language="python",
+        size_bytes=160,
+        line_count=12,
+        content_hash="gapped-hash-1",
+    )
+    db_session.add(gapped_file)
+    db_session.flush()
+    db_session.add_all(
+        [
+            CodeChunk(
+                id=uuid4(),
+                repository_id=repo.id,
+                file_id=gapped_file.id,
+                content="def a():\n    return 1",
+                token_count=6,
+                embedding=vec,
+                start_line=1,
+                end_line=2,
+                content_hash="gap-chunk-1",
+            ),
+            CodeChunk(
+                id=uuid4(),
+                repository_id=repo.id,
+                file_id=gapped_file.id,
+                content="def b():\n    return 2\n    # end",
+                token_count=8,
+                embedding=vec,
+                start_line=10,
+                end_line=12,
+                content_hash="gap-chunk-2",
+            ),
+        ]
+    )
+
+    # 3. File with normal PEP-8 2-blank-line spacing between [1..2] and [5..6]
+    pep8_file = RepositoryFile(
+        id=uuid4(),
+        repository_id=repo.id,
+        path="src/pep8_ok.py",
+        language="python",
+        size_bytes=60,
+        line_count=6,
+        content_hash="pep8-hash-1",
+    )
+    db_session.add(pep8_file)
+    db_session.flush()
+    db_session.add_all(
+        [
+            CodeChunk(
+                id=uuid4(),
+                repository_id=repo.id,
+                file_id=pep8_file.id,
+                content="def one():\n    return 1",
+                token_count=5,
+                embedding=vec,
+                start_line=1,
+                end_line=2,
+                content_hash="pep8-chunk-1",
+            ),
+            CodeChunk(
+                id=uuid4(),
+                repository_id=repo.id,
+                file_id=pep8_file.id,
+                content="def two():\n    return 2",
+                token_count=5,
+                embedding=vec,
+                start_line=5,
+                end_line=6,
+                content_hash="pep8-chunk-2",
+            ),
+        ]
+    )
+    db_session.commit()
+
+    full_5_lines = "line1 = 1\nline2 = 2\nline3 = 3\nline4 = 4\nline5 = 5"
+    full_12_lines = "\n".join(f"line_{i} = {i}" for i in range(1, 13))
+
+    async def _fake_get_file_content(*, repository_id, user_id, request):
+        if request.path == "src/partial_only.py":
+            return SimpleNamespace(
+                content=full_5_lines,
+                path=request.path,
+                sha="b" * 40,
+                commit_sha="b" * 40,
+                ref=request.ref,
+                is_binary=False,
+                language="python",
+                from_cache=False,
+            )
+        if request.path == "src/gapped_only.py":
+            return SimpleNamespace(
+                content=full_12_lines,
+                path=request.path,
+                sha="b" * 40,
+                commit_sha="b" * 40,
+                ref=request.ref,
+                is_binary=False,
+                language="python",
+                from_cache=False,
+            )
+        if request.path == "src/missing_inst.py":
+            raise APIError(404, ErrorCode.NOT_FOUND, "GitHub App installation not found.")
+        raise AssertionError(f"Unexpected GitHub fallback for {request.path}")
+
+    gh_service = SimpleNamespace(get_file_content=AsyncMock(side_effect=_fake_get_file_content))
+    resolver = SourceResolver(db_session, github_source_service=gh_service)
+
+    # Full-file read on partial chunks must fall back to GitHub
+    full_partial = await resolver.read(repo.id, "src/partial_only.py", user_id=test_user.id)
+    assert full_partial.ok is True
+    assert full_partial.provenance == "github_fallback"
+    assert "line5 = 5" in full_partial.content
+
+    # Range extending beyond covered tail [1..5] must fall back to GitHub
+    span_partial = await resolver.read(repo.id, "src/partial_only.py", start_line=1, end_line=5, user_id=test_user.id)
+    assert span_partial.ok is True
+    assert span_partial.provenance == "github_fallback"
+    assert "line4 = 4" in span_partial.content
+
+    # Range [1..2] strictly covered by DB chunk can stay on db_chunk
+    covered_head = await resolver.read(repo.id, "src/partial_only.py", start_line=1, end_line=2, user_id=test_user.id)
+    assert covered_head.ok is True
+    assert covered_head.provenance == "db_chunk"
+
+    # Range [1..12] spanning 7-line missing gap must fall back to GitHub
+    gapped_read = await resolver.read(repo.id, "src/gapped_only.py", start_line=1, end_line=12, user_id=test_user.id)
+    assert gapped_read.ok is True
+    assert gapped_read.provenance == "github_fallback"
+    assert "line_6 = 6" in gapped_read.content
+
+    # PEP-8 2-blank-line file stays fast on db_chunk
+    pep8_read = await resolver.read(repo.id, "src/pep8_ok.py", user_id=test_user.id)
+    assert pep8_read.ok is True
+    assert pep8_read.provenance == "db_chunk"
+
+    # 404 "GitHub App installation not found." must map to github_auth_failed, not file_not_found
+    auth_err = await resolver.read(repo.id, "src/missing_inst.py", user_id=test_user.id)
+    assert auth_err.ok is False
+    assert auth_err.status == "github_auth_failed"

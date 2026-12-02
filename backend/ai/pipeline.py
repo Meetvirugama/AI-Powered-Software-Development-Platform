@@ -24,6 +24,7 @@ team_rules.md rules enforced:
 
 from __future__ import annotations
 
+import asyncio
 import difflib
 import inspect
 import json
@@ -1214,13 +1215,22 @@ class RAGPipeline:
 
             repo_row = None
             if callable(db) and not hasattr(db, "execute"):
-                candidate = db()
-                if hasattr(candidate, "__aenter__"):
-                    async with candidate as s:
-                        repo_row = await _fetch_repo(s)
+                factory_cls = getattr(db, "class_", None)
+                if factory_cls is not None and not hasattr(factory_cls, "__aenter__"):
+                    def _run_sync_state() -> Any:
+                        with db() as s:
+                            r_res = s.execute(select(DBRepo.sync_status, DBRepo.last_sync_error).where(DBRepo.id == repo_uuid))
+                            return r_res.first()
+
+                    repo_row = await asyncio.to_thread(_run_sync_state)
                 else:
-                    with candidate as s:
-                        repo_row = await _fetch_repo(s)
+                    candidate = db()
+                    if hasattr(candidate, "__aenter__"):
+                        async with candidate as s:
+                            repo_row = await _fetch_repo(s)
+                    else:
+                        with candidate as s:
+                            repo_row = await _fetch_repo(s)
             elif hasattr(db, "execute"):
                 repo_row = await _fetch_repo(db)
 
@@ -1532,14 +1542,39 @@ class RAGPipeline:
             rows: list[Any] = []
             if session_factory is not None:
                 sf: Any = session_factory
-                async with sf() as s:
-                    res: Any = await s.execute(stmt)
-                    scalars_fn: Any = getattr(res, "scalars", None)
-                    if callable(scalars_fn):
-                        sc: Any = scalars_fn()
-                        rows = list(sc.all())
-                    elif hasattr(res, "all"):
-                        rows = list(res.all())
+                factory_cls = getattr(sf, "class_", None)
+                if factory_cls is not None and not hasattr(factory_cls, "__aenter__"):
+                    def _run_sync_files() -> list[Any]:
+                        with sf() as s:
+                            r = s.execute(stmt)
+                            sc_fn = getattr(r, "scalars", None)
+                            if callable(sc_fn):
+                                return list(sc_fn().all())
+                            if hasattr(r, "all"):
+                                return list(r.all())
+                            return []
+
+                    rows = await asyncio.to_thread(_run_sync_files)
+                else:
+                    candidate = sf()
+                    if hasattr(candidate, "__aenter__"):
+                        async with candidate as s:
+                            exec_fn = s.execute
+                            res = await exec_fn(stmt) if inspect.iscoroutinefunction(exec_fn) else exec_fn(stmt)
+                            scalars_fn: Any = getattr(res, "scalars", None)
+                            if callable(scalars_fn):
+                                rows = list(scalars_fn().all())
+                            elif hasattr(res, "all"):
+                                rows = list(res.all())
+                    else:
+                        with candidate as s:
+                            exec_fn = s.execute
+                            res = await exec_fn(stmt) if inspect.iscoroutinefunction(exec_fn) else exec_fn(stmt)
+                            scalars_fn = getattr(res, "scalars", None)
+                            if callable(scalars_fn):
+                                rows = list(scalars_fn().all())
+                            elif hasattr(res, "all"):
+                                rows = list(res.all())
             elif session is not None and hasattr(session, "execute"):
                 sess: Any = session
                 execute_fn: Any = sess.execute
