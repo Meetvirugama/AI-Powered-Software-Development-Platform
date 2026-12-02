@@ -116,16 +116,17 @@ class TestCitationPathAndSpanPrimitives:
 class TestGroundingValidator:
 
     @pytest.mark.asyncio
-    async def test_empty_sources_returned_unchanged(self, repo_id):
-        """Answer with no sources passes through without any DB calls."""
+    async def test_empty_sources_completed_answer_fails_closed(self, repo_id):
+        """Completed answer with no sources fails closed instead of passing unsupported prose."""
         validator = GroundingValidator()  # no db needed
         answer = _answer(sources=[])
 
         result = await validator.validate_sources(answer, repo_id)
 
-        assert result.answer == answer.answer
+        assert result.answer != answer.answer
         assert result.sources == []
-        assert result.confidence == "high"
+        assert result.confidence == "low"
+        assert result.status == "no_match"
 
     @pytest.mark.asyncio
     async def test_all_sources_grounded_kept(self, repo_id):
@@ -263,6 +264,8 @@ class TestGroundingValidator:
 
         assert result.sources == []
         assert result.confidence == "low"
+        assert result.status == "no_match"
+        assert result.answer != answer.answer
 
 
 # Unit tests for Dev Day 4 — GroundingValidator DB integration.
@@ -567,3 +570,91 @@ class TestChunkSpanValidation:
         assert res_ok.reason == "ok_github_fallback"
         assert res_bad.grounded is False
         assert res_bad.reason == "line_range_not_in_retrieved_context"
+
+
+
+class TestFailClosedPolicy:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "status",
+        ["no_match", "index_not_ready", "retrieval_degraded", "invalid_output", "timeout"],
+    )
+    async def test_deterministic_non_completed_no_evidence_responses_preserved(self, repo_id, status):
+        validator = GroundingValidator()
+        answer = RepositoryAnswer(
+            answer="Deterministic system no-evidence response.",
+            sources=[],
+            confidence="low",
+            status=status,
+            agent_metadata={"mode": "agentic"},
+        )
+
+        result = await validator.validate_sources(answer, repo_id)
+
+        assert result.answer == answer.answer
+        assert result.sources == []
+        assert result.confidence == "low"
+        assert result.status == status
+        assert result.agent_metadata == {"mode": "agentic"}
+
+    @pytest.mark.asyncio
+    async def test_all_citations_outside_retrieved_span_discard_prose_and_fail_closed(
+        self, db_repo_id, grounding_db_session
+    ):
+        validator = GroundingValidator(db_session=grounding_db_session)
+        chunks = [_chunk("src/auth.py", 1, 10)]
+        answer = RepositoryAnswer(
+            answer="The verify_token function sets up RS256 verification on lines 40-50.",
+            sources=[_db_source("src/auth.py", start=40, end=50)],
+            confidence="high",
+            status="completed",
+        )
+
+        with patch("app.repositories.repository_files.get_file_by_path", return_value=SimpleNamespace(line_count=100)):
+            result = await validator.validate_sources(answer, db_repo_id, retrieved_chunks=chunks)
+
+        assert result.sources == []
+        assert result.confidence == "low"
+        assert result.status == "no_match"
+        assert "verify_token" not in result.answer
+
+    @pytest.mark.asyncio
+    async def test_missing_repository_fails_closed_for_completed_answer(self, db_repo_id):
+        validator = GroundingValidator(db_session=None)
+        validator._db = object()  # non-Mock object whose _repository_exists returns False
+        answer = RepositoryAnswer(
+            answer="Claimed repository code behavior.",
+            sources=[_db_source("src/auth.py", start=1, end=10)],
+            confidence="high",
+            status="completed",
+        )
+
+        result = await validator.validate_sources(answer, db_repo_id)
+
+        assert result.sources == []
+        assert result.confidence == "low"
+        assert result.status == "no_match"
+        assert "Claimed repository code behavior" not in result.answer
+
+    @pytest.mark.asyncio
+    async def test_mixed_valid_and_invalid_citations_keeps_completed_answer_and_valid_sources(
+        self, db_repo_id, grounding_db_session
+    ):
+        validator = GroundingValidator(db_session=grounding_db_session)
+        chunks = [_chunk("src/auth.py", 1, 20)]
+        valid = _db_source("src/auth.py", start=5, end=15)
+        invalid = _db_source("src/auth.py", start=40, end=50)
+        answer = RepositoryAnswer(
+            answer="Authentication logic is in src/auth.py.",
+            sources=[valid, invalid],
+            confidence="high",
+            status="completed",
+        )
+
+        with patch("app.repositories.repository_files.get_file_by_path", return_value=SimpleNamespace(line_count=100)):
+            result = await validator.validate_sources(answer, db_repo_id, retrieved_chunks=chunks)
+
+        assert result.status == "completed"
+        assert result.sources == [valid]
+        assert result.confidence == "medium"
+        assert result.answer == answer.answer

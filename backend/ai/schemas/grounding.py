@@ -44,6 +44,7 @@ from ai.schemas.output import RepositoryAnswer, SourceReference
 logger = logging.getLogger(__name__)
 
 __all__ = [
+    "DEFAULT_NO_EVIDENCE_ANSWER",
     "GroundingResult",
     "GroundingValidator",
     "citation_paths_match",
@@ -51,6 +52,8 @@ __all__ = [
     "normalize_citation_path",
     "spans_overlap",
 ]
+
+DEFAULT_NO_EVIDENCE_ANSWER = "No relevant code found in this repository for your question."
 
 
 def is_unsafe_citation_path(path: str | None) -> bool:
@@ -234,15 +237,24 @@ class GroundingValidator:
         """
         Check every source in ``answer.sources`` against the repository database.
 
-        Returns a new RepositoryAnswer with only grounded sources and adjusted confidence.
-        Never allows an unverified answer to appear verified.
+        Fails closed for completed repository answers with no surviving grounded
+        citations, while preserving deterministic non-completed system responses.
         """
+        answer_status = getattr(answer, "status", "completed")
+        is_completed = answer_status == "completed"
+
         if not answer.sources:
-            logger.debug(
-                "grounding_skipped",
-                extra={"reason": "no_sources", "repo_id": str(repository_id)},
+            if not is_completed:
+                logger.debug(
+                    "grounding_skipped_non_completed",
+                    extra={"reason": "no_sources", "status": answer_status, "repo_id": str(repository_id)},
+                )
+                return answer
+            logger.warning(
+                "grounding_failed_closed_no_sources",
+                extra={"repo_id": str(repository_id)},
             )
-            return answer
+            return self._fail_closed_no_evidence(answer)
 
         # Fail-closed check: verify repository exists before validating file citations
         if self._db is not None:
@@ -252,11 +264,13 @@ class GroundingValidator:
                     "grounding_repository_not_found",
                     extra={"repo_id": str(repository_id)},
                 )
+                if is_completed:
+                    return self._fail_closed_no_evidence(answer)
                 return RepositoryAnswer(
                     answer=answer.answer,
                     sources=[],
                     confidence="low",
-                    status=answer.status,
+                    status=answer_status,
                     agent_metadata=getattr(answer, "agent_metadata", None),
                 )
 
@@ -291,11 +305,24 @@ class GroundingValidator:
                 },
             )
 
+        if total > 0 and len(grounded) == 0:
+            if is_completed:
+                logger.warning(
+                    "grounding_failed_closed_all_ungrounded",
+                    extra={"repo_id": str(repository_id), "total_sources": total},
+                )
+                return self._fail_closed_no_evidence(answer)
+            return RepositoryAnswer(
+                answer=answer.answer,
+                sources=[],
+                confidence="low",
+                status=answer_status,
+                agent_metadata=getattr(answer, "agent_metadata", None),
+            )
+
         # Determine new confidence
         new_confidence = answer.confidence
-        if total > 0 and len(grounded) == 0:
-            new_confidence = "low"
-        elif ungrounded_ratio > 0.5:
+        if ungrounded_ratio > 0.5:
             new_confidence = "low"
             logger.warning(
                 "confidence_downgraded_low",
@@ -318,7 +345,18 @@ class GroundingValidator:
             answer=answer.answer,
             sources=[r.source for r in grounded],
             confidence=new_confidence,
-            status=answer.status,
+            status=answer_status,
+            agent_metadata=getattr(answer, "agent_metadata", None),
+        )
+
+    @staticmethod
+    def _fail_closed_no_evidence(answer: RepositoryAnswer) -> RepositoryAnswer:
+        """Return a bounded low-confidence no-evidence response discarding unsupported prose."""
+        return RepositoryAnswer(
+            answer=DEFAULT_NO_EVIDENCE_ANSWER,
+            sources=[],
+            confidence="low",
+            status="no_match",
             agent_metadata=getattr(answer, "agent_metadata", None),
         )
 
