@@ -831,7 +831,20 @@ async def test_commit4_rag_pipeline_defaults_and_output_reservation_from_setting
     from app.core.config import get_settings
 
     settings = get_settings()
-    repo_id = uuid4()
+    _, seeded_repo = _seed_bench_repo(db_session, name="defaults-test-repo")
+    repo_id = seeded_repo.id
+    db_session.add(
+        DBRepoFile(
+            id=uuid4(),
+            repository_id=repo_id,
+            path="src/auth.py",
+            language="Python",
+            size_bytes=64,
+            line_count=10,
+            content_hash="hash_auth_py_file",
+        )
+    )
+    db_session.commit()
 
     retriever = AsyncMock()
     retriever.retrieve.return_value = [
