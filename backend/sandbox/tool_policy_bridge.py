@@ -567,8 +567,9 @@ class WorkspaceToolPolicyBridge:
             return ToolResult(success=False, error=redact(f"Tool execution failed: {exc}"))
 
 
-# Explicitly mark execute_tool as policy-guarded because WorkspaceToolPolicyBridge enforces strict policies
-WorkspaceToolPolicyBridge.execute_tool._is_policy_guarded = True
+# Explicitly mark execute_tool handler signature style (accepts request + agent_state)
+# without bypassing ToolRouter command validation or TaintPolicyEngine authorization.
+WorkspaceToolPolicyBridge.execute_tool._accepts_request_context = True
 
 
 CANONICAL_TOOL_METADATA: dict[str, dict[str, Any]] = {

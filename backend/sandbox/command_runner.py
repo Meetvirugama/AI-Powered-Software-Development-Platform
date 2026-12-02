@@ -47,6 +47,45 @@ FORBIDDEN_SANDBOX_GIT_SUBCOMMANDS: tuple[str, ...] = (
     "remote",
     "clone",
 )
+
+SAFE_HOST_ENV_KEYS: frozenset[str] = frozenset({
+    "PATH",
+    "SYSTEMROOT",
+    "SYSTEMDRIVE",
+    "WINDIR",
+    "TEMP",
+    "TMP",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "HOME",
+    "USERPROFILE",
+    "HOMEPATH",
+    "HOMEDRIVE",
+    "LANG",
+    "LC_ALL",
+    "PYTHONUNBUFFERED",
+    "NODE_ENV",
+    "COMSPEC",
+    "PATHEXT",
+})
+
+SAFE_CUSTOM_ENV_KEYS: frozenset[str] = frozenset({
+    "NODE_ENV",
+    "LANG",
+    "LC_ALL",
+    "PYTHONUNBUFFERED",
+})
+
+
+def filter_custom_env(custom_env: Mapping[str, str] | None) -> dict[str, str]:
+    """Return only safe, explicitly allowlisted custom environment variables."""
+    filtered: dict[str, str] = {}
+    if not custom_env:
+        return filtered
+    for key, val in custom_env.items():
+        if str(key).upper() in SAFE_CUSTOM_ENV_KEYS:
+            filtered[str(key)] = str(val)
+    return filtered
 from sandbox.exceptions import (
     WorkspaceCommandError,
     WorkspaceCommandTimeoutError,
@@ -230,29 +269,8 @@ class WorkspaceCommandRunner:
         env: dict[str, str] = {}
 
         # Preserve only standard non-sensitive system variables (never host PYTHONPATH - B3)
-        safe_keys = {
-            "PATH",
-            "SYSTEMROOT",
-            "SYSTEMDRIVE",
-            "WINDIR",
-            "TEMP",
-            "TMP",
-            "APPDATA",
-            "LOCALAPPDATA",
-            "HOME",
-            "USERPROFILE",
-            "HOMEPATH",
-            "HOMEDRIVE",
-            "LANG",
-            "LC_ALL",
-            "PYTHONUNBUFFERED",
-            "NODE_ENV",
-            "COMSPEC",
-            "PATHEXT",
-        }
-
         for k, v in os.environ.items():
-            if k.upper() in safe_keys:
+            if k.upper() in SAFE_HOST_ENV_KEYS:
                 env[k] = v
 
         # Enforce offline package/network environment guards inside workspace runner (B3)
@@ -263,11 +281,7 @@ class WorkspaceCommandRunner:
         env["no_proxy"] = "*"
 
         # Add / override custom env vars (sanitizing values against safe overridable keys)
-        if custom_env:
-            overridable = {"NODE_ENV", "LANG", "LC_ALL", "PYTHONUNBUFFERED"}
-            for ck, cv in custom_env.items():
-                if ck.upper() in overridable:
-                    env[ck] = str(cv)
+        env.update(filter_custom_env(custom_env))
 
         return env
 
@@ -474,19 +488,45 @@ class WorkspaceCommandRunner:
         cwd: Path,
         timeout_seconds: int = 30,
     ) -> RawCommandResult:
-        """Direct subprocess execution for internal git management operations."""
-        proc = subprocess.run(
-            list(command_list),
-            cwd=str(cwd),
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=timeout_seconds,
-        )
+        """Restricted host execution reserved strictly for internal git metadata operations."""
+        cmd_parts = [str(part) for part in (command_list or ())]
+        if not cmd_parts or Path(cmd_parts[0]).name != "git":
+            raise WorkspacePolicyViolationError(
+                "execute_raw_command is restricted strictly to internal git operations."
+            )
+        for token in cmd_parts:
+            if "\x00" in token:
+                raise WorkspacePolicyViolationError("Null byte detected in internal git command.")
+
+        popen_kwargs: dict[str, Any] = {
+            "cwd": str(cwd),
+            "env": self.sanitize_environment(),
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.PIPE,
+            "text": True,
+        }
+        if os.name == "posix":
+            popen_kwargs["start_new_session"] = True
+
+        proc = subprocess.Popen(cmd_parts, **popen_kwargs)
+        try:
+            stdout, stderr = proc.communicate(timeout=timeout_seconds)
+        except subprocess.TimeoutExpired:
+            pid = getattr(proc, "pid", None)
+            if pid:
+                kill_process_tree(pid)
+            elif hasattr(proc, "kill"):
+                proc.kill()
+            try:
+                proc.communicate(timeout=1.0)
+            except (subprocess.TimeoutExpired, OSError):
+                pass
+            raise
+
         return RawCommandResult(
             exit_code=proc.returncode,
-            stdout=proc.stdout or "",
-            stderr=proc.stderr or "",
+            stdout=stdout or "",
+            stderr=stderr or "",
             returncode=proc.returncode,
         )
 
@@ -507,9 +547,12 @@ __all__ = [
     "MAX_COMMAND_OUTPUT_BYTES",
     "MAX_TIMEOUT_SECONDS",
     "RawCommandResult",
+    "SAFE_CUSTOM_ENV_KEYS",
+    "SAFE_HOST_ENV_KEYS",
     "WorkspaceCommandError",
     "WorkspaceCommandResult",
     "WorkspaceCommandRunner",
     "WorkspaceCommandTimeoutError",
     "WorkspacePolicyViolationError",
+    "filter_custom_env",
 ]

@@ -298,3 +298,44 @@ def test_tool_api_cannot_publish(tool, args):
     # Needs the Day 3 tool policy (PR #168); skipped until that is merged.
     policy = pytest.importorskip("app.core.tool_api_policy")
     assert policy.api_tool_policy_violation(tool, args, EXEC_TEMPLATES) is not None
+
+
+@pytest.mark.asyncio
+async def test_resolve_token_fails_closed_without_mock_token_fallback(monkeypatch):
+    """P0.4: GitHubService._resolve_token must raise GitHubAuthError instead of returning 'mock-token'."""
+    from uuid import uuid4
+    from app.integrations.github.exceptions import GitHubAuthError
+
+    monkeypatch.setattr(
+        "app.integrations.github.service.GitHubClient.get_installation_token",
+        AsyncMock(side_effect=RuntimeError("no app credentials")),
+    )
+    service = GitHubService(db=None)
+
+    with pytest.raises(GitHubAuthError):
+        await service._resolve_token(None)
+
+    with pytest.raises(GitHubAuthError):
+        await service._resolve_token(str(uuid4()))
+
+
+@pytest.mark.asyncio
+async def test_resolve_token_normalizes_string_and_uuid_installation_ids():
+    """P0.4: _resolve_token normalizes numeric strings and UUID records to numeric installation_id."""
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    inst_uuid = uuid4()
+    fake_db = MagicMock()
+    fake_db.get.return_value = SimpleNamespace(id=inst_uuid, installation_id="987654", access_token=None)
+    token_mgr = MagicMock()
+    token_mgr.get_token = AsyncMock(return_value="ghs_real_minted_token")
+
+    service = GitHubService(db=fake_db)
+    service._token_manager = token_mgr
+
+    tok1 = await service._resolve_token("987654")
+    assert tok1 == "ghs_real_minted_token"
+    tok2 = await service._resolve_token(inst_uuid)
+    assert tok2 == "ghs_real_minted_token"
+    assert token_mgr.get_token.await_count == 2

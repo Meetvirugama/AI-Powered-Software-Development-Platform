@@ -82,11 +82,19 @@ class ToolRouter:
         self.schema_validator = schema_validator or SchemaValidator()
         self.registry = registry or UnifiedToolRegistry(schema_validator=self.schema_validator)
         self.rate_limiter = rate_limiter or ToolRateLimiter(fallback_to_memory=True)
+        self._executor = concurrent.futures.ThreadPoolExecutor(
+            max_workers=4,
+            thread_name_prefix="tool-router",
+        )
 
         # Backward-compatibility maps
         self._tools: dict[str, ToolDefinition] = {}
         self._handlers: dict[str, Callable[..., Any]] = {}
         self._builtin_adapter = BuiltinWorkspaceAdapter()
+
+    def close(self) -> None:
+        """Shutdown shared timeout worker pool cleanly."""
+        self._executor.shutdown(wait=False)
 
     def register(
         self,
@@ -180,12 +188,23 @@ class ToolRouter:
     ) -> str | None:
         """Validate argv against approved command templates and safety constraints."""
         if "command" in arguments:
-            return "Shell command strings are not permitted; use argv"
-
-        if "argv" not in arguments:
+            if tool_name == "execute_command":
+                cmd = arguments.get("command")
+                extra_args = arguments.get("arguments", [])
+                if (
+                    not isinstance(cmd, str)
+                    or not cmd.strip()
+                    or any(ch.isspace() for ch in cmd.strip())
+                    or not isinstance(extra_args, list)
+                ):
+                    return "Shell command strings are not permitted; use argv"
+                argv = [cmd.strip(), *(str(item) for item in extra_args)]
+            else:
+                return "Shell command strings are not permitted; use argv"
+        elif "argv" not in arguments:
             return None
-
-        argv = arguments["argv"]
+        else:
+            argv = arguments["argv"]
 
         if (
             not isinstance(argv, list)
@@ -219,12 +238,14 @@ class ToolRouter:
         self,
         request: ToolRequest,
         agent_state: Any,
+        policy_engine: Any = None,
     ) -> str | None:
         """Check authorization with policy engine. Any failure or absence denies access."""
-        if self._policy_engine is None:
+        engine = policy_engine if policy_engine is not None else self._policy_engine
+        if engine is None:
             return "Policy engine unavailable; execution denied"
 
-        if isinstance(self._policy_engine, TaintPolicyEngine):
+        if isinstance(engine, TaintPolicyEngine):
             task_id = (
                 agent_state.get("task_id")
                 if isinstance(agent_state, dict)
@@ -234,6 +255,11 @@ class ToolRouter:
                 agent_state.get("repository_id")
                 if isinstance(agent_state, dict)
                 else getattr(agent_state, "repository_id", None)
+            )
+            approvals = (
+                agent_state.get("approvals")
+                if isinstance(agent_state, dict)
+                else getattr(agent_state, "approvals", None)
             )
             prov_ids = list(getattr(request, "provenance_ids", []) or [])
             if getattr(request, "provenance", None):
@@ -247,16 +273,29 @@ class ToolRouter:
             elif "files" in request.arguments and isinstance(request.arguments["files"], list):
                 target_files.extend(str(f) for f in request.arguments["files"])
 
-            res = self._policy_engine.evaluate(
+            res = engine.evaluate(
                 action_type=request.tool_name,
                 arguments=request.arguments,
                 target_files=target_files,
                 provenance_ids=prov_ids,
                 task_id=task_id,
                 repository_id=repository_id,
+                approvals=list(approvals) if approvals else None,
             )
             if not res.is_allowed:
                 return f"Policy denied tool execution: {res.reason}"
+            return None
+
+        if hasattr(engine, "validate_policy"):
+            task_id = (
+                (agent_state.get("task_id") if isinstance(agent_state, dict) else getattr(agent_state, "task_id", None))
+                or request.arguments.get("task_id")
+                or ""
+            )
+            policy_res = engine.validate_policy(request.tool_name, str(task_id), request.arguments)
+            if not getattr(policy_res, "is_permitted", False):
+                reason = getattr(policy_res, "violation_reason", None) or "Policy violation"
+                return f"Security policy violation: {reason}"
             return None
 
         if self._policy_context_factory is None:
@@ -267,7 +306,7 @@ class ToolRouter:
             if context is None:
                 return "Policy context unavailable; execution denied"
 
-            decision = self._policy_engine.check(
+            decision = engine.check(
                 tool=request.tool_name,
                 agent_state=agent_state,
                 context=context,
@@ -310,6 +349,15 @@ class ToolRouter:
         sanitized = self._redact_string(serialized)
 
         if len(sanitized) > self._max_output_chars:
+            if isinstance(output, (dict, list)):
+                overhead = len("{'_truncated': True, 'preview': '... [OUTPUT TRUNCATED]'}")
+                preview_budget = self._max_output_chars - overhead
+                if preview_budget > 8:
+                    return {
+                        "_truncated": True,
+                        "preview": sanitized[:preview_budget] + "... [OUTPUT TRUNCATED]",
+                    }
+                return {"_truncated": True, "note": "OUTPUT TRUNCATED"}
             sanitized = (
                 sanitized[: self._max_output_chars]
                 + "... [OUTPUT TRUNCATED]"
@@ -439,28 +487,22 @@ class ToolRouter:
         if handler is None and entry and entry.handler:
             handler = entry.handler
 
-        # 5. Policy & Command Validation (if not internally policy guarded)
-        is_policy_guarded = handler is not None and getattr(handler, "_is_policy_guarded", False) is True
+        # 5. Policy & Command Validation (always enforced; never skipped)
+        command_err = self._validate_command(request.tool_name, request.arguments)
+        if command_err:
+            return ToolResult(
+                success=False,
+                error=command_err,
+                error_category="POLICY_ERROR",
+            )
 
-        if not is_policy_guarded:
-            command_err = self._validate_command(request.tool_name, request.arguments)
-            if command_err:
-                return ToolResult(
-                    success=False,
-                    error=command_err,
-                    error_category="POLICY_ERROR",
-                )
-
-            if policy_engine is not None and self._policy_engine is None:
-                self._policy_engine = policy_engine
-
-            auth_err = self._authorize(request, agent_state)
-            if auth_err:
-                return ToolResult(
-                    success=False,
-                    error=auth_err,
-                    error_category="POLICY_ERROR",
-                )
+        auth_err = self._authorize(request, agent_state, policy_engine=policy_engine)
+        if auth_err:
+            return ToolResult(
+                success=False,
+                error=auth_err,
+                error_category="POLICY_ERROR",
+            )
 
         if handler is None and (not entry or not entry.adapter):
             return ToolResult(
@@ -473,6 +515,8 @@ class ToolRouter:
             )
 
         # 6. Execute Handler (Strict signature inspection — no TypeError retry)
+        accepts_req_ctx = handler is not None and getattr(handler, "_accepts_request_context", False) is True
+
         def _invoke_handler() -> Any:
             if entry and entry.adapter:
                 return entry.adapter.execute(definition, request.arguments, agent_state)
@@ -483,7 +527,7 @@ class ToolRouter:
 
             # Check if handler expects (request, context/agent_state)
             is_req_ctx = (
-                is_policy_guarded
+                accepts_req_ctx
                 or (params and params[0].name in ("request", "req", "tool_request"))
                 or (len(params) == 2 and not any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params))
             )
@@ -523,21 +567,20 @@ class ToolRouter:
         try:
             with tracer_ctx:
                 timeout_s = getattr(definition, "timeout_s", 60.0)
-                # Enforce execution timeout via ThreadPoolExecutor when configured
+                # Enforce execution timeout via shared bounded ThreadPoolExecutor when configured
                 if timeout_s and timeout_s > 0:
-                    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
-                        future = executor.submit(_invoke_handler)
-                        try:
-                            raw_result = future.result(timeout=timeout_s)
-                        except concurrent.futures.TimeoutError:
-                            elapsed_ms = int((time.perf_counter() - start_time) * 1000)
-                            return ToolResult(
-                                success=False,
-                                error=f"Tool execution timed out after {timeout_s}s",
-                                error_category="TIMEOUT_ERROR",
-                                duration_ms=elapsed_ms,
-                                timed_out=True,
-                            )
+                    future = self._executor.submit(_invoke_handler)
+                    try:
+                        raw_result = future.result(timeout=timeout_s)
+                    except concurrent.futures.TimeoutError:
+                        elapsed_ms = int((time.perf_counter() - start_time) * 1000)
+                        return ToolResult(
+                            success=False,
+                            error=f"Tool execution timed out after {timeout_s}s",
+                            error_category="TIMEOUT_ERROR",
+                            duration_ms=elapsed_ms,
+                            timed_out=True,
+                        )
                 else:
                     raw_result = _invoke_handler()
 

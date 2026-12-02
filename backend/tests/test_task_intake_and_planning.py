@@ -2900,3 +2900,81 @@ class TestTaskHistoryServiceAndSerialization:
         approval_resp = TaskApprovalResponse.model_validate(approval_dict)
         assert approval_resp.approval_id == str(approval.id)
         assert approval_resp.decision == "APPROVED"
+
+
+@pytest.mark.asyncio
+async def test_task_planner_enforces_critic_blocking_count_and_keeps_warning_only_plans(db_session: Session):
+    """P0.5: TaskPlanner must reject/repair plans with blocking_count > 0 and preserve zero-blocking plans."""
+    import json
+    from unittest.mock import AsyncMock
+    from uuid import uuid4
+    from ai.services.task_planner import TaskPlanner
+
+    user, repo = _seed_user_and_repo(db_session, "user-critic-gate")
+    task = AgentTask(
+        id=uuid4(),
+        repository_id=repo.id,
+        user_id=user.id,
+        title="Harden src/profile.py validation",
+        description="Update src/profile.py to reject invalid emails",
+        base_revision="a" * 40,
+        status=TaskStatus.PLANNING.value,
+        requirements=[
+            {
+                "id": "req-1",
+                "description": "Validate email format in src/profile.py",
+                "category": "bug_fix",
+                "priority": "MEDIUM",
+                "target_files": ["src/profile.py"],
+                "acceptance_criteria": ["Invalid emails raise ValueError"],
+            }
+        ],
+    )
+    db_session.add(task)
+    db_session.commit()
+
+    # Case 1: LLM plan has UNRESOLVED target (blocking_count > 0) and repair still unresolved -> must NOT return UNRESOLVED plan
+    unresolved_json = json.dumps({
+        "summary": "Unsafe unresolved LLM plan",
+        "steps": [
+            {
+                "step_id": "s1",
+                "description": "Edit unknown file",
+                "action_type": "edit",
+                "expected_files": ["UNRESOLVED"],
+                "requirement_ids": ["req-1"],
+                "verification": ["Run pytest"],
+            }
+        ],
+        "expected_files": ["UNRESOLVED"],
+        "tests_to_run": ["pytest -q"],
+    })
+    bad_gateway = MagicMock()
+    bad_gateway.generate = AsyncMock(return_value=SimpleNamespace(content=unresolved_json))
+    planner_bad = TaskPlanner(llm_gateway=bad_gateway)
+    plan_bad = await planner_bad.generate_plan(task, db=db_session)
+    assert plan_bad.summary != "Unsafe unresolved LLM plan"
+    assert "UNRESOLVED" not in plan_bad.expected_files
+
+    # Case 2: Zero-blocking LLM plan with valid file target (even if heuristic WARNING exists) -> must be preserved
+    valid_warning_json = json.dumps({
+        "summary": "Focused email validation fix",
+        "steps": [
+            {
+                "step_id": "s1",
+                "description": "Update validation check",
+                "action_type": "edit",
+                "expected_files": ["src/other_helper.py"],
+                "tests_to_run": ["pytest"],
+                "requirement_ids": [],
+                "verification": ["Run pytest"],
+            }
+        ],
+        "expected_files": ["src/other_helper.py"],
+        "tests_to_run": ["pytest", "pytest -q"],
+    })
+    good_gateway = MagicMock()
+    good_gateway.generate = AsyncMock(return_value=SimpleNamespace(content=valid_warning_json))
+    planner_good = TaskPlanner(llm_gateway=good_gateway)
+    plan_good = await planner_good.generate_plan(task, db=db_session)
+    assert plan_good.summary == "Focused email validation fix"
