@@ -2227,6 +2227,13 @@ def get_task_workflow_status(
                 }
             )
         err_summary = redact(task.error_message) if getattr(task, "error_message", None) else None
+        # Read completed_at from the latest TaskExecution record (Task itself has no completed_at column).
+        latest_exec_completed_at = None
+        executions = getattr(task, "executions", None) or []
+        for ex in reversed(executions):
+            if getattr(ex, "completed_at", None):
+                latest_exec_completed_at = ex.completed_at.isoformat()
+                break
         return redact_obj({
             "task_id": str(task.id),
             "workflow_id": f"wf-{task.id}",
@@ -2239,11 +2246,7 @@ def get_task_workflow_status(
             "error_summary": err_summary,
             "started_at": task.created_at.isoformat() if getattr(task, "created_at", None) else "",
             "updated_at": task.updated_at.isoformat() if getattr(task, "updated_at", None) else "",
-            "completed_at": (
-                task.completed_at.isoformat()
-                if getattr(task, "completed_at", None)
-                else None
-            ),
+            "completed_at": latest_exec_completed_at,
             "status_url": f"/api/v1/tasks/{task.id}/workflow-status",
             "durability_mode": "NATIVE_TRANSIENT",
         })

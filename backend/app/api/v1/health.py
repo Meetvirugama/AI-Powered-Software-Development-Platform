@@ -132,7 +132,8 @@ async def health_readiness(request: Request, response: Response) -> ReadinessRes
     if redis_health.status == "healthy":
         try:
             r = get_redis()
-            keys = r.keys("worker:heartbeat:*")
+            # Use non-blocking SCAN instead of blocking KEYS on Redis readiness checks.
+            keys = list(r.scan_iter(match="worker:heartbeat:*", count=100))
             if keys:
                 latest_hb = 0.0
                 for k in keys:

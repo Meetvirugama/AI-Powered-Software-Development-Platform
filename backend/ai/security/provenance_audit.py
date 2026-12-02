@@ -6,6 +6,7 @@ Reference:
 
 from __future__ import annotations
 
+from collections import deque
 from datetime import datetime, timezone
 from enum import Enum
 import logging
@@ -91,9 +92,10 @@ class ProvenanceAuditEvent(BaseModel):
 class ProvenanceAuditLogger:
     """Thread-safe structured audit logger for provenance tracking and policy gates."""
 
-    def __init__(self) -> None:
+    def __init__(self, max_events: int = 10_000) -> None:
         self._lock = threading.RLock()
-        self._events: list[ProvenanceAuditEvent] = []
+        # Cap in-memory audit history so long-running processes do not leak RAM.
+        self._events: deque[ProvenanceAuditEvent] = deque(maxlen=max_events)
 
     def log(self, event: ProvenanceAuditEvent) -> None:
         """Record a structured audit event."""

@@ -39,37 +39,18 @@ from sandbox.local_backend import LocalSubprocessBackend
 
 logger = logging.getLogger(__name__)
 
-_FORBIDDEN_BASE_REPO_PREFIXES = (
-    "/etc",
-    "/proc",
-    "/sys",
-    "/root",
-    "/dev",
-    "/boot",
-    "/var/run",
-    "/private/etc",
-    "/private/var/run",
-)
-
-
 def _validate_base_repo_path(raw_path: str | None) -> Path | None:
+    """Validate base_repo_path using RunnerCreateWorkspaceRequest's strict directory allowlist."""
     if not raw_path:
         return None
-    raw_base = Path(raw_path)
-    if ".." in raw_base.parts or raw_base.is_symlink():
+    try:
+        validated = RunnerCreateWorkspaceRequest.validate_base_repo_path(raw_path)
+    except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Forbidden base_repo_path: traversal or symlink not allowed.",
-        )
-    resolved = raw_base.resolve()
-    for prefix in _FORBIDDEN_BASE_REPO_PREFIXES:
-        pref_path = Path(prefix)
-        if resolved == pref_path or resolved.is_relative_to(pref_path):
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Forbidden base_repo_path: system directory '{prefix}' is prohibited.",
-            )
-    return resolved
+            detail=redact(str(exc)),
+        ) from exc
+    return Path(validated) if validated else None
 
 
 def get_runner_secret() -> str:

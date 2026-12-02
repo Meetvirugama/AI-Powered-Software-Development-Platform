@@ -670,16 +670,8 @@ class WorkspaceDiffVerifier:
         except Exception as exc:
             logger.debug("Failed updating .git/info/exclude in workspace: %s", exc)
 
-        # Include untracked files in diff via intent-to-add
-        try:
-            subprocess.run(
-                ["git", "-C", str(workspace_path), "add", "-N", "."],
-                capture_output=True,
-                check=False,
-                timeout=10,
-            )
-        except Exception as exc:
-            logger.debug("Failed git add -N in workspace: %s", exc)
+        # Do not run `git add -N .` because read-only diff checks must not mutate the git index.
+        # Untracked files are still inspected safely below without modifying .git/index.
 
         excludes = [
             "--",

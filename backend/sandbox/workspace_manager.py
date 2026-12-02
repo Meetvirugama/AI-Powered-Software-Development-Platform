@@ -584,6 +584,8 @@ class WorkspaceManager:
         meta.status = WorkspaceStatus.FAILED
         meta.error_message = redact(error_message)
         meta.updated_at = datetime.now(UTC).isoformat()
+        # Persist FAILED metadata on disk so crashes/restarts do not lose error details.
+        self._save_metadata_file(meta)
         self.record_timeline_event(
             task_id=task_id,
             event_type=WorkspaceExecutionEventType.EXECUTION_FAILED,
@@ -1078,6 +1080,10 @@ class WorkspaceManager:
         except Exception as exc:
             meta.status = WorkspaceStatus.FAILED
             meta.error_message = redact(f"Cleanup failure: {exc}")
+            try:
+                self._save_metadata_file(meta)
+            except Exception:  # noqa: BLE001
+                pass
             raise WorkspaceCleanupError(f"Failed to clean workspace '{task_id}': {exc}") from exc
 
     def _safe_remove_dir(self, directory: Path) -> None:
@@ -1784,9 +1790,9 @@ class WorkspaceManager:
         # If remote_sha not given directly, query git
         if not remote_sha:
             try:
-                # 1. Fetch remote tracking branch
+                # 1. Fetch remote tracking branch (`git fetch` does not support `--no-verify`)
                 self.command_runner.execute_raw_command(
-                    ["git", "fetch", "--no-verify", "--", remote_name, base_branch],
+                    ["git", "fetch", "--", remote_name, base_branch],
                     cwd=Path(meta.workspace_path),
                 )
                 # 2. Parse remote tracking head
@@ -2018,12 +2024,14 @@ class WorkspaceManager:
                 if is_orphan:
                     candidate_paths.append(item.name)
                     if not dry_run:
+                        canonical_tid = meta.task_id if meta else task_id
                         if meta and meta.task_id in self._workspaces:
                             self.cleanup_workspace(meta.task_id, force=True)
                         else:
                             self._safe_remove_dir(item)
                         cleaned_count += 1
-                        cleaned_ids.append(task_id)
+                        # Store the real task_id from metadata so timeline lookup matches self._workspaces.
+                        cleaned_ids.append(canonical_tid)
             except Exception as exc:  # noqa: BLE001
                 failed_count += 1
                 logger.warning("Failed to sweep orphaned workspace '%s': %s", item, exc)

@@ -87,6 +87,11 @@ class ToolRouter:
         self._tools: dict[str, ToolDefinition] = {}
         self._handlers: dict[str, Callable[..., Any]] = {}
         self._builtin_adapter = BuiltinWorkspaceAdapter()
+        # Reuse a bounded shared thread pool for tool timeouts instead of spawning one per call.
+        self._executor = concurrent.futures.ThreadPoolExecutor(
+            max_workers=4,
+            thread_name_prefix="tool-router",
+        )
 
     def register(
         self,
@@ -310,10 +315,11 @@ class ToolRouter:
         sanitized = self._redact_string(serialized)
 
         if len(sanitized) > self._max_output_chars:
-            sanitized = (
-                sanitized[: self._max_output_chars]
-                + "... [OUTPUT TRUNCATED]"
-            )
+            truncated_preview = sanitized[: self._max_output_chars] + "... [OUTPUT TRUNCATED]"
+            # Preserve dict structure on truncation so callers expecting JSON objects do not break.
+            if isinstance(output, dict):
+                return {"_truncated": True, "preview": truncated_preview}
+            return truncated_preview
 
         try:
             return json.loads(sanitized)
@@ -525,21 +531,20 @@ class ToolRouter:
         try:
             with tracer_ctx:
                 timeout_s = getattr(definition, "timeout_s", 60.0)
-                # Enforce execution timeout via ThreadPoolExecutor when configured
+                # Enforce execution timeout via the shared ThreadPoolExecutor when configured
                 if timeout_s and timeout_s > 0:
-                    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
-                        future = executor.submit(_invoke_handler)
-                        try:
-                            raw_result = future.result(timeout=timeout_s)
-                        except concurrent.futures.TimeoutError:
-                            elapsed_ms = int((time.perf_counter() - start_time) * 1000)
-                            return ToolResult(
-                                success=False,
-                                error=f"Tool execution timed out after {timeout_s}s",
-                                error_category="TIMEOUT_ERROR",
-                                duration_ms=elapsed_ms,
-                                timed_out=True,
-                            )
+                    future = self._executor.submit(_invoke_handler)
+                    try:
+                        raw_result = future.result(timeout=timeout_s)
+                    except concurrent.futures.TimeoutError:
+                        elapsed_ms = int((time.perf_counter() - start_time) * 1000)
+                        return ToolResult(
+                            success=False,
+                            error=f"Tool execution timed out after {timeout_s}s",
+                            error_category="TIMEOUT_ERROR",
+                            duration_ms=elapsed_ms,
+                            timed_out=True,
+                        )
                 else:
                     raw_result = _invoke_handler()
 
