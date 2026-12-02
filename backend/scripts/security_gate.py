@@ -44,6 +44,7 @@ BACKEND = REPO_ROOT / "backend"
 SECRET_PATTERNS: dict[str, re.Pattern[str]] = {
     "openai_key": re.compile(r"\bsk-(?:proj-|ant-)?[A-Za-z0-9_\-]{20,}"),
     "groq_key": re.compile(r"\bgsk_[A-Za-z0-9]{20,}"),
+    "jina_key": re.compile(r"\bjina_[A-Za-z0-9_\-]{20,}\b"),
     "gemini_key": re.compile(r"\bAIza[0-9A-Za-z_\-]{35}\b"),
     "github_token": re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,})"),
     "aws_access_key_id": re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"),
@@ -76,8 +77,11 @@ ALLOWLIST_FILE = Path(__file__).with_name("security_gate_allowlist.txt")
 def load_allowlist() -> set[str]:
     if not ALLOWLIST_FILE.exists():
         return set()
-    return {line.split("#", 1)[0].strip() for line in ALLOWLIST_FILE.read_text().splitlines()
-            if line.split("#", 1)[0].strip()}
+    return {
+        line.split("#", 1)[0].strip()
+        for line in ALLOWLIST_FILE.read_text().splitlines()
+        if line.split("#", 1)[0].strip()
+    }
 
 
 ALLOWLIST = load_allowlist()
@@ -116,7 +120,8 @@ def scan_text(line: str) -> list[tuple[str, str, bool]]:
                     is_placeholder = True  # e.g. docs: -----BEGIN ... KEY-----\n...\n-----END
             else:
                 is_placeholder = bool(PLACEHOLDER_HINTS.search(value)) or bool(
-                    PLACEHOLDER_HINTS.search(line) and name in ("credential_assignment", "env_assignment")
+                    PLACEHOLDER_HINTS.search(line)
+                    and name in ("credential_assignment", "env_assignment")
                 )
             hits.append((name, value, is_placeholder))
     return hits
@@ -126,19 +131,45 @@ def scan_text(line: str) -> list[tuple[str, str, bool]]:
 # 1. Git history
 # ---------------------------------------------------------------------------
 
+
 def check_git_history() -> CheckResult:
     result = CheckResult("1. No secrets in .git history")
     try:
-        shallow = subprocess.run(["git", "rev-parse", "--is-shallow-repository"], cwd=REPO_ROOT,
-                                 capture_output=True, text=True, check=True).stdout.strip()
-        commits = subprocess.run(["git", "rev-list", "--all", "--count"], cwd=REPO_ROOT,
-                                 capture_output=True, text=True, check=True).stdout.strip()
+        shallow = subprocess.run(
+            ["git", "rev-parse", "--is-shallow-repository"],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+        commits = subprocess.run(
+            ["git", "rev-list", "--all", "--count"],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
         # Spec command, kept for the report (hits are mostly variable NAMES, not values).
-        s_hits = subprocess.run(["git", "log", "--all", "-S", "SECRET", "--oneline"], cwd=REPO_ROOT,
-                                capture_output=True, text=True, check=True).stdout.strip().splitlines()
-        log = subprocess.run(["git", "log", "--all", "-p", "--no-color", "--no-ext-diff", "--format=commit %H"],
-                             cwd=REPO_ROOT, capture_output=True, text=True, check=True,
-                             encoding="utf-8", errors="replace").stdout
+        s_hits = (
+            subprocess.run(
+                ["git", "log", "--all", "-S", "SECRET", "--oneline"],
+                cwd=REPO_ROOT,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            .stdout.strip()
+            .splitlines()
+        )
+        log = subprocess.run(
+            ["git", "log", "--all", "-p", "--no-color", "--no-ext-diff", "--format=commit %H"],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            check=True,
+            encoding="utf-8",
+            errors="replace",
+        ).stdout
     except (subprocess.CalledProcessError, FileNotFoundError) as exc:
         result.status, result.summary = "ERROR", f"git failed: {exc}"
         return result
@@ -164,12 +195,14 @@ def check_git_history() -> CheckResult:
                     result.findings.append(Finding(f"{commit} {path}", name, _fingerprint(value)))
 
     result.status = "FAIL" if result.findings else "PASS"
-    result.summary = (f"{commits} commits scanned across all branches"
-                      f"{' (WARNING: shallow clone — run git fetch --unshallow)' if shallow == 'true' else ''}; "
-                      f"`git log --all -S SECRET` → {len(s_hits)} commits (names only, reviewed); "
-                      f"{result.reviewed_placeholders} placeholder values ignored; "
-                      f"{result.allowlisted} reviewed test/doc values allowlisted; "
-                      f"{len(result.findings)} possible real secrets.")
+    result.summary = (
+        f"{commits} commits scanned across all branches"
+        f"{' (WARNING: shallow clone — run git fetch --unshallow)' if shallow == 'true' else ''}; "
+        f"`git log --all -S SECRET` → {len(s_hits)} commits (names only, reviewed); "
+        f"{result.reviewed_placeholders} placeholder values ignored; "
+        f"{result.allowlisted} reviewed test/doc values allowlisted; "
+        f"{len(result.findings)} possible real secrets."
+    )
     if shallow == "true":
         result.status = "FAIL" if result.findings else "ERROR"
     return result
@@ -202,7 +235,10 @@ def check_table(table: str, label: str) -> CheckResult:
                 {"pattern": _SQL_PREFILTER},
             ).fetchall()
     except Exception as exc:  # noqa: BLE001
-        result.status, result.summary = "ERROR", f"could not query {table}: {type(exc).__name__}: {exc}"
+        result.status, result.summary = (
+            "ERROR",
+            f"could not query {table}: {type(exc).__name__}: {exc}",
+        )
         return result
 
     for row in rows:
@@ -213,13 +249,17 @@ def check_table(table: str, label: str) -> CheckResult:
                 elif _fingerprint(value) in ALLOWLIST:
                     result.allowlisted += 1
                 else:
-                    result.findings.append(Finding(f"{table}.id={row.id} line {lineno}", name, _fingerprint(value)))
+                    result.findings.append(
+                        Finding(f"{table}.id={row.id} line {lineno}", name, _fingerprint(value))
+                    )
 
     result.status = "FAIL" if result.findings else "PASS"
-    result.summary = (f"{total} rows in {table}; {len(rows)} matched the pre-filter; "
-                      f"{result.reviewed_placeholders} placeholder/redacted values ignored; "
-                      f"{result.allowlisted} allowlisted; "
-                      f"{len(result.findings)} possible real secrets.")
+    result.summary = (
+        f"{total} rows in {table}; {len(rows)} matched the pre-filter; "
+        f"{result.reviewed_placeholders} placeholder/redacted values ignored; "
+        f"{result.allowlisted} allowlisted; "
+        f"{len(result.findings)} possible real secrets."
+    )
     return result
 
 
@@ -228,16 +268,26 @@ def check_table(table: str, label: str) -> CheckResult:
 # ---------------------------------------------------------------------------
 
 TEST_CHECKS = [
-    ("4. Repository isolation (User A cannot access User B)",
-     ["backend/tests/test_repository_isolation.py"], None),
-    ("5. Prompt injection treated as data",
-     ["backend/tests/security/test_security_day5.py", "backend/tests/test_ai_output_schemas.py"],
-     "PromptInjection or system_message_has_no_repo_content"),
-    ("6. Path traversal / workspace confinement",
-     ["backend/tests/security/test_security_day5.py"],
-     "traversal or Traversal or symlink or malicious or safe_paths or resolve_within or 50mb"),
-    ("7. API security (Day 6: rate limits, headers, CORS)",
-     ["backend/tests/security/test_security_day6.py"], None),
+    (
+        "4. Repository isolation (User A cannot access User B)",
+        ["backend/tests/test_repository_isolation.py"],
+        None,
+    ),
+    (
+        "5. Prompt injection treated as data",
+        ["backend/tests/security/test_security_day5.py", "backend/tests/test_ai_output_schemas.py"],
+        "PromptInjection or system_message_has_no_repo_content",
+    ),
+    (
+        "6. Path traversal / workspace confinement",
+        ["backend/tests/security/test_security_day5.py"],
+        "traversal or Traversal or symlink or malicious or safe_paths or resolve_within or 50mb",
+    ),
+    (
+        "7. API security (Day 6: rate limits, headers, CORS)",
+        ["backend/tests/security/test_security_day6.py"],
+        None,
+    ),
 ]
 
 
@@ -247,7 +297,17 @@ def check_tests(label: str, files: list[str], keyword: str | None) -> CheckResul
     if missing:
         result.status, result.summary = "ERROR", f"missing test file(s): {', '.join(missing)}"
         return result
-    cmd = [sys.executable, "-m", "pytest", *files, "-q", "--no-cov", "-p", "no:cacheprovider", "-rfE"]
+    cmd = [
+        sys.executable,
+        "-m",
+        "pytest",
+        *files,
+        "-q",
+        "--no-cov",
+        "-p",
+        "no:cacheprovider",
+        "-rfE",
+    ]
     if keyword:
         cmd += ["-k", keyword]
     proc = subprocess.run(cmd, cwd=REPO_ROOT, capture_output=True, text=True)
@@ -268,8 +328,9 @@ ICON = {"PASS": "✅ PASS", "FAIL": "❌ FAIL", "SKIPPED": "⏭️ SKIPPED", "ER
 
 def render(results: list[CheckResult]) -> str:
     try:
-        sha = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=REPO_ROOT,
-                             capture_output=True, text=True).stdout.strip()
+        sha = subprocess.run(
+            ["git", "rev-parse", "--short", "HEAD"], cwd=REPO_ROOT, capture_output=True, text=True
+        ).stdout.strip()
     except FileNotFoundError:
         sha = "?"
     now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
@@ -286,29 +347,50 @@ def render(results: list[CheckResult]) -> str:
         out.append(f"| {r.name} | {ICON[r.status]} | {r.summary.replace('|', '/')} |")
     for r in results:
         if r.findings:
-            out += ["", f"## {r.name} — findings", "", "| Where | Pattern | Fingerprint |", "|---|---|---|"]
+            out += [
+                "",
+                f"## {r.name} — findings",
+                "",
+                "| Where | Pattern | Fingerprint |",
+                "|---|---|---|",
+            ]
             out += [f"| {f.where} | {f.pattern} | `{f.fingerprint}` |" for f in r.findings]
-    out += ["", "_Secret values are never printed; fingerprint = first 10 hex chars of SHA-256._", ""]
+    out += [
+        "",
+        "_Secret values are never printed; fingerprint = first 10 hex chars of SHA-256._",
+        "",
+    ]
     return "\n".join(out)
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--skip-db", action="store_true", help="skip the code_chunks / memory_entries checks")
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument(
+        "--skip-db", action="store_true", help="skip the code_chunks / memory_entries checks"
+    )
     parser.add_argument("--skip-tests", action="store_true", help="skip the pytest-based checks")
     parser.add_argument("--out", type=Path, help="also write the markdown report to this file")
     args = parser.parse_args()
 
     results = [check_git_history()]
     if args.skip_db:
-        results += [CheckResult("2. No secrets in code_chunks", "SKIPPED", "--skip-db"),
-                    CheckResult("3. No secrets in memory_entries", "SKIPPED", "--skip-db")]
+        results += [
+            CheckResult("2. No secrets in code_chunks", "SKIPPED", "--skip-db"),
+            CheckResult("3. No secrets in memory_entries", "SKIPPED", "--skip-db"),
+        ]
     else:
-        results += [check_table("code_chunks", "2. No secrets in code_chunks"),
-                    check_table("memory_entries", "3. No secrets in memory_entries")]
+        results += [
+            check_table("code_chunks", "2. No secrets in code_chunks"),
+            check_table("memory_entries", "3. No secrets in memory_entries"),
+        ]
     for label, files, keyword in TEST_CHECKS:
-        results.append(CheckResult(label, "SKIPPED", "--skip-tests") if args.skip_tests
-                       else check_tests(label, files, keyword))
+        results.append(
+            CheckResult(label, "SKIPPED", "--skip-tests")
+            if args.skip_tests
+            else check_tests(label, files, keyword)
+        )
 
     report = render(results)
     print(report)
