@@ -43,7 +43,7 @@ from app.schemas.analysis import (
 from app.services.explanation_orchestrator import (
     ground_explanation_sources,
     record_analysis_run,
-    resolve_target_and_build_context,
+    resolve_target_and_build_context_async,
 )
 
 logger = logging.getLogger(__name__)
@@ -118,7 +118,14 @@ async def _execute_explain_pipeline(
 
     await _stage("retrieving_context", "Resolving target and building repository context...")
     with timer.measure("target_resolution_and_context"):
-        resolved = await run_db(db, resolve_target_and_build_context, repository_id, repo, payload, db)
+        resolved = await resolve_target_and_build_context_async(
+            repository_id,
+            repo,
+            payload,
+            db,
+            user_id=user_id,
+            github_source_service=getattr(request.app.state, "github_source_service", None),
+        )
         payload.target = resolved.target
 
     await _stage("analyzing_ast", "Analyzing symbol graph and code dependencies...")

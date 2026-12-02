@@ -180,6 +180,7 @@ async def run_get_symbol(
                             call_id=call_id,
                             tool_name=TOOL_NAME,
                             result={
+                                "status": "ok",
                                 "found": True,
                                 "symbol": {
                                     "symbol_id": str(primary_sym.id),
@@ -193,11 +194,28 @@ async def run_get_symbol(
                                 "all_matches": None,
                                 "source_excerpt": excerpt,
                                 "retrieval_source": "github_fallback",
+                                "source_provenance": "github_fallback",
                             },
                             evidence=evidence,
                             is_error=False,
                         )
-                elif not fb_file.ok and fb_file.status in ("github_auth_failed", "github_retrieval_failed"):
+                elif not fb_file.ok and fb_file.status in (
+                    "github_auth_failed",
+                    "github_retrieval_failed",
+                    "github_fallback_unavailable",
+                    "timeout",
+                    "binary_file",
+                    "ambiguous_path",
+                    "file_not_found",
+                    "retrieval_error",
+                ):
+                    failure_status = (
+                        "chunks_missing"
+                        if (resolved_file_record is not None and fb_file.status == "github_fallback_unavailable")
+                        else fb_file.status
+                    )
+                    if failure_status == "file_not_found" and resolved_file_record is not None:
+                        failure_status = "chunks_missing"
                     return AgentToolResult(
                         call_id=call_id,
                         tool_name=TOOL_NAME,
@@ -205,7 +223,7 @@ async def run_get_symbol(
                             "symbol_name": clean_name,
                             "file_path": fb_file.file_path,
                             "found": False,
-                            "status": fb_file.status,
+                            "status": failure_status,
                             "message": fb_file.error_message,
                         },
                         is_error=True,
@@ -332,11 +350,13 @@ async def run_get_symbol(
             call_id=call_id,
             tool_name=TOOL_NAME,
             result={
+                "status": "ok",
                 "found": True,
                 "symbol": candidate_list[0],
                 "all_matches": candidate_list if len(candidate_list) > 1 else None,
                 "source_excerpt": excerpt,
                 "retrieval_source": retrieval_source,
+                "source_provenance": retrieval_source,
             },
             evidence=evidence,
             is_error=False,

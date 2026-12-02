@@ -18,6 +18,8 @@ class RepositoryResponse(BaseModel):
     default_branch: str
     language: str | None
     sync_status: str
+    index_status: Literal["READY", "EMPTY", "PARTIAL", "NOT_INDEXED", "FAILED"] = "NOT_INDEXED"
+    index_readiness_reason: str | None = None
     last_synced_at: datetime | None
     description: str | None = None
     framework: str | None = None

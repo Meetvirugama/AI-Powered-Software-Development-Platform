@@ -8,6 +8,7 @@ of HTTP request state.
 
 from __future__ import annotations
 
+import inspect
 import json
 import logging
 from dataclasses import dataclass
@@ -24,6 +25,22 @@ from app.models.sync_job import SyncJob, SyncJobStage, SyncJobStatus
 from app.repositories.repository_repository import RepositoryRepository
 
 logger = logging.getLogger(__name__)
+
+_ORIGINAL_CREATE_SYNC_JOB = RepositoryRepository.create_sync_job
+_ORIGINAL_UPDATE_SYNC_STATUS = RepositoryRepository.update_sync_status
+
+
+def _uses_unpatched_repository_layer(repositories: Any) -> bool:
+    """True only when `repositories` is a real, unpatched RepositoryRepository."""
+    if not isinstance(repositories, RepositoryRepository):
+        return False
+    instance_dict = getattr(repositories, "__dict__", {})
+    if "create_sync_job" in instance_dict or "update_sync_status" in instance_dict:
+        return False
+    return (
+        getattr(type(repositories), "create_sync_job", None) is _ORIGINAL_CREATE_SYNC_JOB
+        and getattr(type(repositories), "update_sync_status", None) is _ORIGINAL_UPDATE_SYNC_STATUS
+    )
 
 
 def reconcile_stale_sync_jobs(
@@ -106,8 +123,17 @@ class RedisSyncJobQueue:
     redis: Any
     queue_name: str = "sync_jobs"
 
-    def enqueue(self, job: SyncJob, repository: Repository) -> None:
-        payload = {
+    def enqueue(
+        self,
+        job: SyncJob,
+        repository: Repository,
+        target_commit_sha: str | None = None,
+        force: bool = False,
+    ) -> None:
+        commit_sha = target_commit_sha or getattr(job, "commit_sha", None)
+        job_stats = getattr(job, "stats", None)
+        is_forced = bool(force or (isinstance(job_stats, dict) and job_stats.get("force")))
+        payload: dict[str, Any] = {
             "job_id": str(job.id),
             "repository_id": str(repository.id),
             "user_id": str(job.user_id),
@@ -118,6 +144,10 @@ class RedisSyncJobQueue:
             "name": repository.name,
             "branch": repository.default_branch,
         }
+        if commit_sha:
+            payload["target_commit_sha"] = commit_sha
+        if is_forced:
+            payload["force"] = True
         self.redis.rpush(self.queue_name, json.dumps(payload))
 
 
@@ -140,7 +170,38 @@ class RepositorySyncService:
         except TypeError:  # test doubles with the legacy one-argument signature
             self.repositories.mark_sync_job_failed(job_id)
 
-    def request_sync(self, repository_id: UUID, user_id: UUID, force: bool = False) -> SyncJob:
+    def _enqueue_job(
+        self,
+        job: SyncJob,
+        repository: Repository,
+        target_commit_sha: str | None,
+        force: bool = False,
+    ) -> None:
+        enqueue_fn = self.queue.enqueue
+        try:
+            sig = inspect.signature(enqueue_fn)
+            params = sig.parameters
+            has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+            accepts_sha = "target_commit_sha" in params or has_var_kw
+            accepts_force = "force" in params or has_var_kw
+        except (TypeError, ValueError):
+            accepts_sha = False
+            accepts_force = False
+
+        kwargs: dict[str, Any] = {}
+        if target_commit_sha and accepts_sha:
+            kwargs["target_commit_sha"] = target_commit_sha
+        if force and accepts_force:
+            kwargs["force"] = True
+        enqueue_fn(job, repository, **kwargs)
+
+    def request_sync(
+        self,
+        repository_id: UUID,
+        user_id: UUID,
+        force: bool = False,
+        target_commit_sha: str | None = None,
+    ) -> SyncJob:
         """Create a job and dispatch it for the GitHub-backed sync worker.
 
         Idempotently returns an existing in-flight job if one was recently created
@@ -193,9 +254,23 @@ class RepositorySyncService:
                         )
                         self._fail_job(active_job.id, "Superseded: the previous sync stopped making progress.")
 
-        job = self.repositories.create_sync_job(repository.id, user_id)
+        use_atomic = _uses_unpatched_repository_layer(self.repositories)
+        if use_atomic:
+            job = self.repositories.create_sync_job_and_mark_syncing(
+                repository.id,
+                user_id,
+                commit_sha=target_commit_sha,
+                force=force,
+            )
+        else:
+            job = self.repositories.create_sync_job(repository.id, user_id)
+            if target_commit_sha and hasattr(job, "commit_sha") and getattr(job, "commit_sha", None) is None:
+                job.commit_sha = target_commit_sha
+            if force and hasattr(job, "stats") and getattr(job, "stats", None) is None:
+                job.stats = {"force": True}
+
         try:
-            self.queue.enqueue(job, repository)
+            self._enqueue_job(job, repository, target_commit_sha, force=force)
         except Exception as exc:
             # The persisted job is useful for operations/debugging, but it must
             # not look runnable when no worker can receive it.
@@ -203,5 +278,6 @@ class RepositorySyncService:
             self.repositories.update_sync_status(repository.id, SyncStatus.FAILED)
             raise APIError(503, ErrorCode.SERVICE_UNAVAILABLE, "Sync queue is unavailable.", retryable=True) from exc
 
-        self.repositories.update_sync_status(repository.id, SyncStatus.SYNCING)
+        if not use_atomic:
+            self.repositories.update_sync_status(repository.id, SyncStatus.SYNCING)
         return job

@@ -33,10 +33,8 @@ from app.services.code_review_orchestrator import merge_and_rank_review_findings
 from app.services.code_review_orchestrator import normalize_and_ground_review_findings
 from app.services.code_review_orchestrator import run_static_review_on_changes
 from app.services.git_branch import GitBranchService
-from scanner.import_tracker import ImportTracker
 from scanner.source_mapper import ReviewSourceMapResult
 from scanner.static_bug_scanner import StaticBugScanner
-from scanner.symbols import FileInfo
 import json
 from unittest.mock import AsyncMock
 from unittest.mock import MagicMock
@@ -47,16 +45,12 @@ from ai.llm.schemas import LLMValidationError
 from ai.services.code_review_engine import AICodeReviewEngine
 from app.core.errors import APIError
 from pathlib import Path
-from app.schemas.analysis import AnalysisOptions
-from app.schemas.analysis import ReviewCategory
-from app.services.code_review_orchestrator import compute_category_counts
 from app.services.code_review_orchestrator import map_to_review_category
 from app.services.code_review_orchestrator import parse_unified_diff_changed_lines
 from app.services.code_review_orchestrator import sanitize_review_finding
 from ai.context.builder import ContextBuilder
 from ai.context import ContextLimits
 from ai.context import ContextStatus
-from ai.context import ReviewBlastRadius
 from ai.context import ReviewContextBuilder
 from ai.context import SymbolContext
 from ai.context import build_multi_file_review_context
@@ -64,7 +58,6 @@ import uuid
 from sqlalchemy.orm import Session
 from app.models.analysis_finding import AnalysisFinding
 from app.models.analysis_run import AnalysisFeature
-from app.models.analysis_run import AnalysisRun
 from app.models.analysis_run import AnalysisRunStatus
 from app.models.repository import Repository
 from app.models.repository import SyncStatus
@@ -2280,6 +2273,21 @@ def test_api_review_code_persistence_and_retrieval(
         language="python",
     )
     db_session.add(repo_file)
+    db_session.flush()
+    db_session.add(
+        CodeChunk(
+            id=uuid.uuid4(),
+            repository_id=repo.id,
+            file_id=repo_file.id,
+            content="def authenticate(token: str) -> bool:\n    return bool(token)\n",
+            token_count=12,
+            embedding=[0.0] * 768,
+            start_line=1,
+            end_line=100,
+            content_hash="chunk_auth_1",
+            chunk_metadata={"file_path": "src/api/auth.py"},
+        )
+    )
     db_session.commit()
     db_session.refresh(repo)
 
@@ -2406,6 +2414,21 @@ def test_api_review_code_failure_recording(
         language="python",
     )
     db_session.add(repo_file)
+    db_session.flush()
+    db_session.add(
+        CodeChunk(
+            id=uuid.uuid4(),
+            repository_id=repo.id,
+            file_id=repo_file.id,
+            content="def fail_target() -> None:\n    return None\n",
+            token_count=10,
+            embedding=[0.0] * 768,
+            start_line=1,
+            end_line=50,
+            content_hash="chunk_fail_test_1",
+            chunk_metadata={"file_path": "src/fail_test.py"},
+        )
+    )
     db_session.commit()
     db_session.refresh(repo)
 

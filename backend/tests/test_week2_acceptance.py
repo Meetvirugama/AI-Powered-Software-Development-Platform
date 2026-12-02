@@ -24,7 +24,6 @@ from app.schemas.analysis import BugDetectionRequest
 from app.schemas.analysis import CodeExplanation
 from app.schemas.analysis import CodeReviewRequest
 from app.schemas.analysis import ExplainCodeRequest
-from app.schemas.analysis import ReviewReport
 from app.schemas.analysis import ReviewTarget
 from app.schemas.analysis import TestGenerationRequest
 from app.schemas.analysis import TestGenerationResult
@@ -32,7 +31,6 @@ from app.schemas.analysis import TestScenario
 import ast
 from pathlib import Path
 from ai.schemas.prompt_builder import _fence
-from app.schemas.analysis import AnalysisOptions
 from app.schemas.analysis import AnalysisSourceReference
 from app.services.bug_detection_orchestrator import LLMBugDetectionService
 from app.services.bug_detection_orchestrator import redact_secrets_in_text
@@ -42,9 +40,7 @@ from app.services.explanation_orchestrator import enforce_gateway_provider_polic
 from app.services.test_generation_orchestrator import LLMTestGenerationService
 from app.core.input_security import UnsafePathError
 from app.core.input_security import validate_repo_relative_path
-from app.schemas.analysis import ReviewFinding
 from app.services.bug_detection_orchestrator import BuiltinStaticBugScanner
-from app.services.bug_detection_orchestrator import merge_and_deduplicate_findings
 from app.services.code_review_orchestrator import build_grounded_review_report
 from app.services.code_review_orchestrator import parse_unified_diff_changed_lines
 from app.services.test_generation_orchestrator import validate_generated_test_syntax
@@ -93,27 +89,22 @@ from ai.llm.client import LLMGateway
 from ai.llm.provider import LLMProvider
 from app.core.database import Base
 from app.core.database import get_db
-from app.models.analysis_finding import AnalysisFinding
 from app.models.analysis_run import AnalysisRun
 from app.models.symbol_edge import SymbolEdge
 from app.services.bug_scan_history_service import BugScanHistoryService
 from app.services.code_review_orchestrator import resolve_review_target_and_build_context
 from app.services.explanation_orchestrator import record_analysis_run
 from indexer.incremental import IncrementalIndexer
-from scanner.graph import DependencyGraphBuilder
-from scanner.symbols import Symbol
 from ai.llm.groq_provider import GroqProvider
 from ai.llm.schemas import LLMAuthenticationError
 from ai.retrieval.base import CodeChunk as RetrievalChunk
 from ai.retrieval.hybrid import HybridRetriever
 from ai.retrieval.lexical import _LEXICAL_SEARCH_SQL
 from ai.schemas.grounding import GroundingValidator
-from ai.schemas.output import RepositoryAnswer
 from ai.schemas.output import SourceReference
 from app.api.v1.events import _should_deliver_event
 from app.repositories.analysis_run_repository import scrub_sensitive_text
 from app.services.code_review_orchestrator import run_static_review_on_changes
-from indexer.chunker import reconstruct_file_from_chunks
 from scanner.extractor import SymbolExtractor
 from scanner.parser import Parser
 from scripts.security_gate import scan_text
@@ -2730,14 +2721,30 @@ def test_all_four_analysis_endpoints_record_failed_run_and_return_500_on_unexpec
     app.state.test_generation_service = _ExplodingService
     app.state.code_review_service = _ExplodingService
 
+    app_file_id = uuid4()
     sqlite_session.add(
         RepositoryFile(
-            id=uuid4(),
+            id=app_file_id,
             repository_id=REPO_ID,
             path="src/app.py",
             size_bytes=100,
             line_count=10,
             content_hash="hash_src_app_py",
+        )
+    )
+    sqlite_session.flush()
+    sqlite_session.add(
+        CodeChunk(
+            id=uuid4(),
+            repository_id=REPO_ID,
+            file_id=app_file_id,
+            content="def main() -> str:\n    return 'ok'\n",
+            token_count=10,
+            embedding=[0.0] * 768,
+            start_line=1,
+            end_line=10,
+            content_hash="chunk_src_app_py",
+            chunk_metadata={"file_path": "src/app.py"},
         )
     )
     sqlite_session.commit()
@@ -3410,7 +3417,6 @@ def test_groq_provider_attaches_raw_response_and_reuses_client() -> None:
 @pytest.mark.asyncio
 async def test_gemini_provider_does_not_corrupt_json_array_response() -> None:
     import httpx
-    from pydantic import TypeAdapter
 
     array_json = '[{"id": "1", "name": "first"}, {"id": "2", "name": "second"}]'
 

@@ -30,6 +30,7 @@ from app.api.v1.dependencies import ensure_min_role
 from app.core.database import get_db, run_db
 from app.models.user import UserRole
 from app.core.errors import APIError, ErrorCode
+from app.core.input_security import require_safe_repo_path
 from app.core.secret_redaction import redact, redact_obj
 from app.core.stage_metrics import StageExecutionTimer
 from app.schemas.analysis import (
@@ -40,12 +41,13 @@ from app.schemas.analysis import (
 )
 from app.services.explanation_orchestrator import (
     record_analysis_run,
-    resolve_target_and_build_context,
+    resolve_target_and_build_context_async,
 )
 from app.services.test_generation_orchestrator import (
     build_repository_test_context,
-    detect_repository_test_framework,
+    detect_repository_test_framework_async,
     validate_and_sanitize_generated_tests,
+    validate_target_framework_compatibility,
 )
 
 logger = logging.getLogger(__name__)
@@ -111,22 +113,34 @@ async def _execute_generate_tests_pipeline(
     user_id = _request_user_id(request)
     repo = await _owned_repository_async(repository_id, request, db)
 
+    safe_target_path = require_safe_repo_path(payload.target.path)
+    validate_target_framework_compatibility(safe_target_path, payload.framework)
+
     await _stage("retrieving_context", "Resolving target and gathering repository context...")
+    github_source_service = getattr(request.app.state, "github_source_service", None)
     with timer.measure("target_resolution_and_context"):
         explain_compat_req = ExplainCodeRequest(target=payload.target, options=payload.options)
-        resolved = await run_db(db, resolve_target_and_build_context, repository_id, repo, explain_compat_req, db)
+        resolved = await resolve_target_and_build_context_async(
+            repository_id,
+            repo,
+            explain_compat_req,
+            db,
+            user_id=user_id,
+            github_source_service=github_source_service,
+        )
         payload.target = resolved.target
 
     await _stage("detecting_framework", "Detecting test framework, fixtures, and coverage gaps...")
     with timer.measure("framework_detection"):
-        detection, manifest_contents, all_repo_files = await run_db(
-            db,
-            detect_repository_test_framework,
+        detection, manifest_contents, all_repo_files = await detect_repository_test_framework_async(
             repository_id=repository_id,
             target_path=resolved.target.path,
             requested_framework=payload.framework,
             db=db,
+            user_id=user_id,
             preloaded_repo_files=resolved.repo_files if resolved.repo_files else None,
+            preloaded_repo=repo,
+            github_source_service=github_source_service,
         )
         test_context, proposed_test_path = await run_db(
             db,

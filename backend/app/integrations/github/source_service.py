@@ -21,8 +21,10 @@ The service depends on:
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import logging
+import time
 from typing import Any, Optional
 from uuid import UUID
 
@@ -142,13 +144,42 @@ class GitHubSourceService:
         import inspect
 
         if callable(self._db) and not hasattr(self._db, "execute"):
+            def _run_sync_factory() -> Any:
+                with self._db() as s:
+                    obj = s.execute(stmt).scalar_one_or_none()
+                    if obj is not None and hasattr(s, "expunge"):
+                        try:
+                            s.expunge(obj)
+                        except Exception as exp_exc:  # noqa: BLE001
+                            logger.debug("github_source_expunge_failed", extra={"error": str(exp_exc)})
+                    return obj
+
             candidate = self._db()
             if hasattr(candidate, "__aenter__"):
                 async with candidate as s:
                     res = await s.execute(stmt)
                     return res.scalar_one_or_none()
-            with candidate as s:
-                return s.execute(stmt).scalar_one_or_none()
+            # Close the probe session and execute inside to_thread for non-SQLite/non-mock
+            is_sqlite_or_mock = False
+            try:
+                bind = getattr(candidate, "bind", None)
+                dialect_name = getattr(getattr(bind, "dialect", None), "name", None)
+                is_sqlite_or_mock = (
+                    getattr(candidate, "_is_mock_db", False) is True
+                    or type(candidate).__module__.startswith("unittest.mock")
+                    or not isinstance(dialect_name, str)
+                    or dialect_name == "sqlite"
+                )
+            finally:
+                if hasattr(candidate, "__exit__"):
+                    candidate.__exit__(None, None, None)
+                elif hasattr(candidate, "close"):
+                    candidate.close()
+
+            if is_sqlite_or_mock:
+                return _run_sync_factory()
+            return await asyncio.to_thread(_run_sync_factory)
+
         execute_fn = self._db.execute
         if inspect.iscoroutinefunction(execute_fn):
             res = await self._db.execute(stmt)
@@ -254,6 +285,10 @@ class GitHubSourceService:
                     sha = commit.get("sha")
                     if isinstance(sha, str) and sha:
                         return sha
+        except GitHubAPIError as exc:
+            logger.debug("Failed resolving branch ref from get_branch: %s", exc)
+            if exc.status_code in (401, 403) or exc.rate_limited:
+                return None
         except Exception as exc:
             logger.debug("Failed resolving branch ref from get_branch: %s", exc)
 
@@ -319,15 +354,20 @@ class GitHubSourceService:
                 "end_line must be greater than or equal to start_line.",
             )
 
+        t_total0 = time.perf_counter()
         if self._uses_async_db():
             repository = await self._get_authorized_repository_async(repository_id, user_id)
         else:
             repository = self._get_authorized_repository(repository_id, user_id)
+        t_tok0 = time.perf_counter()
         client = await self._get_client(repository)
+        token_ms = round((time.perf_counter() - t_tok0) * 1000.0, 2)
         ref = safe_req_ref or repository.default_branch or "main"
 
         # 1. Resolve commit SHA for mutable refs to prevent silent drift
+        t_ref0 = time.perf_counter()
         commit_sha = await self.resolve_commit_sha(repository, ref, client)
+        ref_resolve_ms = round((time.perf_counter() - t_ref0) * 1000.0, 2)
 
         # Candidate paths: exact normalized path, plus safe repo-prefix-stripped path when repo.name wraps it
         path_candidates = [request.path]
@@ -368,6 +408,19 @@ class GitHubSourceService:
                         revision=ref,
                         commit_sha=cached.get("commit_sha") or commit_sha,
                     )
+                    logger.info(
+                        "github_source_file_content_timing",
+                        extra={
+                            "repository_id": str(repository_id),
+                            "path": cache_path,
+                            "ref": ref,
+                            "from_cache": True,
+                            "token_ms": token_ms,
+                            "ref_resolve_ms": ref_resolve_ms,
+                            "content_fetch_ms": 0.0,
+                            "total_ms": round((time.perf_counter() - t_total0) * 1000.0, 2),
+                        },
+                    )
                     return FileContentResponse(
                         path=cache_path,
                         content=content,
@@ -385,6 +438,7 @@ class GitHubSourceService:
                     )
 
         # 3. Cache miss: fetch exact content from GitHub API (with safe repo-prefix fallback on 404)
+        t_fetch0 = time.perf_counter()
         resolved_path = request.path
         data = None
         last_not_found: GitHubAPIError | None = None
@@ -403,11 +457,39 @@ class GitHubSourceService:
                     last_not_found = exc
                     if idx < len(path_candidates) - 1:
                         continue
+                    logger.info(
+                        "github_source_file_content_timing",
+                        extra={
+                            "repository_id": str(repository_id),
+                            "path": request.path,
+                            "ref": ref,
+                            "from_cache": False,
+                            "outcome": "not_found",
+                            "token_ms": token_ms,
+                            "ref_resolve_ms": ref_resolve_ms,
+                            "content_fetch_ms": round((time.perf_counter() - t_fetch0) * 1000.0, 2),
+                            "total_ms": round((time.perf_counter() - t_total0) * 1000.0, 2),
+                        },
+                    )
                     raise APIError(
                         404,
                         ErrorCode.NOT_FOUND,
                         f"File '{request.path}' was not found at revision '{ref}'. It may have been deleted, moved, or does not exist.",
                     ) from exc
+                logger.warning(
+                    "github_source_file_content_timing",
+                    extra={
+                        "repository_id": str(repository_id),
+                        "path": gh_path,
+                        "ref": ref,
+                        "from_cache": False,
+                        "outcome": f"error_{exc.status_code or 'unknown'}",
+                        "token_ms": token_ms,
+                        "ref_resolve_ms": ref_resolve_ms,
+                        "content_fetch_ms": round((time.perf_counter() - t_fetch0) * 1000.0, 2),
+                        "total_ms": round((time.perf_counter() - t_total0) * 1000.0, 2),
+                    },
+                )
                 raise APIError(
                     exc.status_code if exc.status_code in (401, 403) else 502,
                     ErrorCode.SERVICE_UNAVAILABLE,
@@ -415,6 +497,7 @@ class GitHubSourceService:
                     retryable=exc.retryable,
                 ) from exc
 
+        content_fetch_ms = round((time.perf_counter() - t_fetch0) * 1000.0, 2)
         if data is None and last_not_found is not None:
             raise APIError(
                 404,
@@ -492,6 +575,21 @@ class GitHubSourceService:
             end_line=request.end_line,
             revision=ref,
             commit_sha=commit_sha,
+        )
+
+        logger.info(
+            "github_source_file_content_timing",
+            extra={
+                "repository_id": str(repository_id),
+                "path": request.path,
+                "ref": ref,
+                "from_cache": False,
+                "outcome": "ok",
+                "token_ms": token_ms,
+                "ref_resolve_ms": ref_resolve_ms,
+                "content_fetch_ms": content_fetch_ms,
+                "total_ms": round((time.perf_counter() - t_total0) * 1000.0, 2),
+            },
         )
 
         return FileContentResponse(

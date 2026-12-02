@@ -624,14 +624,26 @@ async def lifespan(app: FastAPI):
             logger.warning("webhook_worker_task_failed", extra={"error": str(exc)})
 
     # ── Background Sync Worker Task ──────────────────────────────────────────
+    sync_worker_stop_event = asyncio.Event()
+    app.state.sync_worker_stop_event = sync_worker_stop_event
     sync_worker_task = None
+    app.state.sync_worker_task = None
     if getattr(settings, "disable_embedded_sync_worker", False):
         logger.info("embedded_sync_worker_disabled_by_config", extra={"is_production": settings.is_production})
     else:
         try:
             from app.services.sync_worker import sync_worker_loop
+            from app.workers.sync_worker import generate_worker_id
 
-            sync_worker_task = asyncio.create_task(sync_worker_loop(app))
+            sync_worker_task = asyncio.create_task(
+                sync_worker_loop(
+                    app,
+                    worker_id=generate_worker_id(),
+                    stop_event=sync_worker_stop_event,
+                ),
+                name="embedded-sync-worker",
+            )
+            app.state.sync_worker_task = sync_worker_task
             logger.info("sync_worker_task_started")
         except Exception as exc:
             logger.warning("sync_worker_task_failed", extra={"error": str(exc)})
@@ -659,8 +671,10 @@ async def lifespan(app: FastAPI):
         except (asyncio.CancelledError, Exception):
             pass
 
-    if sync_worker_task:
-        sync_worker_task.cancel()
+    sync_worker_stop_event.set()
+    if sync_worker_task is not None:
+        if not sync_worker_task.done():
+            sync_worker_task.cancel()
         try:
             await sync_worker_task
         except (asyncio.CancelledError, Exception):

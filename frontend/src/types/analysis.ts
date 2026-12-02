@@ -88,7 +88,8 @@ export type AnalysisStatus =
   | 'RUNNING'
   | 'COMPLETED'
   | 'FAILED'
-  | 'CANCELLED';
+  | 'CANCELLED'
+  | 'INSUFFICIENT_CONTEXT';
 
 export type FindingSeverity = 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW' | 'INFO';
 
@@ -187,6 +188,10 @@ export interface BugDetectionResponse {
   static_findings_count: number;
   ai_findings_count: number;
   missing_context: string[];
+  source_analyzed?: boolean;
+  source_provenance?: 'db_chunk' | 'github_fallback' | 'none' | null;
+  analyzers_run?: string[];
+  scanner_notes?: string[];
   error_message?: string | null;
   stage_metrics?: StageMetrics | null;
   created_at: string;

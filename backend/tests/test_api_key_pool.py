@@ -628,5 +628,5 @@ class TestLifespanAndSyncWorkerKeyPoolWiring:
         )
 
         assert captured_provider_kwargs.get("redis") is fake_redis
-        assert "max_retries" not in captured_provider_kwargs
+        assert captured_provider_kwargs.get("max_retries") == int(getattr(real_settings, "embedding_max_retries", 4))
         assert captured_limiter_kwargs.get("max_requests_per_minute") == 360

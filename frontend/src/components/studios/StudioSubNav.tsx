@@ -16,9 +16,12 @@ import {
   ChevronDown,
   Check,
   Lock,
+  AlertTriangle,
+  Clock,
+  XCircle,
 } from 'lucide-react';
 import { cn } from '../../lib/utils';
-import type { Repository } from '../../types/api';
+import type { IndexStatus, Repository } from '../../types/api';
 import {
   useRepositoryBranches,
   useSwitchRepositoryBranch,
@@ -29,6 +32,24 @@ interface StudioSubNavProps {
   repository?: Repository;
   isLoading?: boolean;
   onOpenCommandPalette?: () => void;
+}
+
+function resolveEffectiveIndexStatus(repository?: Repository): IndexStatus | undefined {
+  if (!repository) return undefined;
+  if (repository.index_status) return repository.index_status;
+  const chunkCount = typeof repository.chunk_count === 'number' ? repository.chunk_count : undefined;
+  const fileCount = typeof repository.file_count === 'number' ? repository.file_count : undefined;
+  switch (repository.sync_status) {
+    case 'SYNCED':
+      if (chunkCount === 0 || fileCount === 0) return 'EMPTY';
+      return 'READY';
+    case 'FAILED':
+      return (chunkCount ?? 0) > 0 ? 'PARTIAL' : 'FAILED';
+    case 'SYNCING':
+    case 'NOT_SYNCED':
+    default:
+      return (chunkCount ?? 0) > 0 ? 'PARTIAL' : 'NOT_INDEXED';
+  }
 }
 
 export function StudioSubNav({ repository, isLoading, onOpenCommandPalette }: StudioSubNavProps) {
@@ -75,6 +96,7 @@ export function StudioSubNav({ repository, isLoading, onOpenCommandPalette }: St
   }, [isBranchMenuOpen]);
 
   const syncStatus = repository?.sync_status;
+  const effectiveIndexStatus = resolveEffectiveIndexStatus(repository);
   const isSyncing = syncStatus === 'SYNCING' || syncMutation.isPending || switchBranchMutation.isPending;
 
   const repoName = repository?.name ?? repository?.full_name?.split('/')[1] ?? (isLoading ? 'Loading...' : 'Repository');
@@ -299,9 +321,12 @@ export function StudioSubNav({ repository, isLoading, onOpenCommandPalette }: St
               <RefreshCw className="h-3.5 w-3.5 animate-spin" />
               <span>Syncing…</span>
             </div>
-          ) : syncStatus === 'SYNCED' ? (
+          ) : effectiveIndexStatus === 'READY' ? (
             <div className="flex items-center gap-1.5">
-              <span className="hidden md:inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/25 text-emerald-700 dark:text-emerald-400 text-[11px] font-medium">
+              <span
+                className="hidden md:inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/25 text-emerald-700 dark:text-emerald-400 text-[11px] font-medium"
+                title={repository?.index_readiness_reason ?? 'Repository index is ready for AI retrieval.'}
+              >
                 <CheckCircle2 className="h-3 w-3" />
                 Indexed
               </span>
@@ -315,19 +340,54 @@ export function StudioSubNav({ repository, isLoading, onOpenCommandPalette }: St
                 <span>Sync</span>
               </button>
             </div>
-          ) : syncStatus === 'FAILED' ? (
+          ) : effectiveIndexStatus === 'EMPTY' || effectiveIndexStatus === 'PARTIAL' ? (
             <div className="flex items-center gap-1.5">
               <span
-                className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-destructive/10 border border-destructive/20 text-destructive text-[11px] font-medium max-w-[260px]"
-                title={repository?.last_sync_error ?? 'The last synchronization failed.'}
+                className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500/10 border border-amber-500/25 text-amber-700 dark:text-amber-400 text-[11px] font-medium max-w-[260px]"
+                title={
+                  repository?.index_readiness_reason ??
+                  (effectiveIndexStatus === 'EMPTY'
+                    ? 'Repository has 0 persisted code chunks and requires re-indexing.'
+                    : 'Repository is partially indexed; some files lack chunks.')
+                }
               >
+                <AlertTriangle className="h-3 w-3 shrink-0" />
                 <span className="truncate">
-                  {repository?.last_sync_error ? `Failed: ${repository.last_sync_error}` : 'Failed'}
+                  {effectiveIndexStatus === 'EMPTY' ? 'Empty Index' : 'Partial Index'}
                 </span>
               </span>
               <button
                 onClick={() => syncMutation.mutate({ id: repoId, force: true })}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md bg-destructive text-destructive-foreground hover:bg-destructive/90 transition-colors shadow-2xs"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md bg-amber-500/15 border border-amber-500/30 text-amber-700 dark:text-amber-300 hover:bg-amber-500/25 transition-colors cursor-pointer"
+                title={repository?.index_readiness_reason ?? 'Force re-index repository'}
+                aria-label="Force re-index repository"
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                <span>Sync</span>
+              </button>
+            </div>
+          ) : effectiveIndexStatus === 'FAILED' ? (
+            <div className="flex items-center gap-1.5">
+              <span
+                className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-destructive/10 border border-destructive/20 text-destructive text-[11px] font-medium max-w-[260px]"
+                title={
+                  repository?.last_sync_error ??
+                  repository?.index_readiness_reason ??
+                  'The last synchronization failed.'
+                }
+              >
+                <XCircle className="h-3 w-3 shrink-0" />
+                <span className="truncate">
+                  {repository?.last_sync_error
+                    ? `Failed: ${repository.last_sync_error}`
+                    : repository?.index_readiness_reason
+                    ? `Failed: ${repository.index_readiness_reason}`
+                    : 'Failed'}
+                </span>
+              </span>
+              <button
+                onClick={() => syncMutation.mutate({ id: repoId, force: true })}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md bg-destructive text-destructive-foreground hover:bg-destructive/90 transition-colors shadow-2xs cursor-pointer"
                 title="Retry repository sync"
                 aria-label="Retry sync"
               >
@@ -336,14 +396,25 @@ export function StudioSubNav({ repository, isLoading, onOpenCommandPalette }: St
               </button>
             </div>
           ) : (
-            <button
-              onClick={() => syncMutation.mutate(repoId)}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md bg-primary text-primary-foreground hover:bg-primary/90 transition-colors shadow-2xs"
-              title="Start repository indexing"
-            >
-              <RefreshCw className="h-3.5 w-3.5" />
-              <span>Sync</span>
-            </button>
+            <div className="flex items-center gap-1.5">
+              {effectiveIndexStatus === 'NOT_INDEXED' && (
+                <span
+                  className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-muted border border-border text-muted-foreground text-[11px] font-medium"
+                  title={repository?.index_readiness_reason ?? 'Repository has not been indexed yet.'}
+                >
+                  <Clock className="h-3 w-3 shrink-0" />
+                  <span>Not Indexed</span>
+                </span>
+              )}
+              <button
+                onClick={() => syncMutation.mutate(repoId)}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md bg-primary text-primary-foreground hover:bg-primary/90 transition-colors shadow-2xs cursor-pointer"
+                title={repository?.index_readiness_reason ?? 'Start repository indexing'}
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                <span>Sync</span>
+              </button>
+            </div>
           )}
         </div>
       </div>

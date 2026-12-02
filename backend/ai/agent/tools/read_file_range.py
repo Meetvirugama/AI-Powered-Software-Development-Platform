@@ -58,42 +58,43 @@ def _chunks_cover_span(
     start_line: int,
     end_line: int,
     *,
-    max_boundary_gap: int = 5,
-    max_interior_gap: int = 10,
+    total_lines: int | None = None,
 ) -> bool:
-    """Return True if indexed chunks cover `[start_line..end_line]` without large missing spans."""
-    if end_line < start_line:
-        return False
-
+    """Return True if chunks contiguously cover `[start_line..end_line]` (allowing <=2 blank lines between chunks)."""
     intervals: list[tuple[int, int]] = []
     for c in chunks:
         s_ln = getattr(c, "start_line", None)
         e_ln = getattr(c, "end_line", None)
-        if isinstance(s_ln, int) and isinstance(e_ln, int) and e_ln >= start_line and s_ln <= end_line:
-            intervals.append((max(start_line, s_ln), min(end_line, e_ln)))
-
+        if isinstance(s_ln, int) and isinstance(e_ln, int) and s_ln > 0 and e_ln >= s_ln:
+            intervals.append((s_ln, e_ln))
     if not intervals:
         return False
 
-    intervals.sort()
-    merged: list[tuple[int, int]] = [intervals[0]]
-    for cur_s, cur_e in intervals[1:]:
-        prev_s, prev_e = merged[-1]
-        if cur_s <= prev_e + 1:
-            merged[-1] = (prev_s, max(prev_e, cur_e))
-        else:
-            merged.append((cur_s, cur_e))
+    intervals.sort(key=lambda pair: (pair[0], pair[1]))
+    merged: list[list[int]] = []
+    for s_ln, e_ln in intervals:
+        if not merged or s_ln > merged[-1][1] + 1:
+            merged.append([s_ln, e_ln])
+        elif e_ln > merged[-1][1]:
+            merged[-1][1] = e_ln
 
-    leading_gap = merged[0][0] - start_line
-    trailing_gap = end_line - merged[-1][1]
-    if leading_gap > max_boundary_gap or trailing_gap > max_boundary_gap:
+    req_start = max(1, start_line)
+    target_end = min(end_line, total_lines) if (isinstance(total_lines, int) and total_lines > 0) else end_line
+    if target_end < req_start:
+        return any(s_ln <= req_start <= e_ln for s_ln, e_ln in merged)
+
+    overlapping = [(s_ln, e_ln) for s_ln, e_ln in merged if e_ln >= req_start and s_ln <= target_end]
+    if not overlapping:
         return False
 
-    for idx in range(1, len(merged)):
-        interior_gap = merged[idx][0] - merged[idx - 1][1] - 1
-        if interior_gap > max_interior_gap:
-            return False
+    if overlapping[0][0] > req_start + 1:
+        return False
+    if overlapping[-1][1] < target_end - 1:
+        return False
 
+    for (_, prev_end), (next_start, _) in zip(overlapping, overlapping[1:]):
+        if next_start - prev_end - 1 > 2:
+            return False
     return True
 
 
@@ -193,7 +194,12 @@ async def run_read_file_range(
                     error_message=msg,
                 )
 
-            if chunks and _chunks_cover_span(chunks, start_line, target_end):
+            if chunks and _chunks_cover_span(
+                chunks,
+                start_line,
+                target_end,
+                total_lines=total_lines if total_lines > 0 else None,
+            ):
                 reconstructed = redact(
                     reconstruct_file_from_chunks(
                         chunks,
@@ -221,12 +227,14 @@ async def run_read_file_range(
                         call_id=call_id,
                         tool_name=TOOL_NAME,
                         result={
+                            "status": "ok",
                             "file_path": file_record.path,
                             "start_line": start_line,
                             "end_line": actual_end,
                             "content": reconstructed,
                             "total_file_lines": total_lines,
                             "retrieval_source": "db_chunk",
+                            "source_provenance": "db_chunk",
                         },
                         evidence=evidence,
                         is_error=False,
@@ -262,12 +270,14 @@ async def run_read_file_range(
                 call_id=call_id,
                 tool_name=TOOL_NAME,
                 result={
+                    "status": "ok",
                     "file_path": ev_path,
                     "start_line": fb.start_line,
                     "end_line": fb.end_line,
                     "content": fb.content or "",
                     "total_file_lines": fb.total_file_lines,
                     "retrieval_source": "github_fallback",
+                    "source_provenance": "github_fallback",
                 },
                 evidence=evidence,
                 is_error=False,
