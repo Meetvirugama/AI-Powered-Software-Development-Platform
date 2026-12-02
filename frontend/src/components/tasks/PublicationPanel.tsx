@@ -21,7 +21,7 @@ import {
   taskKeys,
 } from '../../hooks/useTasks';
 import { useRepository } from '../../hooks/useRepositories';
-import { getTaskPullRequest } from '../../services/tasks';
+import { authorizeTaskPublication, getTaskPullRequest } from '../../services/tasks';
 import {
   TaskStatus,
   isPublicationEligible,
@@ -141,6 +141,12 @@ export function PublicationPanel({
     setPublishError(null);
     setIsSubmitting(true);
     try {
+      if (task.status !== TaskStatus.PUBLISHING && verifiedSha) {
+        await authorizeTaskPublication(task.task_id, {
+          head_sha: verifiedSha,
+          notes: 'User authorized Draft PR publication',
+        });
+      }
       const res = await publishMutation.mutateAsync({
         publication_authorized: true,
         title: `[AI Task] ${task.title}`,
