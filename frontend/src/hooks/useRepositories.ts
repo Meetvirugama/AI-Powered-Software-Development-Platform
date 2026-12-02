@@ -18,6 +18,7 @@ import {
   getRepositoryPullRequests,
 } from '../services/repositories';
 import type {
+  IndexStatus,
   PaginatedRepositoryResponse,
   Repository,
   SyncProgress,
@@ -135,30 +136,80 @@ export function useRepository(
  *   The entire SYNCING state is represented as CLONING until the backend
  *   exposes the Scanning/Indexing intermediate stages.
  */
-export function syncProgressFromStatus(status: SyncStatus, jobStage?: string | null): SyncProgress {
-  switch (status) {
-    case 'SYNCING': {
-      // The backend now reports the running job's stage (GET /repositories/:id/sync-jobs).
-      const stageMap: Record<string, { stage: SyncProgress['stage']; label: string }> = {
-        CLONING: { stage: 'CLONING', label: 'Cloning repository…' },
-        SCANNING: { stage: 'SCANNING', label: 'Scanning files…' },
-        INDEXING: { stage: 'INDEXING', label: 'Indexing code…' },
-        FINALIZING: { stage: 'INDEXING', label: 'Finalizing index…' },
-      };
-      const mapped = jobStage ? stageMap[jobStage] : undefined;
-      if (mapped) {
-        return { stage: mapped.stage, label: mapped.label, isActive: true, isComplete: false, isFailed: false };
-      }
-      // General syncing state without assuming specific sub-stages
-      return {
-        stage: 'SYNCING',
-        label: 'Syncing repository…',
-        isActive: true,
-        isComplete: false,
-        isFailed: false,
-      };
+export function syncProgressFromStatus(
+  status: SyncStatus,
+  jobStage?: string | null,
+  indexStatus?: IndexStatus,
+): SyncProgress {
+  if (status === 'SYNCING') {
+    // The backend now reports the running job's stage (GET /repositories/:id/sync-jobs).
+    const stageMap: Record<string, { stage: SyncProgress['stage']; label: string }> = {
+      CLONING: { stage: 'CLONING', label: 'Cloning repository…' },
+      SCANNING: { stage: 'SCANNING', label: 'Scanning files…' },
+      INDEXING: { stage: 'INDEXING', label: 'Indexing code…' },
+      FINALIZING: { stage: 'INDEXING', label: 'Finalizing index…' },
+    };
+    const mapped = jobStage ? stageMap[jobStage] : undefined;
+    if (mapped) {
+      return { stage: mapped.stage, label: mapped.label, isActive: true, isComplete: false, isFailed: false };
     }
+    // General syncing state without assuming specific sub-stages
+    return {
+      stage: 'SYNCING',
+      label: 'Syncing repository…',
+      isActive: true,
+      isComplete: false,
+      isFailed: false,
+    };
+  }
 
+  if (indexStatus) {
+    switch (indexStatus) {
+      case 'READY':
+        return {
+          stage: 'READY',
+          label: 'Ready',
+          isActive: false,
+          isComplete: true,
+          isFailed: false,
+        };
+      case 'EMPTY':
+        return {
+          stage: 'EMPTY',
+          label: 'Empty index',
+          isActive: false,
+          isComplete: false,
+          isFailed: false,
+        };
+      case 'PARTIAL':
+        return {
+          stage: 'PARTIAL',
+          label: 'Partial index',
+          isActive: false,
+          isComplete: false,
+          isFailed: false,
+        };
+      case 'FAILED':
+        return {
+          stage: 'FAILED',
+          label: 'Failed',
+          isActive: false,
+          isComplete: false,
+          isFailed: true,
+        };
+      case 'NOT_INDEXED':
+      default:
+        return {
+          stage: 'NOT_STARTED',
+          label: 'Not indexed',
+          isActive: false,
+          isComplete: false,
+          isFailed: false,
+        };
+    }
+  }
+
+  switch (status) {
     case 'SYNCED':
       return {
         stage: 'READY',

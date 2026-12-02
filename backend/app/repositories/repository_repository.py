@@ -144,6 +144,33 @@ class RepositoryRepository:
         self.session.refresh(job)
         return job
 
+    def create_sync_job_and_mark_syncing(
+        self,
+        repository_id: uuid.UUID,
+        user_id: uuid.UUID,
+        *,
+        commit_sha: Optional[str] = None,
+    ) -> SyncJob:
+        """Atomically create a QUEUED SyncJob and mark the repository SYNCING in one transaction (SYNC-008)."""
+        job = SyncJob(
+            repository_id=repository_id,
+            user_id=user_id,
+            status=SyncJobStatus.QUEUED,
+            stage=SyncJobStage.QUEUED.value,
+            commit_sha=commit_sha,
+        )
+        try:
+            self.session.add(job)
+            repo = self.get_by_id(repository_id)
+            if repo is not None:
+                repo.sync_status = SyncStatus.SYNCING
+            self.session.commit()
+            self.session.refresh(job)
+            return job
+        except Exception:
+            self.session.rollback()
+            raise
+
     def mark_sync_job_failed(self, job_id: uuid.UUID, error_message: Optional[str] = None) -> Optional[SyncJob]:
         """Record a dispatch failure after a job has been persisted."""
         job = self.session.get(SyncJob, job_id)
@@ -160,7 +187,20 @@ class RepositoryRepository:
             self.session.refresh(job)
         return job
 
-    def refresh_repository_counts(self, repository_id: uuid.UUID) -> tuple[int, int, int]:
+    def count_persisted_chunks(self, repository_id: uuid.UUID) -> int:
+        """Return live persisted CodeChunk count for a repository."""
+        from app.models.code_chunk import CodeChunk
+
+        return int(
+            self.session.scalar(
+                select(func.count(CodeChunk.id)).where(CodeChunk.repository_id == repository_id)
+            )
+            or 0
+        )
+
+    def refresh_repository_counts(
+        self, repository_id: uuid.UUID, *, commit: bool = False
+    ) -> tuple[int, int, int]:
         """Recompute and persist denormalized file, symbol, and chunk counts for one repository."""
         from app.models.code_chunk import CodeChunk
 
@@ -187,7 +227,15 @@ class RepositoryRepository:
             repo.file_count = file_count
             repo.symbol_count = symbol_count
             repo.chunk_count = chunk_count
+        if commit:
+            self.session.commit()
         return file_count, symbol_count, chunk_count
+
+    def detect_zero_chunk_synced_repositories(
+        self, *, limit: Optional[int] = None
+    ) -> list[dict[str, Any]]:
+        """Read-only helper returning SYNCED repositories with files but 0 persisted code_chunks."""
+        return detect_zero_chunk_synced_repositories(self.session, limit=limit)
 
     def list_sync_jobs(self, repository_id: uuid.UUID, limit: int = 20) -> list[SyncJob]:
         stmt = (
@@ -449,3 +497,65 @@ def cleanup_repository_redis_resources(
         logger.debug("sync_jobs_queue_purge_skipped", extra={"error": str(exc), "repo_id": str(repo_id)})
 
     return {"keys_invalidated": keys_invalidated, "jobs_drained": jobs_drained}
+
+
+def detect_zero_chunk_synced_repositories(
+    db: Session,
+    *,
+    limit: Optional[int] = None,
+) -> list[dict[str, Any]]:
+    """Read-only query identifying SYNCED repositories that have files but zero persisted code chunks (SYNC-003)."""
+    from app.models.code_chunk import CodeChunk
+
+    file_counts_sq = (
+        select(
+            RepositoryFile.repository_id.label("repository_id"),
+            func.count(RepositoryFile.id).label("actual_file_count"),
+        )
+        .group_by(RepositoryFile.repository_id)
+        .subquery()
+    )
+    chunk_counts_sq = (
+        select(
+            CodeChunk.repository_id.label("repository_id"),
+            func.count(CodeChunk.id).label("actual_chunk_count"),
+        )
+        .group_by(CodeChunk.repository_id)
+        .subquery()
+    )
+
+    stmt = (
+        select(Repository, file_counts_sq.c.actual_file_count)
+        .join(file_counts_sq, file_counts_sq.c.repository_id == Repository.id)
+        .outerjoin(chunk_counts_sq, chunk_counts_sq.c.repository_id == Repository.id)
+        .where(
+            Repository.sync_status == SyncStatus.SYNCED,
+            file_counts_sq.c.actual_file_count > 0,
+            func.coalesce(chunk_counts_sq.c.actual_chunk_count, 0) == 0,
+        )
+        .order_by(Repository.created_at.asc(), Repository.id.asc())
+    )
+    if limit is not None and limit > 0:
+        stmt = stmt.limit(limit)
+
+    rows = db.execute(stmt).all()
+    results: list[dict[str, Any]] = []
+    for repo, actual_file_count in rows:
+        sync_val = repo.sync_status.value if hasattr(repo.sync_status, "value") else str(repo.sync_status)
+        results.append(
+            {
+                "repository_id": repo.id,
+                "user_id": repo.user_id,
+                "owner": repo.owner,
+                "name": repo.name,
+                "full_name": f"{repo.owner}/{repo.name}",
+                "sync_status": sync_val,
+                "stored_file_count": int(getattr(repo, "file_count", 0) or 0),
+                "stored_chunk_count": int(getattr(repo, "chunk_count", 0) or 0),
+                "actual_file_count": int(actual_file_count or 0),
+                "actual_chunk_count": 0,
+                "last_indexed_commit_sha": repo.last_indexed_commit_sha,
+                "last_synced_at": repo.last_synced_at.isoformat() if repo.last_synced_at else None,
+            }
+        )
+    return results
