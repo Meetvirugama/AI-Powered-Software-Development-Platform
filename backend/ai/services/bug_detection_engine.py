@@ -49,7 +49,7 @@ from ai.schemas.validator import OutputValidator
 
 logger = logging.getLogger(__name__)
 
-_DEFAULT_MODEL = "gemini-3.8-flash"
+_DEFAULT_MODEL = "openai/gpt-oss-120b"
 _MAX_REPAIR_ATTEMPTS = 2
 
 
@@ -61,8 +61,9 @@ def _resolve_engine_model(model: str | None, llm: Any) -> str:
         prov_model = getattr(getattr(llm, "provider", None), "default_model", None)
         if isinstance(prov_model, str) and prov_model.strip():
             return prov_model
-        from app.core.config import settings
-        return settings.active_chat_model
+        from app.core.config import get_settings
+
+        return get_settings().active_chat_model
     except Exception:  # noqa: BLE001
         return model or _DEFAULT_MODEL
 
@@ -115,11 +116,11 @@ class BugDetectionEngine(BugDetectionServiceProtocol):
         provider_name = getattr(provider, "provider_name", None) or getattr(provider, "name", None)
         if isinstance(provider_name, str):
             normalized = provider_name.strip().lower()
-            if normalized not in ("gemini", "groq", "mock", "test"):
+            if normalized not in ("groq", "mock", "test"):
                 raise APIError(
                     400,
                     ErrorCode.INVALID_REQUEST,
-                    f"Provider '{provider_name}' is not permitted by policy. Only Gemini and Groq are allowed.",
+                    f"Provider '{provider_name}' is not permitted by policy. Only Groq is allowed.",
                 )
 
     async def detect_bugs(
@@ -147,6 +148,7 @@ class BugDetectionEngine(BugDetectionServiceProtocol):
                 # Lazy import built-in scanner if not explicitly injected
                 try:
                     from app.services.bug_detection_orchestrator import BuiltinStaticBugScanner
+
                     scanner = BuiltinStaticBugScanner()
                 except ImportError:
                     scanner = None
@@ -209,9 +211,18 @@ class BugDetectionEngine(BugDetectionServiceProtocol):
             ]
 
             prov = getattr(self._llm, "provider", None)
-            prov_name = str(getattr(prov, "provider_name", None) or getattr(prov, "name", "") or "").lower()
+            prov_name = str(
+                getattr(prov, "provider_name", None) or getattr(prov, "name", "") or ""
+            ).lower()
             is_groq = prov_name == "groq"
-            max_tokens = 1800 if is_groq else 2048
+            tpm_budget = None
+            try:
+                from app.core.config import get_settings
+
+                tpm_budget = getattr(get_settings(), "groq_tpm_budget", None)
+            except Exception:  # noqa: BLE001
+                tpm_budget = None
+            max_tokens = 1800 if (is_groq and tpm_budget is not None) else 2048
 
             req = LLMRequest(
                 model=self._model,
@@ -240,7 +251,11 @@ class BugDetectionEngine(BugDetectionServiceProtocol):
                         parsed = {"findings": parsed}
 
                     # Sanitize and resiliently populate required fields before strict schema validation
-                    if isinstance(parsed, dict) and "findings" in parsed and isinstance(parsed["findings"], list):
+                    if (
+                        isinstance(parsed, dict)
+                        and "findings" in parsed
+                        and isinstance(parsed["findings"], list)
+                    ):
                         normalized_items: list[dict[str, Any]] = []
                         for idx, item in enumerate(parsed["findings"]):
                             if not isinstance(item, dict):
@@ -286,7 +301,13 @@ class BugDetectionEngine(BugDetectionServiceProtocol):
 
                     envelope = _LLMBugFindingsEnvelope.model_validate(parsed)
                     break
-                except (LLMValidationError, json.JSONDecodeError, ValidationError, ValueError, TypeError) as err:
+                except (
+                    LLMValidationError,
+                    json.JSONDecodeError,
+                    ValidationError,
+                    ValueError,
+                    TypeError,
+                ) as err:
                     logger.warning(
                         "bug_detection_validation_failed",
                         extra={"attempt": attempt, "error": str(err)},

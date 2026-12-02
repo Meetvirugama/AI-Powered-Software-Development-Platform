@@ -121,6 +121,7 @@ _COMPATIBLE_CATEGORIES: dict[str, frozenset[str]] = {
 _SECRET_REDACTION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("openai_key", re.compile(r"\bsk-(?:proj-|ant-)?[A-Za-z0-9_\-]{20,}")),
     ("groq_key", re.compile(r"\bgsk_[A-Za-z0-9]{20,}")),
+    ("jina_key", re.compile(r"\bjina_[A-Za-z0-9_\-]{20,}\b")),
     ("gemini_key", re.compile(r"\bAIza[0-9A-Za-z_\-]{35}\b")),
     ("github_token", re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,})")),
     ("aws_access_key", re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b")),
@@ -166,7 +167,9 @@ def resolve_bug_target_and_build_context(
     revision = target.revision or getattr(repo, "default_branch", None) or "main"
     missing_context: list[str] = []
 
-    if getattr(db, "_is_mock_db", None) is True or not hasattr(db, "query"):  # ISS-041: test-aware branch; pending DI refactor
+    if getattr(db, "_is_mock_db", None) is True or not hasattr(
+        db, "query"
+    ):  # ISS-041: test-aware branch; pending DI refactor
         snippet = TargetSnippet(
             file_path=safe_path,
             content="",
@@ -310,8 +313,7 @@ def resolve_bug_target_and_build_context(
         matching_symbols = [s for s in file_symbols if s.name == target.symbol]
         if target.start_line is not None and len(matching_symbols) > 1:
             matching_symbols = [
-                s for s in matching_symbols
-                if s.start_line <= target.start_line <= s.end_line
+                s for s in matching_symbols if s.start_line <= target.start_line <= s.end_line
             ] or matching_symbols
 
         if matching_symbols:
@@ -365,11 +367,12 @@ def resolve_bug_target_and_build_context(
         ) from exc
 
     eff_start = target.start_line or 1
-    eff_end = target.end_line or (line_count if line_count > 0 else max((c.end_line for c in file_chunks), default=1))
+    eff_end = target.end_line or (
+        line_count if line_count > 0 else max((c.end_line for c in file_chunks), default=1)
+    )
 
     selected_chunks = [
-        c for c in file_chunks
-        if c.end_line >= eff_start and c.start_line <= eff_end
+        c for c in file_chunks if c.end_line >= eff_start and c.start_line <= eff_end
     ]
     if not selected_chunks and file_chunks:
         selected_chunks = file_chunks
@@ -406,7 +409,9 @@ def resolve_bug_target_and_build_context(
             for edge in caller_edges:
                 if edge.source_symbol_id is None:
                     continue
-                caller_sym = db.query(CodeSymbol).filter(CodeSymbol.id == edge.source_symbol_id).first()
+                caller_sym = (
+                    db.query(CodeSymbol).filter(CodeSymbol.id == edge.source_symbol_id).first()
+                )
                 if caller_sym:
                     caller_chunk = (
                         db.query(CodeChunk)
@@ -418,9 +423,15 @@ def resolve_bug_target_and_build_context(
                         )
                         .first()
                     )
-                    caller_file = db.query(RepositoryFile).filter(RepositoryFile.id == caller_sym.file_id).first()
+                    caller_file = (
+                        db.query(RepositoryFile)
+                        .filter(RepositoryFile.id == caller_sym.file_id)
+                        .first()
+                    )
                     caller_path = caller_file.path if caller_file else safe_path
-                    content_snippet = caller_chunk.content if caller_chunk else (caller_sym.signature or "")
+                    content_snippet = (
+                        caller_chunk.content if caller_chunk else (caller_sym.signature or "")
+                    )
                     caller_sites.append(
                         SymbolContext(
                             name=caller_sym.name,
@@ -429,7 +440,9 @@ def resolve_bug_target_and_build_context(
                             start_line=caller_sym.start_line,
                             end_line=caller_sym.end_line,
                             content=content_snippet,
-                            importance_score=float(getattr(caller_sym, "importance_score", 0.0) or 0.0),
+                            importance_score=float(
+                                getattr(caller_sym, "importance_score", 0.0) or 0.0
+                            ),
                         )
                     )
                     if caller_path not in related_file_paths and caller_path != safe_path:
@@ -510,17 +523,18 @@ def resolve_bug_target_and_build_context(
         revision=revision,
     )
 
-    from app.core.config import settings
-    is_groq = (getattr(settings, "ai_primary_provider", "") or "").lower() == "groq"
+    from app.core.config import get_settings
+
+    has_tpm_cap = getattr(get_settings(), "groq_tpm_budget", None) is not None
 
     effective_budget = payload.options.max_context_tokens or 6_000
     if scan_mode == "quick":
         effective_budget = min(effective_budget, 2_000)
     elif scan_mode in ("standard", "change"):
-        if is_groq and effective_budget > 3_000:
+        if has_tpm_cap and effective_budget > 3_000:
             effective_budget = 3_000
     elif scan_mode == "deep":
-        if is_groq and effective_budget > 3_200:
+        if has_tpm_cap and effective_budget > 3_200:
             effective_budget = 3_200
 
     # Invoke specialized bug context extraction
@@ -573,7 +587,9 @@ async def resolve_bug_target_and_build_context_async(
         return resolve_bug_target_and_build_context(repository_id, repo, payload, db)
 
     if not hasattr(db, "execute") or type(db).__module__.startswith("unittest.mock"):
-        return await run_db(db, resolve_bug_target_and_build_context, repository_id, repo, payload, db)
+        return await run_db(
+            db, resolve_bug_target_and_build_context, repository_id, repo, payload, db
+        )
 
     effective_user_id = user_id or getattr(repo, "user_id", None)
     resolver = SourceResolver(db, github_source_service=github_source_service)
@@ -665,7 +681,9 @@ async def resolve_bug_target_and_build_context_async(
             )
             paths_map = {r.path: (r.line_count or 0) for r in path_rows}
         except Exception:
-            paths_map = {resolved_path: (file_record.line_count or 0)} if file_record is not None else {}
+            paths_map = (
+                {resolved_path: (file_record.line_count or 0)} if file_record is not None else {}
+            )
 
         syms: list[CodeSymbol] = []
         if file_record is not None:
@@ -762,18 +780,16 @@ async def resolve_bug_target_and_build_context_async(
         raise APIError(
             404,
             ErrorCode.FILE_NOT_FOUND,
-            src_res.error_message or f"Target file '{resolved_path}' was not found in the indexed repository.",
+            src_res.error_message
+            or f"Target file '{resolved_path}' was not found in the indexed repository.",
         )
 
     code_content = (src_res.content or "") if src_res.ok else ""
     if not src_res.ok or not code_content.strip():
-        reason = (
-            src_res.error_message
-            or (
-                f"Target file '{resolved_path}' is empty and has no source code to analyze."
-                if src_res.ok
-                else f"Source code unavailable for '{resolved_path}' ({src_res.status})."
-            )
+        reason = src_res.error_message or (
+            f"Target file '{resolved_path}' is empty and has no source code to analyze."
+            if src_res.ok
+            else f"Source code unavailable for '{resolved_path}' ({src_res.status})."
         )
         missing_context.append(reason)
         empty_snippet = TargetSnippet(
@@ -821,7 +837,9 @@ async def resolve_bug_target_and_build_context_async(
     scan_mode = getattr(payload, "scan_mode", "standard") or "standard"
     lang_str = (file_record.language if file_record else None) or src_res.language or "python"
 
-    def _build_bug_enrichment() -> tuple[list[SymbolContext], list[str], list[RepositoryFile], str | None]:
+    def _build_bug_enrichment() -> tuple[
+        list[SymbolContext], list[str], list[RepositoryFile], str | None
+    ]:
         c_sites: list[SymbolContext] = []
         rel_paths: list[str] = []
         raw_static_src: str | None = None
@@ -841,14 +859,16 @@ async def resolve_bug_target_and_build_context_async(
                 )
                 if raw_chunks:
                     sel_chunks = [
-                        c for c in raw_chunks
-                        if c.end_line >= eff_start and c.start_line <= eff_end
+                        c for c in raw_chunks if c.end_line >= eff_start and c.start_line <= eff_end
                     ] or raw_chunks
-                    raw_static_src = reconstruct_file_from_chunks(
-                        sel_chunks,
-                        start_line=eff_start,
-                        end_line=eff_end,
-                    ) or None
+                    raw_static_src = (
+                        reconstruct_file_from_chunks(
+                            sel_chunks,
+                            start_line=eff_start,
+                            end_line=eff_end,
+                        )
+                        or None
+                    )
             except Exception as exc:
                 logger.debug("Failed loading unredacted chunks for static scan: %s", exc)
 
@@ -867,7 +887,9 @@ async def resolve_bug_target_and_build_context_async(
                 for edge in caller_edges:
                     if edge.source_symbol_id is None:
                         continue
-                    caller_sym = db.query(CodeSymbol).filter(CodeSymbol.id == edge.source_symbol_id).first()
+                    caller_sym = (
+                        db.query(CodeSymbol).filter(CodeSymbol.id == edge.source_symbol_id).first()
+                    )
                     if caller_sym:
                         caller_chunk = (
                             db.query(CodeChunk)
@@ -879,9 +901,15 @@ async def resolve_bug_target_and_build_context_async(
                             )
                             .first()
                         )
-                        caller_file = db.query(RepositoryFile).filter(RepositoryFile.id == caller_sym.file_id).first()
+                        caller_file = (
+                            db.query(RepositoryFile)
+                            .filter(RepositoryFile.id == caller_sym.file_id)
+                            .first()
+                        )
                         caller_path = caller_file.path if caller_file else resolved_path
-                        content_snippet = caller_chunk.content if caller_chunk else (caller_sym.signature or "")
+                        content_snippet = (
+                            caller_chunk.content if caller_chunk else (caller_sym.signature or "")
+                        )
                         c_sites.append(
                             SymbolContext(
                                 name=caller_sym.name,
@@ -890,7 +918,9 @@ async def resolve_bug_target_and_build_context_async(
                                 start_line=caller_sym.start_line,
                                 end_line=caller_sym.end_line,
                                 content=content_snippet,
-                                importance_score=float(getattr(caller_sym, "importance_score", 0.0) or 0.0),
+                                importance_score=float(
+                                    getattr(caller_sym, "importance_score", 0.0) or 0.0
+                                ),
                             )
                         )
                         if caller_path not in rel_paths and caller_path != resolved_path:
@@ -933,7 +963,9 @@ async def resolve_bug_target_and_build_context_async(
 
         return c_sites, rel_paths, sample_files, raw_static_src
 
-    caller_sites, related_file_paths, sample_repo_files, static_scan_content = await run_db(db, _build_bug_enrichment)
+    caller_sites, related_file_paths, sample_repo_files, static_scan_content = await run_db(
+        db, _build_bug_enrichment
+    )
 
     extractor = BugContextExtractor()
     defensive_guards = extractor.extract_error_handling_blocks(
@@ -967,17 +999,17 @@ async def resolve_bug_target_and_build_context_async(
         revision=resolved_revision,
     )
 
-    from app.core.config import settings
+    from app.core.config import get_settings
 
-    is_groq = (getattr(settings, "ai_primary_provider", "") or "").lower() == "groq"
+    has_tpm_cap = getattr(get_settings(), "groq_tpm_budget", None) is not None
     effective_budget = payload.options.max_context_tokens or 6_000
     if scan_mode == "quick":
         effective_budget = min(effective_budget, 2_000)
     elif scan_mode in ("standard", "change"):
-        if is_groq and effective_budget > 3_000:
+        if has_tpm_cap and effective_budget > 3_000:
             effective_budget = 3_000
     elif scan_mode == "deep":
-        if is_groq and effective_budget > 3_200:
+        if has_tpm_cap and effective_budget > 3_200:
             effective_budget = 3_200
 
     intelligence_context = extract_bug_context(
@@ -1018,6 +1050,7 @@ def redact_secrets_in_text(text: str | None) -> str:
     redacted = text
     for name, pattern in _SECRET_REDACTION_PATTERNS:
         if name == "credential_assignment":
+
             def _repl_assign(match: re.Match[str]) -> str:
                 prefix, val, suffix = match.group(1), match.group(2), match.group(3)
                 if _PLACEHOLDER_HINTS.search(val):
@@ -1053,6 +1086,7 @@ def sanitize_finding_secrets(finding: BugFinding) -> BugFinding:
 # ---------------------------------------------------------------------------
 # Built-in Deterministic AST & Pattern Static Bug Scanner
 # ---------------------------------------------------------------------------
+
 
 class BuiltinStaticBugScanner:
     """Deterministic AST and dangerous-pattern static scanner for repository targets.
@@ -1177,10 +1211,10 @@ class BuiltinStaticBugScanner:
                     )
                 )
             except SyntaxError as exc:
-                err_line = (base_start_line + (exc.lineno or 1) - 1) if exc.lineno else base_start_line
-                warnings.append(
-                    f"AST parser error in '{file_path}' at line {err_line}: {exc.msg}."
+                err_line = (
+                    (base_start_line + (exc.lineno or 1) - 1) if exc.lineno else base_start_line
                 )
+                warnings.append(f"AST parser error in '{file_path}' at line {err_line}: {exc.msg}.")
 
         # 3. Structural ASTBugAnalyzer integration (Prit's AST rules: AST-NULL-001, AST-ITER-001,
         #    AST-LOGIC-001, AST-SHADOW-001, AST-UNREACH-001, AST-ASYNC-001, AST-COMP-001, & JS/TS rules)
@@ -1203,7 +1237,14 @@ class BuiltinStaticBugScanner:
                 "logic_error": "logic_error",
                 "security": "security",
             }
-            skip_duplicate_rules = {"AST-RES-001", "AST-EXC-001", "AST-ARG-001", "AST-SEC-001", "AST-BOUND-001", "AST-SYNTAX-001"}
+            skip_duplicate_rules = {
+                "AST-RES-001",
+                "AST-EXC-001",
+                "AST-ARG-001",
+                "AST-SEC-001",
+                "AST-BOUND-001",
+                "AST-SYNTAX-001",
+            }
             for idx, af in enumerate(ast_result.findings):
                 if af.rule_id in skip_duplicate_rules and file_path.endswith(".py"):
                     continue
@@ -1229,8 +1270,12 @@ class BuiltinStaticBugScanner:
                             symbol_name=af.enclosing_symbol,
                         ),
                         evidence=redact_secrets_in_text(af.evidence or af.message),
-                        suggested_fix=redact_secrets_in_text(af.remediation) if af.remediation else None,
-                        confidence=af.confidence if af.confidence in ("high", "medium", "low") else "high",  # type: ignore[arg-type]
+                        suggested_fix=redact_secrets_in_text(af.remediation)
+                        if af.remediation
+                        else None,
+                        confidence=af.confidence
+                        if af.confidence in ("high", "medium", "low")
+                        else "high",  # type: ignore[arg-type]
                         is_uncertain=False,
                         source_type="STATIC",
                         rule_id=af.rule_id,
@@ -1379,7 +1424,9 @@ class BuiltinStaticBugScanner:
             # B307 / B602 / AST004 on Call nodes
             if isinstance(node, ast.Call):
                 start_ln = base_start_line + (getattr(node, "lineno", 1) - 1)
-                end_ln = base_start_line + (getattr(node, "end_lineno", getattr(node, "lineno", 1)) - 1)
+                end_ln = base_start_line + (
+                    getattr(node, "end_lineno", getattr(node, "lineno", 1)) - 1
+                )
                 if isinstance(node.func, ast.Name) and node.func.id in ("eval", "exec"):
                     ast_findings.append(
                         BugFinding(
@@ -1407,7 +1454,12 @@ class BuiltinStaticBugScanner:
                     isinstance(node.func, ast.Attribute)
                     and isinstance(node.func.value, ast.Name)
                     and node.func.value.id == "subprocess"
-                    and any(kw.arg == "shell" and isinstance(kw.value, ast.Constant) and kw.value.value is True for kw in node.keywords)
+                    and any(
+                        kw.arg == "shell"
+                        and isinstance(kw.value, ast.Constant)
+                        and kw.value.value is True
+                        for kw in node.keywords
+                    )
                 ):
                     ast_findings.append(
                         BugFinding(
@@ -1544,31 +1596,61 @@ def normalize_and_ground_findings(
             if "title" not in data:
                 data["title"] = _candidate_title(data, meta)
             if "category" not in data or not data["category"]:
-                data["category"] = meta.get("category") or data.get("rule_id") or data.get("issue_type") or "security"
+                data["category"] = (
+                    meta.get("category")
+                    or data.get("rule_id")
+                    or data.get("issue_type")
+                    or "security"
+                )
             if data.get("severity") and isinstance(data["severity"], str):
                 data["severity"] = data["severity"].upper()
             else:
                 sev = data.get("level") or meta.get("severity") or "MEDIUM"
                 data["severity"] = str(sev).upper()
             if "title" not in data:
-                data["title"] = data.get("message") or data.get("rule_id") or data.get("category") or "Potential defect"
+                data["title"] = (
+                    data.get("message")
+                    or data.get("rule_id")
+                    or data.get("category")
+                    or "Potential defect"
+                )
             if "description" not in data:
                 data["description"] = (
-                    data.get("message") or data.get("explanation") or data.get("evidence") or data["title"]
+                    data.get("message")
+                    or data.get("explanation")
+                    or data.get("evidence")
+                    or data["title"]
                 )
             if "evidence" not in data:
-                data["evidence"] = data.get("snippet") or data.get("code") or data.get("line_content") or meta.get("evidence") or data["description"]
-            if "suggested_fix" not in data and ("remediation" in data or "fix" in data or "remediation" in meta):
-                data["suggested_fix"] = data.get("remediation") or data.get("fix") or meta.get("remediation")
+                data["evidence"] = (
+                    data.get("snippet")
+                    or data.get("code")
+                    or data.get("line_content")
+                    or meta.get("evidence")
+                    or data["description"]
+                )
+            if "suggested_fix" not in data and (
+                "remediation" in data or "fix" in data or "remediation" in meta
+            ):
+                data["suggested_fix"] = (
+                    data.get("remediation") or data.get("fix") or meta.get("remediation")
+                )
             if "source_reference" not in data:
-                fp = data.get("file_path") or data.get("file") or data.get("path") or resolved.target.path
+                fp = (
+                    data.get("file_path")
+                    or data.get("file")
+                    or data.get("path")
+                    or resolved.target.path
+                )
                 s_ln = data.get("start_line") or data.get("line") or data.get("line_number")
                 e_ln = data.get("end_line") or meta.get("end_line") or s_ln
                 data["source_reference"] = {
                     "file_path": fp,
                     "start_line": s_ln,
                     "end_line": e_ln,
-                    "symbol_name": data.get("symbol_name") or data.get("symbol") or meta.get("enclosing_symbol"),
+                    "symbol_name": data.get("symbol_name")
+                    or data.get("symbol")
+                    or meta.get("enclosing_symbol"),
                     "revision": data.get("revision") or resolved.revision,
                 }
             finding = BugFinding.model_validate(data)
@@ -1606,17 +1688,28 @@ def normalize_and_ground_findings(
 
         # 3. Provenance & metadata computation (B-16)
         prov = finding.provenance or (
-            "static_rule" if finding.source_type == "STATIC" else ("combined" if finding.source_type == "COMBINED" else "llm")
+            "static_rule"
+            if finding.source_type == "STATIC"
+            else ("combined" if finding.source_type == "COMBINED" else "llm")
         )
         ev_hash = finding.evidence_hash or (
-            hashlib.sha256(finding.evidence.strip().encode("utf-8")).hexdigest()[:16] if finding.evidence else None
+            hashlib.sha256(finding.evidence.strip().encode("utf-8")).hexdigest()[:16]
+            if finding.evidence
+            else None
         )
-        dedup_key = finding.deduplication_key or f"{clean_path}:{s_line or 0}-{e_line or 0}:{str(finding.category).lower()}:{finding.rule_id or 'ai'}"
+        dedup_key = (
+            finding.deduplication_key
+            or f"{clean_path}:{s_line or 0}-{e_line or 0}:{str(finding.category).lower()}:{finding.rule_id or 'ai'}"
+        )
         rule_ver = finding.rule_version or ("1.0.0" if finding.rule_id else None)
 
         # 4. Severity inflation guard (B-16)
         sev = finding.severity
-        if finding.source_type == "AI" and (finding.is_uncertain or finding.confidence == "low") and sev == "CRITICAL":
+        if (
+            finding.source_type == "AI"
+            and (finding.is_uncertain or finding.confidence == "low")
+            and sev == "CRITICAL"
+        ):
             sev = "MEDIUM"
 
         updated_ref = finding.source_reference.model_copy(
@@ -1644,7 +1737,9 @@ def normalize_and_ground_findings(
     return grounded, dropped
 
 
-def _lines_overlap(a: AnalysisSourceReference, b: AnalysisSourceReference, tolerance: int = 2) -> bool:
+def _lines_overlap(
+    a: AnalysisSourceReference, b: AnalysisSourceReference, tolerance: int = 2
+) -> bool:
     """Return True if two source references point to overlapping or adjacent lines in the same file."""
     if a.file_path != b.file_path:
         return False
@@ -1675,22 +1770,39 @@ def _merge_two_findings(primary: BugFinding, secondary: BugFinding) -> BugFindin
 
         # B-16 Guard: Never elevate severity solely because an LLM labels it high.
         # If static rule categorized the defect as INFO or LOW, an LLM finding must not inflate it.
-        static_f = primary if primary.source_type == "STATIC" else (secondary if secondary.source_type == "STATIC" else None)
-        ai_f = primary if primary.source_type == "AI" else (secondary if secondary.source_type == "AI" else None)
-        if static_f and ai_f and static_f.severity in ("INFO", "LOW") and ai_f.severity in ("HIGH", "CRITICAL"):
+        static_f = (
+            primary
+            if primary.source_type == "STATIC"
+            else (secondary if secondary.source_type == "STATIC" else None)
+        )
+        ai_f = (
+            primary
+            if primary.source_type == "AI"
+            else (secondary if secondary.source_type == "AI" else None)
+        )
+        if (
+            static_f
+            and ai_f
+            and static_f.severity in ("INFO", "LOW")
+            and ai_f.severity in ("HIGH", "CRITICAL")
+        ):
             higher_sev = static_f.severity
         else:
             higher_sev = (
                 primary.severity
-                if SEVERITY_RANK.get(primary.severity, 0) >= SEVERITY_RANK.get(secondary.severity, 0)
+                if SEVERITY_RANK.get(primary.severity, 0)
+                >= SEVERITY_RANK.get(secondary.severity, 0)
                 else secondary.severity
             )
     else:
         merged_source_type = primary.source_type
-        merged_provenance = primary.provenance or ("static_rule" if merged_source_type == "STATIC" else "llm")
+        merged_provenance = primary.provenance or (
+            "static_rule" if merged_source_type == "STATIC" else "llm"
+        )
         merged_confidence = (
             primary.confidence
-            if CONFIDENCE_RANK.get(primary.confidence, 0) >= CONFIDENCE_RANK.get(secondary.confidence, 0)
+            if CONFIDENCE_RANK.get(primary.confidence, 0)
+            >= CONFIDENCE_RANK.get(secondary.confidence, 0)
             else secondary.confidence
         )
         merged_uncertain = primary.is_uncertain and secondary.is_uncertain
@@ -1708,7 +1820,10 @@ def _merge_two_findings(primary: BugFinding, secondary: BugFinding) -> BugFindin
     chosen_category = primary.category
     if chosen_category == "secrets" and secondary.category == "security":
         chosen_category = "security"
-    elif chosen_category in ("other", "logic_error") and secondary.category not in ("other", "logic_error"):
+    elif chosen_category in ("other", "logic_error") and secondary.category not in (
+        "other",
+        "logic_error",
+    ):
         chosen_category = secondary.category
 
     if secondary.evidence and secondary.evidence not in primary.evidence:
@@ -1725,18 +1840,31 @@ def _merge_two_findings(primary: BugFinding, secondary: BugFinding) -> BugFindin
         else secondary.description
     )
     merged_fix = primary.suggested_fix or secondary.suggested_fix
-    if primary.suggested_fix and secondary.suggested_fix and len(secondary.suggested_fix) > len(primary.suggested_fix):
+    if (
+        primary.suggested_fix
+        and secondary.suggested_fix
+        and len(secondary.suggested_fix) > len(primary.suggested_fix)
+    ):
         merged_fix = secondary.suggested_fix
 
-    s_lines = [x for x in (primary.source_reference.start_line, secondary.source_reference.start_line) if x is not None]
-    e_lines = [x for x in (primary.source_reference.end_line, secondary.source_reference.end_line) if x is not None]
+    s_lines = [
+        x
+        for x in (primary.source_reference.start_line, secondary.source_reference.start_line)
+        if x is not None
+    ]
+    e_lines = [
+        x
+        for x in (primary.source_reference.end_line, secondary.source_reference.end_line)
+        if x is not None
+    ]
     s_min = min(s_lines) if s_lines else None
     e_max = max(e_lines) if e_lines else None
     merged_ref = primary.source_reference.model_copy(
         update={
             "start_line": s_min,
             "end_line": e_max,
-            "symbol_name": primary.source_reference.symbol_name or secondary.source_reference.symbol_name,
+            "symbol_name": primary.source_reference.symbol_name
+            or secondary.source_reference.symbol_name,
             "revision": primary.source_reference.revision or secondary.source_reference.revision,
         }
     )
@@ -1822,6 +1950,7 @@ def filter_and_rank_findings(
 ) -> list[BugFinding]:
     """Filter findings by `min_severity` / source flags, calculate priority score, and sort deterministically."""
     from app.services.bug_priority_service import BugPriorityService
+
     priority_svc = BugPriorityService()
 
     min_rank = SEVERITY_RANK.get(min_severity, 2)
@@ -1841,7 +1970,8 @@ def filter_and_rank_findings(
             has_counter = bool(f.counterevidence)
             p_res = priority_svc.calculate_priority(
                 severity=str(f.severity),
-                evidence_level=f.evidence_level or ("PROVEN" if f.source_type == "STATIC" else "SUSPECTED"),
+                evidence_level=f.evidence_level
+                or ("PROVEN" if f.source_type == "STATIC" else "SUSPECTED"),
                 confidence=str(f.confidence),
                 has_callers=has_trace,
                 is_security=is_sec,
@@ -1851,7 +1981,13 @@ def filter_and_rank_findings(
             f = f.model_copy(update={"priority_score": p_res.priority_score})
 
         if not getattr(f, "evidence_level", None):
-            ev_lvl = "PROVEN" if f.source_type == "STATIC" else ("STRONG" if f.source_type == "COMBINED" or f.dependency_trace else "SUSPECTED")
+            ev_lvl = (
+                "PROVEN"
+                if f.source_type == "STATIC"
+                else (
+                    "STRONG" if f.source_type == "COMBINED" or f.dependency_trace else "SUSPECTED"
+                )
+            )
             f = f.model_copy(update={"evidence_level": ev_lvl})
 
         filtered.append(f)

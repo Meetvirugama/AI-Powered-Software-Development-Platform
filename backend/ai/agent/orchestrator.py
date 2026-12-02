@@ -90,13 +90,19 @@ class AgentOrchestrator:
             max_result_bytes=getattr(settings, "agent_max_tool_result_bytes", 8192),
         )
         self._rag_pipeline = rag_pipeline
-        self._model = model or getattr(settings, "agent_model", "gemini-3.8-flash")
-        self._primary_provider = primary_provider or getattr(settings, "agent_primary_provider", "gemini")
+        self._model = model or getattr(settings, "agent_model", "openai/gpt-oss-120b")
+        self._primary_provider = primary_provider or getattr(
+            settings, "agent_primary_provider", "groq"
+        )
         self._fallback_provider = (
-            fallback_provider if fallback_provider is not None else getattr(settings, "agent_fallback_provider", "groq")
+            fallback_provider
+            if fallback_provider is not None
+            else getattr(settings, "agent_fallback_provider", None)
         )
         self._fallback_enabled = (
-            fallback_enabled if fallback_enabled is not None else getattr(settings, "agent_fallback_enabled", True)
+            fallback_enabled
+            if fallback_enabled is not None
+            else getattr(settings, "agent_fallback_enabled", False)
         )
 
     async def run(
@@ -137,7 +143,9 @@ class AgentOrchestrator:
             max_evidence_bytes=getattr(settings, "agent_max_total_evidence_bytes", 24576),
         )
 
-        state.record_event("agent_started", "Agent investigation started", data={"question": question[:100]})
+        state.record_event(
+            "agent_started", "Agent investigation started", data={"question": question[:100]}
+        )
         logger.info(
             "agentic_chat_started",
             extra={"request_id": request_id, "repo_id": str(repo_uuid), "question": question[:100]},
@@ -157,21 +165,23 @@ class AgentOrchestrator:
                     if isinstance(c, CodeChunk):
                         initial_chunks.append(c)
                         c_meta = c.metadata if isinstance(c.metadata, dict) else {}
-                        state.add_evidence([
-                            AgentEvidenceItem(
-                                repository_id=str(repo_uuid),
-                                source_type="retrieval",
-                                file_path=c.file_path,
-                                start_line=c.start_line,
-                                end_line=c.end_line,
-                                content=c.content,
-                                chunk_id=str(c.id),
-                                score=c.score,
-                                tool_name="initial_retrieval",
-                                retrieval_source=c_meta.get("retrieval_source"),
-                                total_file_lines=c_meta.get("total_file_lines"),
-                            )
-                        ])
+                        state.add_evidence(
+                            [
+                                AgentEvidenceItem(
+                                    repository_id=str(repo_uuid),
+                                    source_type="retrieval",
+                                    file_path=c.file_path,
+                                    start_line=c.start_line,
+                                    end_line=c.end_line,
+                                    content=c.content,
+                                    chunk_id=str(c.id),
+                                    score=c.score,
+                                    tool_name="initial_retrieval",
+                                    retrieval_source=c_meta.get("retrieval_source"),
+                                    total_file_lines=c_meta.get("total_file_lines"),
+                                )
+                            ]
+                        )
             except Exception as exc:  # noqa: BLE001
                 logger.warning("agent_initial_retrieval_skipped", extra={"error": str(exc)})
             finally:
@@ -183,8 +193,12 @@ class AgentOrchestrator:
         # Add prior conversation turns if provided
         if history:
             for h in history[-10:]:
-                role = getattr(h, "role", None) or (h.get("role") if isinstance(h, dict) else "user")
-                content = getattr(h, "content", None) or (h.get("content") if isinstance(h, dict) else "")
+                role = getattr(h, "role", None) or (
+                    h.get("role") if isinstance(h, dict) else "user"
+                )
+                content = getattr(h, "content", None) or (
+                    h.get("content") if isinstance(h, dict) else ""
+                )
                 if role == "user":
                     state.messages.append(Message.user(content))
                 elif role == "assistant":
@@ -254,7 +268,9 @@ class AgentOrchestrator:
                     timeout=remaining_time,
                 )
             except asyncio.TimeoutError:
-                logger.error("agent_llm_call_timeout", extra={"elapsed": state.budget.elapsed_seconds()})
+                logger.error(
+                    "agent_llm_call_timeout", extra={"elapsed": state.budget.elapsed_seconds()}
+                )
                 state.stop_reason = "timeout"
                 break
             except (LLMUnavailableError, LLMTimeoutError, LLMRateLimitError) as exc:
@@ -276,7 +292,9 @@ class AgentOrchestrator:
             if llm_resp.is_final or not llm_resp.tool_calls:
                 state.stop_reason = "final_answer"
                 state.messages.append(Message.assistant(content=llm_resp.content))
-                state.record_event("agent_completed", "Model determined sufficient evidence collected")
+                state.record_event(
+                    "agent_completed", "Model determined sufficient evidence collected"
+                )
                 break
 
             # Enforce max parallel tool calls first so assistant message declares only calls to execute
@@ -314,9 +332,7 @@ class AgentOrchestrator:
 
                 if tool_res.is_error:
                     res_status = (
-                        tool_res.result.get("status")
-                        if isinstance(tool_res.result, dict)
-                        else None
+                        tool_res.result.get("status") if isinstance(tool_res.result, dict) else None
                     ) or "retrieval_error"
                     state.record_tool_failure(
                         tool_name=tc.name,
@@ -330,9 +346,7 @@ class AgentOrchestrator:
                 )
 
                 res_event_status = (
-                    tool_res.result.get("status")
-                    if isinstance(tool_res.result, dict)
-                    else None
+                    tool_res.result.get("status") if isinstance(tool_res.result, dict) else None
                 )
                 state.record_event(
                     "tool_call_completed" if not tool_res.is_error else "tool_call_failed",
@@ -341,7 +355,8 @@ class AgentOrchestrator:
                     data={
                         "arguments": tc.arguments,
                         "is_error": tool_res.is_error,
-                        "status": res_event_status or ("retrieval_error" if tool_res.is_error else "ok"),
+                        "status": res_event_status
+                        or ("retrieval_error" if tool_res.is_error else "ok"),
                         "duration_ms": tool_res.execution_time_ms,
                     },
                 )
@@ -354,7 +369,9 @@ class AgentOrchestrator:
                 break
 
         if not state.stop_reason:
-            state.stop_reason = "budget_exhausted" if not state.budget.can_continue() else "max_rounds_reached"
+            state.stop_reason = (
+                "budget_exhausted" if not state.budget.can_continue() else "max_rounds_reached"
+            )
 
         # Step 4: Finalize through existing RAG pipeline
         state.completed_at = time.monotonic()
@@ -384,13 +401,17 @@ class AgentOrchestrator:
         for event in state.activity_events:
             if event.event_type in ("tool_call_completed", "tool_call_failed"):
                 event_data = event.data if isinstance(event.data, dict) else {}
-                tool_summary.append({
-                    "tool": event.tool_name or "unknown",
-                    "input": event_data.get("arguments", {}),
-                    "is_error": event_data.get("is_error", False),
-                    "status": event_data.get("status", "error" if event_data.get("is_error") else "ok"),
-                    "duration_ms": event_data.get("duration_ms", 0.0),
-                })
+                tool_summary.append(
+                    {
+                        "tool": event.tool_name or "unknown",
+                        "input": event_data.get("arguments", {}),
+                        "is_error": event_data.get("is_error", False),
+                        "status": event_data.get(
+                            "status", "error" if event_data.get("is_error") else "ok"
+                        ),
+                        "duration_ms": event_data.get("duration_ms", 0.0),
+                    }
+                )
 
         agent_metadata = {
             "mode": "agentic",
@@ -469,7 +490,9 @@ class AgentOrchestrator:
                     timeout=final_timeout,
                 )
             except asyncio.TimeoutError:
-                logger.error("agent_finalize_timeout", extra={"elapsed": state.budget.elapsed_seconds()})
+                logger.error(
+                    "agent_finalize_timeout", extra={"elapsed": state.budget.elapsed_seconds()}
+                )
                 agent_metadata["stop_reason"] = "finalize_timeout"
                 return RepositoryAnswer(
                     answer="Investigation completed but final response generation timed out.",
@@ -484,7 +507,9 @@ class AgentOrchestrator:
             fallback_status = "no_match"
             if state.tool_failures:
                 failure_statuses = {str(f.get("status") or "") for f in state.tool_failures}
-                fallback_status = "timeout" if "timeout" in failure_statuses else "retrieval_degraded"
+                fallback_status = (
+                    "timeout" if "timeout" in failure_statuses else "retrieval_degraded"
+                )
             return RepositoryAnswer(
                 answer="No verified repository source code was retrieved to answer this question.",
                 sources=[],
@@ -543,5 +568,9 @@ class AgentOrchestrator:
         if compacted_count:
             logger.debug(
                 "agent_tool_history_compacted",
-                extra={"compacted_messages": compacted_count, "before_tokens": est, "soft_limit": soft_limit},
+                extra={
+                    "compacted_messages": compacted_count,
+                    "before_tokens": est,
+                    "soft_limit": soft_limit,
+                },
             )

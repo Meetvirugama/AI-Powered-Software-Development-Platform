@@ -43,7 +43,7 @@ from ai.schemas.validator import OutputValidator
 
 logger = logging.getLogger(__name__)
 
-_DEFAULT_MODEL = "gemini-3.8-flash"
+_DEFAULT_MODEL = "openai/gpt-oss-120b"
 _MAX_REPAIR_ATTEMPTS = 2
 
 
@@ -55,8 +55,9 @@ def _resolve_engine_model(model: str | None, llm: Any) -> str:
         prov_model = getattr(getattr(llm, "provider", None), "default_model", None)
         if isinstance(prov_model, str) and prov_model.strip():
             return prov_model
-        from app.core.config import settings
-        return settings.active_chat_model
+        from app.core.config import get_settings
+
+        return get_settings().active_chat_model
     except Exception:  # noqa: BLE001
         return model or _DEFAULT_MODEL
 
@@ -101,11 +102,11 @@ class TestGenerationService(TestGenerationServiceProtocol):
         provider_name = getattr(provider, "provider_name", None) or getattr(provider, "name", None)
         if isinstance(provider_name, str):
             normalized = provider_name.strip().lower()
-            if normalized not in ("gemini", "groq", "mock", "test"):
+            if normalized not in ("groq", "mock", "test"):
                 raise APIError(
                     400,
                     ErrorCode.INVALID_REQUEST,
-                    f"Provider '{provider_name}' is not permitted by policy. Only Gemini and Groq are allowed.",
+                    f"Provider '{provider_name}' is not permitted by policy. Only Groq is allowed.",
                 )
 
     async def generate_tests(
@@ -141,7 +142,11 @@ class TestGenerationService(TestGenerationServiceProtocol):
         safe_context = redact(rendered_context)
         fenced_context = _fence(safe_context)
 
-        fixture_note = f"Available fixtures: {', '.join(fixtures)}" if fixtures else "No custom fixtures detected."
+        fixture_note = (
+            f"Available fixtures: {', '.join(fixtures)}"
+            if fixtures
+            else "No custom fixtures detected."
+        )
         req_list = list(kwargs.get("requirements") or [])
         req_note = ""
         if req_list:
@@ -235,6 +240,7 @@ class TestGenerationService(TestGenerationServiceProtocol):
                 )
                 # Evaluate requirement fulfillment & quality scorecard
                 from scanner.test_quality_analyzer import TestQualityAnalyzer
+
                 quality_analyzer = TestQualityAnalyzer()
 
                 final_reqs = []
@@ -243,7 +249,9 @@ class TestGenerationService(TestGenerationServiceProtocol):
                     title_words = [w.lower() for w in r_copy.get("title", "").split() if len(w) > 3]
                     is_covered = any(
                         r_copy.get("category", "") in s.category
-                        or any(w in s.name.lower() or w in s.description.lower() for w in title_words)
+                        or any(
+                            w in s.name.lower() or w in s.description.lower() for w in title_words
+                        )
                         for s in result.covered_scenarios
                     )
                     if is_covered or r_copy.get("status") == "COVERED":
@@ -254,8 +262,11 @@ class TestGenerationService(TestGenerationServiceProtocol):
                     final_reqs.append(r_copy)
 
                 from app.schemas.analysis import TestRequirement
+
                 validated_reqs = [TestRequirement.model_validate(r) for r in final_reqs]
-                missing_req_ids = [r.requirement_id for r in validated_reqs if r.status in ("MISSING", "BLOCKED")]
+                missing_req_ids = [
+                    r.requirement_id for r in validated_reqs if r.status in ("MISSING", "BLOCKED")
+                ]
 
                 quality_report = quality_analyzer.compute_quality_report(
                     requirements=validated_reqs,
@@ -275,7 +286,13 @@ class TestGenerationService(TestGenerationServiceProtocol):
                     }
                 )
 
-            except (LLMValidationError, json.JSONDecodeError, ValidationError, ValueError, TypeError) as err:
+            except (
+                LLMValidationError,
+                json.JSONDecodeError,
+                ValidationError,
+                ValueError,
+                TypeError,
+            ) as err:
                 logger.warning(
                     "test_generation_validation_failed",
                     extra={"attempt": attempt, "error": str(err)},
