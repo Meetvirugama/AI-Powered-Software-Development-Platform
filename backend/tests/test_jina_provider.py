@@ -14,10 +14,7 @@ from ai.embeddings.client import (
     AuthenticationError,
     DimensionMismatchError,
     EmbeddingError,
-    EmbeddingProfile,
-    InvalidRequestError,
     InvalidVectorError,
-    JinaTaskType,
     ProviderUnavailableError,
     RateLimitError,
     l2_normalize_vector,
@@ -459,3 +456,66 @@ class TestEmbeddingFactory:
             bad_cfg = SimpleNamespace(**{**vars(cfg_ok), bad_field: bad_val})
             with pytest.raises(expected_exc):
                 create_embedding_provider(settings=bad_cfg)
+
+
+class TestJinaRegressionFixes:
+    """Regression tests for non-Jina model rejection and HALF_OPEN probe release."""
+
+    def test_jina_rejects_prohibited_non_jina_models(self):
+        from ai.embeddings.jina_provider import JinaEmbeddingProvider
+
+        for bad_model in (
+            "gemini-embedding-001",
+            "models/gemini-embedding-001",
+            "text-embedding-004",
+            "local",
+            "openai/text-embedding-3-small",
+        ):
+            with pytest.raises(ValueError, match="Unsupported non-Jina embedding model"):
+                JinaEmbeddingProvider(api_key="jina_test_key_123456", model=bad_model)
+
+    @pytest.mark.asyncio
+    async def test_jina_half_open_probe_released_on_rate_limit_during_task_strip_retry(self):
+        import asyncio
+        import json
+
+        import httpx
+        from ai.embeddings.client import EmbeddingCircuitBreaker
+        from ai.embeddings.jina_provider import JinaEmbeddingProvider
+
+        cb = EmbeddingCircuitBreaker(failure_threshold=1, cooldown_seconds=0.005, provider="jina")
+        cb.before_call()
+        cb.record_failure()  # Moves circuit CLOSED -> OPEN; brief sleep transitions to HALF_OPEN
+        await asyncio.sleep(0.01)
+
+        acquire_calls = 0
+
+        async def _flaky_acquire(_key: str):
+            nonlocal acquire_calls
+            acquire_calls += 1
+            if acquire_calls == 2:
+                raise RateLimitError("Distributed limit exceeded", retry_after=1.0, provider="jina")
+
+        def transport(request: httpx.Request) -> httpx.Response:
+            payload = json.loads(request.content.decode())
+            if "task" in payload:
+                return httpx.Response(422, json={"detail": "Extra inputs are not permitted: task"})
+            raise AssertionError("task-stripped request should not be sent after RateLimitError")
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(transport)) as client:
+            provider = JinaEmbeddingProvider(
+                api_key="jina_test_key_123456",
+                client=client,
+                circuit_breaker=cb,
+                acquire_fn=_flaky_acquire,
+                max_retries=1,
+            )
+            with pytest.raises(RateLimitError):
+                await provider.embed_documents(["def foo(): return 1"])
+
+        assert acquire_calls == 2
+        assert cb._half_open_probe_in_flight is False
+        # After cooldown elapses, circuit can probe again cleanly without deadlocking
+        await asyncio.sleep(0.01)
+        cb.before_call()
+        cb.release_probe()

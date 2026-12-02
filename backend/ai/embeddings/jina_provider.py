@@ -277,6 +277,19 @@ class JinaEmbeddingProvider(EmbeddingProvider):
             )
 
         clean_model = (model or "").strip() or _DEFAULT_MODEL
+        lowered_model = clean_model.lower()
+        if (
+            any(
+                tok in lowered_model
+                for tok in ("gemini", "models/gemini", "text-embedding", "embedding-001", "openai")
+            )
+            or lowered_model in {"local", "local-embedding"}
+            or lowered_model.startswith(("local/", "local-", "local_"))
+        ):
+            raise ValueError(
+                f"Unsupported non-Jina embedding model '{clean_model}'. "
+                "Only Jina embedding models (e.g. 'jina-embeddings-v2-base-code') are allowed."
+            )
         clean_profile_ver = (profile_version or "").strip() or _DEFAULT_PROFILE_VERSION
 
         self._api_keys = valid_keys
@@ -723,7 +736,12 @@ class JinaEmbeddingProvider(EmbeddingProvider):
                                     final_failure_reason=None,
                                 ),
                             )
-                            await self._acquire_rate_limit()
+                            try:
+                                await self._acquire_rate_limit()
+                            except EmbeddingError as rl_exc:
+                                last_error = rl_exc
+                                last_status_code = rl_exc.status_code
+                                break
                             self._total_requests += 1
                             response = await client.post(
                                 _JINA_EMBEDDINGS_URL,
@@ -946,6 +964,10 @@ class JinaEmbeddingProvider(EmbeddingProvider):
             )
             raise final_error
         except asyncio.CancelledError:
+            if is_probe:
+                self._circuit_breaker.release_probe()
+            raise
+        except Exception:
             if is_probe:
                 self._circuit_breaker.release_probe()
             raise

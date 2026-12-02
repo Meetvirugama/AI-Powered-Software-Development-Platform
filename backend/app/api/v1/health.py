@@ -261,7 +261,20 @@ async def health_readiness(request: Request, response: Response) -> ReadinessRes
     elif not hasattr(rag_pipeline, "retriever"):
         rag_health = ComponentHealth(status="healthy", message="RAG pipeline initialized")
     else:
-        has_retriever = getattr(rag_pipeline, "retriever", None) is not None
+        retriever = getattr(rag_pipeline, "retriever", None)
+        missing_vector_retriever = False
+        if retriever is not None:
+            try:
+                from ai.retrieval.hybrid import HybridRetriever
+
+                if (
+                    isinstance(retriever, HybridRetriever)
+                    and getattr(retriever, "vector_retriever", None) is None
+                ):
+                    missing_vector_retriever = True
+            except ImportError:
+                pass
+        has_retriever = retriever is not None and not missing_vector_retriever
         has_llm = getattr(rag_pipeline, "llm", None) is not None or llm_gateway is not None
         if has_retriever and has_llm:
             rag_health = ComponentHealth(
@@ -273,9 +286,14 @@ async def health_readiness(request: Request, response: Response) -> ReadinessRes
                 message="RAG pipeline unavailable (retriever and LLM gateway missing)",
             )
         elif not has_retriever:
+            degraded_msg = (
+                "RAG pipeline degraded (vector retriever unavailable: missing Jina API key)"
+                if missing_vector_retriever
+                else "RAG pipeline degraded (retriever unavailable: missing Jina API key)"
+            )
             rag_health = ComponentHealth(
                 status="degraded",
-                message="RAG pipeline degraded (retriever unavailable: missing Jina API key)",
+                message=degraded_msg,
             )
         else:
             rag_health = ComponentHealth(
