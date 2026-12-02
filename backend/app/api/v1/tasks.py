@@ -637,7 +637,7 @@ async def prompt_to_plan(
         structured_plan.expected_files = curr_exp
         structured_plan.expected_files_to_modify = curr_exp
 
-    # 4. Adversarial Plan Critic Review
+    # 4. Run Plan Critic to catch blocking safety, dependency, or coverage issues before saving.
     critic = PlanCritic()
     from ai.services.task_requirement_discovery import TaskRequirementDiscovery
     from ai.context.task_context import TaskContextBuilder
@@ -647,7 +647,18 @@ async def prompt_to_plan(
     reqs = req_discovery.discover_requirements(target_task, manifest)
     critic_review = critic.review_plan(structured_plan, requirements=reqs)
 
-    # 5. Save plan record if task was persisted
+    # 5. Block persisting any plan that has critical Plan Critic failures.
+    if created_task and critic_review.blocking_count > 0:
+        blocking_msgs = "; ".join(
+            i.message for i in critic_review.issues if i.severity.value == "BLOCKING"
+        )
+        raise APIError(
+            422,
+            ErrorCode.PLAN_VALIDATION_FAILED,
+            f"Plan rejected by Plan Critic ({critic_review.blocking_count} blocking issue(s)): {blocking_msgs}",
+        )
+
+    # 6. Save plan record only after passing critic checks (when auto_create_task=True).
     if created_task:
         task_repo.save_plan(
             task=created_task,
@@ -762,6 +773,18 @@ async def generate_task_plan(
             revision_notes=effective_notes,
         )
 
+    # Validate the generated/custom plan with Plan Critic before saving to the database.
+    critic_review = PlanCritic().review_plan(plan_schema)
+    if critic_review.blocking_count > 0:
+        blocking_msgs = "; ".join(
+            i.message for i in critic_review.issues if i.severity.value == "BLOCKING"
+        )
+        raise APIError(
+            422,
+            ErrorCode.PLAN_VALIDATION_FAILED,
+            f"Plan rejected by Plan Critic ({critic_review.blocking_count} blocking issue(s)): {blocking_msgs}",
+        )
+
     effective_base_rev = (body.base_revision if body and body.base_revision else None) or task.base_revision
     plan_record = task_repo.save_plan(
         task=task,
@@ -819,8 +842,8 @@ def approve_task_plan(
     task, user_id = _owned_task(task_id, request, db, min_role=UserRole.DEVELOPER)
     task_repo = TaskRepository(db)
 
-    # Server-side completeness and validity enforcement (Part 17 / F04 / ADR-009)
-    target_version = body.plan_version if (body and body.plan_version is not None) else task.latest_plan_version
+    # Use task.plan_version (the actual column on Task) when plan_version is omitted.
+    target_version = body.plan_version if (body and body.plan_version is not None) else task.plan_version
     plan_record = task_repo.get_plan_by_version(task.id, target_version) if target_version else task_repo.get_latest_plan(task.id)
     if plan_record is not None and plan_record.steps is not None and len(plan_record.steps) == 0:
         raise APIError(
@@ -835,15 +858,17 @@ def approve_task_plan(
         from app.schemas.plan import PlanStep, StructuredPlan
         discovered_reqs: list[DiscoveredTaskRequirement] = []
         for req in task.requirements:
-            if isinstance(req, dict) and req.get("requirement_id"):
+            # Support both "requirement_id" (discovered) and "id" (manual/prompt intake) so this check is never skipped.
+            req_id = req.get("requirement_id") or req.get("id") if isinstance(req, dict) else None
+            if req_id:
                 try:
                     discovered_reqs.append(
                         DiscoveredTaskRequirement(
-                            requirement_id=req["requirement_id"],
+                            requirement_id=req_id,
                             description=req.get("description", ""),
                             category=req.get("category", "implementation"),
                             priority=req.get("priority", "HIGH"),
-                            affected_files=req.get("affected_files", []),
+                            affected_files=req.get("affected_files") or req.get("target_files") or [],
                             affected_symbols=req.get("affected_symbols", []),
                             dependencies=req.get("dependencies", []),
                             acceptance_criteria=req.get("acceptance_criteria", []),
