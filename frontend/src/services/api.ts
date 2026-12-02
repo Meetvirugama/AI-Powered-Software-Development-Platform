@@ -94,6 +94,8 @@ apiClient.interceptors.request.use((config: InternalAxiosRequestConfig) => {
       url.includes('/generate-tests') ||
       url.includes('/review') ||
       url.includes('/plan') ||
+      // Include prompt-to-plan so multi-step AI planning gets the 180s timeout instead of 30s.
+      url.includes('/tasks/prompt-to-plan') ||
       url.includes('/chat') ||
       url.includes('/execute') ||
       url.includes('/repair') ||
@@ -174,13 +176,14 @@ apiClient.interceptors.response.use(
         });
     }
 
-    // F-10: Preserve intended return route on 401 redirect
+    // F-10: Clear stale bearer tokens before redirecting on a terminal 401 to avoid loops.
     if (
       error.response?.status === 401 &&
       typeof window !== 'undefined' &&
       !window.location.pathname.startsWith('/login') &&
       !window.location.pathname.startsWith('/auth')
     ) {
+      clearStoredToken();
       const currentPath = window.location.pathname + window.location.search;
       const redirectQuery = currentPath && currentPath !== '/' ? `?redirect=${encodeURIComponent(currentPath)}` : '';
       window.location.href = `/login${redirectQuery}`;
