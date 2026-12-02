@@ -452,18 +452,19 @@ class WorkspaceManager:
                     ["git", "checkout", "-q", "-B", branch_name],
                     cwd=workspace_path,
                     capture_output=True,
+                    timeout=30,
                     check=False,
                 )
             except (subprocess.SubprocessError, OSError) as exc:
                 logger.debug("Git branch checkout notice: %s", exc)
         else:
             try:
-                subprocess.run(["git", "init"], cwd=workspace_path, capture_output=True, check=False)
-                subprocess.run(["git", "config", "user.name", "AI Platform"], cwd=workspace_path, capture_output=True, check=False)
-                subprocess.run(["git", "config", "user.email", "agent@ai-platform.local"], cwd=workspace_path, capture_output=True, check=False)
-                subprocess.run(["git", "add", "."], cwd=workspace_path, capture_output=True, check=False)
-                subprocess.run(["git", "commit", "--allow-empty", "-m", "Initial baseline"], cwd=workspace_path, capture_output=True, check=False)
-                subprocess.run(["git", "checkout", "-B", branch_name], cwd=workspace_path, capture_output=True, check=False)
+                subprocess.run(["git", "init"], cwd=workspace_path, capture_output=True, timeout=30, check=False)
+                subprocess.run(["git", "config", "user.name", "AI Platform"], cwd=workspace_path, capture_output=True, timeout=30, check=False)
+                subprocess.run(["git", "config", "user.email", "agent@ai-platform.local"], cwd=workspace_path, capture_output=True, timeout=30, check=False)
+                subprocess.run(["git", "add", "."], cwd=workspace_path, capture_output=True, timeout=30, check=False)
+                subprocess.run(["git", "commit", "--allow-empty", "-m", "Initial baseline"], cwd=workspace_path, capture_output=True, timeout=30, check=False)
+                subprocess.run(["git", "checkout", "-B", branch_name], cwd=workspace_path, capture_output=True, timeout=30, check=False)
             except (subprocess.SubprocessError, OSError) as exc:
                 logger.debug("Git init baseline notice: %s", exc)
 

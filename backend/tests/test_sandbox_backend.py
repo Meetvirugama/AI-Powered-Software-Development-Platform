@@ -291,7 +291,7 @@ def test_container_backend_strict_env_allowlist_drops_unlisted_vars(tmp_path, mo
             command="pytest",
             arguments=["-q"],
             custom_env={
-                "MY_SECRET_TOKEN": "top-secret",
+                "MY_SECRET_TOKEN": "mock-top-secret-fixture",
                 "RANDOM_UNLISTED_VAR": "should-not-leak",
                 "NODE_ENV": "test",
                 "LANG": "C.UTF-8",

@@ -64,6 +64,10 @@ class RunnerClient(SandboxBackend):
     def backend_type(self) -> str:
         return "runner"
 
+    def close(self) -> None:
+        """Close the underlying HTTP client connection pool."""
+        self._client.close()
+
     def _handle_http_error(self, exc: Exception, action: str) -> None:
         """Map HTTP and connection exceptions to sandbox architecture error types."""
         if isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.ReadTimeout)):
@@ -113,6 +117,11 @@ class RunnerClient(SandboxBackend):
         network_enabled: bool = False,
     ) -> WorkspaceCommandResult:
         try:
+            effective_timeout = (
+                max(float(self._timeout), float(timeout_seconds) + 10.0)
+                if timeout_seconds and timeout_seconds > 0
+                else self._timeout
+            )
             resp = self._client.post(
                 f"/internal/v1/workspaces/{task_id}/exec",
                 json={
@@ -123,6 +132,7 @@ class RunnerClient(SandboxBackend):
                     "custom_env": dict(custom_env or {}),
                     "network_enabled": network_enabled,
                 },
+                timeout=effective_timeout,
             )
             resp.raise_for_status()
             return WorkspaceCommandResult.model_validate(resp.json())

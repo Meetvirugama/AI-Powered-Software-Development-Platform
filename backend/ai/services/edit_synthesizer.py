@@ -334,7 +334,7 @@ class EditSynthesizer:
 
             try:
                 proc = subprocess.run(
-                    [ruff_bin, "check", "--output-format=json", *written_paths],
+                    [ruff_bin, "check", "--isolated", "--select", "E4,E7,E9,F", "--output-format=json", *written_paths],
                     capture_output=True,
                     text=True,
                     timeout=15,

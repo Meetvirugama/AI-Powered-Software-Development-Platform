@@ -696,6 +696,8 @@ def register_workspace_tools(
 ) -> WorkspaceToolPolicyBridge:
     """Register all canonical workspace tools with the agent ToolRouter."""
     bridge = WorkspaceToolPolicyBridge(workspace_manager)
+    if getattr(tool_router, "_policy_engine", None) is None:
+        tool_router._policy_engine = bridge
 
     tool_specs: list[tuple[str, str, dict[str, Any]]] = [
         (

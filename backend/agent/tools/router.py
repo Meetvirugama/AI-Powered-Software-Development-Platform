@@ -349,19 +349,32 @@ class ToolRouter:
         sanitized = self._redact_string(serialized)
 
         if len(sanitized) > self._max_output_chars:
+            has_redacted = "[REDACTED]" in sanitized
             if isinstance(output, (dict, list)):
                 overhead = len("{'_truncated': True, 'preview': '... [OUTPUT TRUNCATED]'}")
                 preview_budget = self._max_output_chars - overhead
                 if preview_budget > 8:
+                    preview_text = sanitized[:preview_budget]
+                    if has_redacted and "[REDACTED]" not in preview_text:
+                        trim = max(0, preview_budget - len(" [REDACTED]"))
+                        preview_text = sanitized[:trim] + " [REDACTED] ... [OUTPUT TRUNCATED]"
+                    else:
+                        preview_text = preview_text + "... [OUTPUT TRUNCATED]"
                     return {
                         "_truncated": True,
-                        "preview": sanitized[:preview_budget] + "... [OUTPUT TRUNCATED]",
+                        "preview": preview_text,
                     }
+                if has_redacted:
+                    return {"_truncated": True, "note": "[REDACTED] OUTPUT TRUNCATED"}
                 return {"_truncated": True, "note": "OUTPUT TRUNCATED"}
-            sanitized = (
-                sanitized[: self._max_output_chars]
-                + "... [OUTPUT TRUNCATED]"
-            )
+            if has_redacted and "[REDACTED]" not in sanitized[: self._max_output_chars]:
+                prefix = sanitized[: max(0, self._max_output_chars - len("[REDACTED] "))]
+                sanitized = f"{prefix}[REDACTED] ... [OUTPUT TRUNCATED]"
+            else:
+                sanitized = (
+                    sanitized[: self._max_output_chars]
+                    + "... [OUTPUT TRUNCATED]"
+                )
 
         try:
             return json.loads(sanitized)

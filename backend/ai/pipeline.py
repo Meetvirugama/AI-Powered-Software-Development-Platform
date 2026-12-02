@@ -58,6 +58,14 @@ from ai.schemas.output import RepositoryAnswer
 from ai.schemas.prompt_builder import PromptBuilder
 from ai.schemas.validator import OutputValidator
 
+
+def _is_mock_db_handle(db: Any) -> bool:
+    """Detect synthetic/test-double DB objects structurally without importing test-mock types."""
+    if db is None:
+        return True
+    flag = getattr(db, "_is_mock_db", False)
+    return (flag is True) or not isinstance(flag, bool)
+
 logger = logging.getLogger(__name__)
 
 
@@ -565,9 +573,7 @@ class RAGPipeline:
         fallback_failures: list[dict[str, Any]] = []
         if not chunks and user_id is not None:
             db = self._db_session or getattr(self.grounding_validator, "_db", None)
-            from unittest.mock import Mock
-
-            if db is not None and not isinstance(db, Mock) and getattr(db, "_is_mock_db", False) is not True:
+            if not _is_mock_db_handle(db):
                 candidate_paths = self._extract_candidate_file_paths(cleaned_question, related_files)
                 if candidate_paths:
                     from ai.retrieval.base import CodeChunk as AICodeChunk
@@ -1229,11 +1235,7 @@ class RAGPipeline:
             "file_count": None,
             "readiness": None,
         }
-        if db is None:
-            return state_info
-        from unittest.mock import Mock
-
-        if isinstance(db, Mock) or getattr(db, "_is_mock_db", False) is True:
+        if _is_mock_db_handle(db):
             return state_info
 
         try:

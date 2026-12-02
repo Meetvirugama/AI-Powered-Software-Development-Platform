@@ -391,6 +391,7 @@ def init_intelligence_services(app: FastAPI) -> bool:
                 app.state.service_readiness["task_planner"] = True
                 logger.info("task_planner_ready")
             else:
+                app.state.task_planner = None
                 app.state.service_readiness["task_planner"] = False
         else:
             app.state.service_readiness["task_planner"] = True

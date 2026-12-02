@@ -201,10 +201,15 @@ class AgentExecutionLoop:
 
     def _should_use_router(self, tool_name: str) -> bool:
         router = self.tool_router
-        if router is None or not hasattr(router, "route"):
+        if router is None or not callable(getattr(router, "route", None)):
             return False
-        if hasattr(router, "registry") and hasattr(router.registry, "has_tool"):
-            return bool(router.registry.has_tool(tool_name))
+        registry = getattr(router, "registry", None)
+        has_tool_fn = getattr(registry, "has_tool", None) if registry is not None else None
+        if callable(has_tool_fn):
+            has_tool_res = has_tool_fn(tool_name)
+            if isinstance(has_tool_res, bool):
+                return has_tool_res
+            return False
         tools_map = getattr(router, "_tools", None)
         if isinstance(tools_map, Mapping):
             return tool_name in tools_map

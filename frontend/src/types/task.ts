@@ -558,6 +558,7 @@ export interface VerificationCheckItem {
 export interface VerificationResult {
   task_id: string;
   verified_revision: string;
+  base_revision?: string | null;
   status: VerificationOverallStatus;
   checks: VerificationCheckItem[];
   blocking_findings: VerificationFinding[];

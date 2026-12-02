@@ -1500,7 +1500,9 @@ export function RepositoryTaskStudio() {
                     <p>
                       {workflow.durability_mode === 'DBOS_DURABLE'
                         ? 'DBOS workflow'
-                        : 'Runs on the current API process'}
+                        : workflow.durability_mode === 'REDIS_WORKER'
+                          ? 'Runs on background workflow worker'
+                          : 'Runs on the current API process'}
                     </p>
                     {workflow.error_summary && (
                       <p className="text-destructive">{workflow.error_summary}</p>

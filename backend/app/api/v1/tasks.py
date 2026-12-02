@@ -1856,6 +1856,7 @@ def trigger_task_verification(
     return redact_obj(
         {
             **ver_result.model_dump(mode="json"),
+            "base_revision": task.base_revision,
             "task_status": task.status,
             "is_eligible_for_publication": ver_result.is_eligible_for_publication,
         }
@@ -1878,6 +1879,7 @@ def get_task_verification(
         return {
             "task_id": str(task.id),
             "verified_revision": task.base_revision or "main",
+            "base_revision": task.base_revision,
             "status": "INCONCLUSIVE",
             "checks": [],
             "blocking_findings": [],
@@ -1890,6 +1892,7 @@ def get_task_verification(
         {
             "task_id": str(task.id),
             "verified_revision": ver.verified_revision,
+            "base_revision": task.base_revision,
             "status": norm_status,
             "checks": ver.checks or [],
             "blocking_findings": ver.blocking_findings or [],
@@ -2282,18 +2285,11 @@ def get_task_workflow_status(
 ) -> dict[str, Any]:
     task, _ = _owned_task(task_id, request, db)
     from ai.workflows.autonomous_task_workflow import (
-        _active_workflows,
-        _registry_lock,
-        _task_to_workflow,
         get_active_workflow,
+        get_workflow_state,
     )
 
-    wf = get_active_workflow(str(task.id))
-    if not wf:
-        with _registry_lock:
-            wf_id = _task_to_workflow.get(str(task.id))
-            if wf_id:
-                wf = _active_workflows.get(wf_id)
+    wf = get_workflow_state(str(task.id)) or get_active_workflow(str(task.id))
 
     if not wf:
         is_completed = task.status in (

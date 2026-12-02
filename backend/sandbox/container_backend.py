@@ -372,7 +372,10 @@ class ContainerBackend(SandboxBackend):
             except subprocess.TimeoutExpired:
                 timed_out = True
                 # Kill container immediately
-                subprocess.run(["docker", "kill", container_name], capture_output=True, check=False)
+                try:
+                    subprocess.run(["docker", "kill", container_name], capture_output=True, timeout=15, check=False)
+                except (subprocess.SubprocessError, OSError) as kill_exc:
+                    logger.debug("Container docker kill error: %s", kill_exc)
                 try:
                     proc.kill()
                     proc.wait(timeout=2.0)
@@ -421,7 +424,10 @@ class ContainerBackend(SandboxBackend):
 
         except Exception as exc:
             # Cleanup container on failure
-            subprocess.run(["docker", "rm", "-f", container_name], capture_output=True, check=False)
+            try:
+                subprocess.run(["docker", "rm", "-f", container_name], capture_output=True, timeout=15, check=False)
+            except (subprocess.SubprocessError, OSError) as rm_exc:
+                logger.debug("Container cleanup rm error: %s", rm_exc)
             duration_ms = (time.perf_counter() - start_time) * 1000.0
             logger.error("container_execution_error", extra={"task_id": task_id, "error": str(exc)})
             return WorkspaceCommandResult(
@@ -483,7 +489,10 @@ class ContainerBackend(SandboxBackend):
         # Kill any active container for this task
         container_name = self._active_containers.pop(clean_id, None)
         if container_name:
-            subprocess.run(["docker", "rm", "-f", container_name], capture_output=True, check=False)
+            try:
+                subprocess.run(["docker", "rm", "-f", container_name], capture_output=True, timeout=15, check=False)
+            except (subprocess.SubprocessError, OSError) as rm_exc:
+                logger.debug("Container destroy rm error: %s", rm_exc)
 
         self._monitors.pop(clean_id, None)
 

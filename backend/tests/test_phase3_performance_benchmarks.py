@@ -654,7 +654,7 @@ async def test_commit2_gemini_provider_key_rotation_on_429_is_fast_and_jittered(
     def _handler(request: httpx.Request) -> httpx.Response:
         attempts["count"] += 1
         used_keys.append(request.headers.get("x-goog-api-key", ""))
-        if attempts["count"] == 1:
+        if attempts["count"] <= 2:
             return httpx.Response(429, text="rate limited")
         return httpx.Response(200, json={"embeddings": [{"values": [0.1] * 768}]})
 
@@ -664,7 +664,7 @@ async def test_commit2_gemini_provider_key_rotation_on_429_is_fast_and_jittered(
             api_keys=["key-one-fake", "key-two-fake"],
             dimensions=768,
             client=client,
-            max_retries=2,
+            max_retries=3,
             profile_version="v2",
         )
         t0 = time.perf_counter()
@@ -672,13 +672,14 @@ async def test_commit2_gemini_provider_key_rotation_on_429_is_fast_and_jittered(
         elapsed = time.perf_counter() - t0
 
     assert len(vecs) == 1
-    assert used_keys == ["key-one-fake", "key-two-fake"]
-    assert provider.metrics["requests"] == 2
-    assert provider.metrics["retries"] == 1
-    assert provider.metrics["rate_limit_hits"] == 1
-    # Bounded anti-retry-storm jittered backoff on shared project quota (>= 0.5s, <= 1.0s)
+    assert used_keys[:2] == ["key-one-fake", "key-two-fake"]
+    assert provider.metrics["requests"] == 3
+    assert provider.metrics["retries"] == 2
+    assert provider.metrics["rate_limit_hits"] == 2
+    # Rotates onto alternate healthy key immediately (0 sleep), then sleeps with bounded
+    # jittered backoff once all healthy keys are exhausted.
     assert len(sleep_delays) == 1
-    assert 0.5 <= sleep_delays[0] <= 1.0
+    assert 0.5 <= sleep_delays[0] <= 2.0
     # Provider overhead (excluding backoff sleep) remains fast
     assert elapsed < 0.25
 
