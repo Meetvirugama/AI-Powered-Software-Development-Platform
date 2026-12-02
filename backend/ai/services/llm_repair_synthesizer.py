@@ -22,10 +22,8 @@ Responsibilities:
 from __future__ import annotations
 
 import difflib
-import json
 import logging
 from pathlib import Path
-import time
 from collections.abc import Sequence
 from typing import Any
 
@@ -235,6 +233,28 @@ class LLMRepairSynthesizer:
     # -----------------------------------------------------------------------
 
     @staticmethod
+    def extract_line_window(
+        content: str,
+        target_line: int | None,
+        radius: int = 25,
+    ) -> str:
+        """Extract a numbered +-radius line window centered around target_line."""
+        if not content or not target_line or target_line < 1:
+            return ""
+        lines = content.splitlines()
+        if not lines:
+            return ""
+        clamped = min(target_line, len(lines))
+        start_idx = max(0, clamped - 1 - radius)
+        end_idx = min(len(lines), clamped + radius)
+        formatted = []
+        for idx in range(start_idx, end_idx):
+            lineno = idx + 1
+            marker = ">>>" if lineno == target_line else "   "
+            formatted.append(f"{marker} {lineno:4d} | {lines[idx]}")
+        return "\n".join(formatted)
+
+    @staticmethod
     def generate_unified_diff(file_path: str, original_content: str, patched_content: str) -> str:
         """Generate standard unified diff between original and patched contents."""
         orig_lines = original_content.splitlines(keepends=True)
@@ -285,6 +305,7 @@ class LLMRepairSynthesizer:
         forbidden_files: Sequence[str] | None = None,
         allow_test_edits: bool = False,
         task_description: str | None = None,
+        memory_hints: Sequence[str] | None = None,
     ) -> RepairPatchPayload | None:
         """Synthesize targeted repair patch payload synchronously."""
         wm = workspace_manager or self.workspace_manager
@@ -338,6 +359,7 @@ class LLMRepairSynthesizer:
                                 forbidden_files=forbidden_files,
                                 allow_test_edits=allow_test_edits,
                                 task_description=task_description,
+                                memory_hints=memory_hints,
                             ),
                         ).result()
                 else:
@@ -353,6 +375,7 @@ class LLMRepairSynthesizer:
                             forbidden_files=forbidden_files,
                             allow_test_edits=allow_test_edits,
                             task_description=task_description,
+                            memory_hints=memory_hints,
                         )
                     )
             except Exception as exc:  # noqa: BLE001
@@ -383,6 +406,7 @@ class LLMRepairSynthesizer:
         forbidden_files: Sequence[str] | None = None,
         allow_test_edits: bool = False,
         task_description: str | None = None,
+        memory_hints: Sequence[str] | None = None,
     ) -> RepairPatchPayload | None:
         """Synthesize targeted repair patch payload asynchronously using LLMGateway."""
         wm = workspace_manager or self.workspace_manager
@@ -427,6 +451,22 @@ class LLMRepairSynthesizer:
                         "Given diagnosed failures and Reflexion memory, output targeted SEARCH/REPLACE edits in JSON format."
                     )
 
+                line_window = self.extract_line_window(existing_content, target_line, radius=25)
+                window_section = (
+                    f"### FOCUSED ROOT-CAUSE CONTEXT WINDOW (±25 lines around {target_file}:{target_line}):\n"
+                    f"```\n{line_window}\n```\n\n"
+                    if line_window
+                    else ""
+                )
+                clean_hints = [redact(str(h).strip()) for h in (memory_hints or []) if str(h).strip()]
+                memory_section = (
+                    "### PROJECT MEMORY & PAST LESSONS:\n"
+                    + "\n".join(f"- {hint}" for hint in clean_hints[:8])
+                    + "\n\n"
+                    if clean_hints
+                    else ""
+                )
+
                 user_prompt = (
                     f"DIAGNOSED FAILURE:\n"
                     f"- Failure Classification: {classification}\n"
@@ -436,6 +476,8 @@ class LLMRepairSynthesizer:
                     f"- Error Type: {error_type}\n"
                     f"- Error Message: {error_msg}\n"
                     f"- Traceback Snippet:\n{snippet}\n\n"
+                    f"{window_section}"
+                    f"{memory_section}"
                     f"{reflexion_text}\n\n"
                     f"CURRENT CONTENT OF {target_file}:\n"
                     f"```\n{existing_content[:8000]}\n```\n\n"

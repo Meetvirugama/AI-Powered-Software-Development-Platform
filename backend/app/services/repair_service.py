@@ -216,6 +216,11 @@ def extract_application_frames_from_traceback(tb_text: str) -> list[tuple[str, i
             norm = norm[2:]
         if (
             "site-packages" in norm
+            or "dist-packages" in norm
+            or "/.venv/" in norm
+            or norm.startswith(".venv/")
+            or "/venv/" in norm
+            or norm.startswith("venv/")
             or "lib/python" in norm
             or "Python3" in norm
             or "python3" in norm

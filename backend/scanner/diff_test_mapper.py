@@ -12,16 +12,27 @@ from __future__ import annotations
 import ast
 import logging
 import os
-import re
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
-
-from sandbox.path_guard import WorkspacePathGuard
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_TEST_TIMEOUT_SECONDS = 120
+
+
+@dataclass(frozen=True)
+class TestCommandPlan:
+    """Executable single-framework test run derived from diff mapping."""
+
+    framework: str  # "pytest", "vitest", "jest", "unittest"
+    command: str
+    arguments: list[str]
+    test_files: list[str]
+    timeout_seconds: int = DEFAULT_TEST_TIMEOUT_SECONDS
+
+    def to_cli_string(self) -> str:
+        return " ".join([self.command, *self.arguments]).strip()
 
 
 @dataclass
@@ -45,6 +56,7 @@ class DiffTestMappingResult:
     test_command: str
     timeout_seconds: int = DEFAULT_TEST_TIMEOUT_SECONDS
     evidence: list[TestMappingEvidence] = field(default_factory=list)
+    command_plans: list[TestCommandPlan] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -53,6 +65,16 @@ class DiffTestMappingResult:
             "test_framework": self.test_framework,
             "test_command": self.test_command,
             "timeout_seconds": self.timeout_seconds,
+            "command_plans": [
+                {
+                    "framework": p.framework,
+                    "command": p.command,
+                    "arguments": p.arguments,
+                    "test_files": p.test_files,
+                    "timeout_seconds": p.timeout_seconds,
+                }
+                for p in self.command_plans
+            ],
             "evidence": [
                 {
                     "source_file": e.source_file,
@@ -104,6 +126,36 @@ class DiffTestMapper:
 
         return sorted(python_tests), sorted(frontend_tests)
 
+    @staticmethod
+    def _python_test_imports_source(test_content: str, source_path: str) -> bool:
+        """Check via Python AST whether test_content genuinely imports the changed module."""
+        stem = PurePosixPath(source_path).stem
+        mod_no_ext = PurePosixPath(source_path).with_suffix("").as_posix().replace("/", ".")
+        mod_parent = PurePosixPath(source_path).parent.as_posix().replace("/", ".")
+        try:
+            tree = ast.parse(test_content)
+        except SyntaxError:
+            return f"import {stem}" in test_content or f"from {stem}" in test_content or f"{mod_no_ext}" in test_content
+
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name == mod_no_ext or alias.name.endswith(f".{stem}") or alias.name == stem:
+                        return True
+            elif isinstance(node, ast.ImportFrom):
+                mod = node.module or ""
+                if mod == mod_no_ext or mod.endswith(f".{stem}") or mod == stem:
+                    return True
+                if mod == mod_parent and any(a.name == stem for a in node.names):
+                    return True
+        return False
+
+    def _detect_js_framework(self) -> str:
+        from scanner.task_test_planner import TaskTestPlanner
+
+        detected = TaskTestPlanner(self.workspace_root).detect_framework(repo_root=self.workspace_root)
+        return detected if detected in ("vitest", "jest") else "vitest"
+
     def map_changed_files(self, changed_files: list[str]) -> DiffTestMappingResult:
         """Map modified repository files to relevant test suites with evidence."""
         clean_changed = [f.replace("\\", "/").lstrip("/") for f in changed_files if f.strip()]
@@ -127,7 +179,6 @@ class DiffTestMapper:
         for changed in clean_changed:
             changed_path = Path(changed)
             stem = changed_path.stem
-            # If changed file is already a test file, it maps directly to itself
             if changed in py_tests or changed in fe_tests:
                 if changed not in mapped_tests:
                     mapped_tests.append(changed)
@@ -142,11 +193,9 @@ class DiffTestMapper:
                 )
                 continue
 
-            # 1. Check Python test matches if changed file is python
             if changed.endswith(".py"):
                 for t in py_tests:
                     t_name = Path(t).name
-                    # Exact name match (e.g. tasks.py -> test_tasks.py)
                     if t_name == f"test_{stem}.py" or t_name == f"{stem}_test.py":
                         if t not in mapped_tests:
                             mapped_tests.append(t)
@@ -159,7 +208,6 @@ class DiffTestMapper:
                                 reason=f"Test file '{t}' matches source stem '{stem}'.",
                             )
                         )
-                    # Stem substring match (e.g. task_planner.py -> test_task_planner_and_executor.py)
                     elif stem in t_name:
                         if t not in mapped_tests:
                             mapped_tests.append(t)
@@ -173,16 +221,11 @@ class DiffTestMapper:
                             )
                         )
                     else:
-                        # Inspect test file contents for direct module imports
                         test_full = self.workspace_root / t
                         if test_full.exists():
                             try:
                                 content = test_full.read_text(encoding="utf-8", errors="ignore")
-                                if (
-                                    f"import {stem}" in content
-                                    or f"from {stem}" in content
-                                    or stem in content
-                                ):
+                                if self._python_test_imports_source(content, changed):
                                     if t not in mapped_tests:
                                         mapped_tests.append(t)
                                     evidence_list.append(
@@ -191,13 +234,12 @@ class DiffTestMapper:
                                             test_file=t,
                                             confidence="SUSPECTED",
                                             evidence_type="direct_import",
-                                            reason=f"Test file '{t}' references source symbol or module '{stem}'.",
+                                            reason=f"Test file '{t}' imports source module '{stem}'.",
                                         )
                                     )
-                            except Exception:
-                                pass
+                            except OSError as exc:
+                                logger.debug("Skipping unreadable test file '%s' during import mapping: %s", t, exc)
 
-            # 2. Check Frontend test matches if changed file is frontend
             if changed_path.suffix in (".ts", ".tsx", ".js", ".jsx"):
                 for t in fe_tests:
                     t_name = Path(t).name
@@ -214,31 +256,60 @@ class DiffTestMapper:
                             )
                         )
 
-        # Determine overall test framework and build execution command
+        js_framework = self._detect_js_framework() if (has_fe_changes or any(t in fe_tests for t in mapped_tests)) else "vitest"
         if has_py_changes and has_fe_changes:
             framework = "mixed"
         elif has_py_changes:
             framework = "pytest"
         elif has_fe_changes:
-            framework = "vitest"
+            framework = js_framework
         else:
             framework = "pytest" if py_tests else "none"
 
-        # Build command
-        command = ""
-        if mapped_tests:
-            if framework == "vitest" or (framework == "mixed" and any(t in fe_tests for t in mapped_tests)):
-                fe_mapped = [t for t in mapped_tests if t in fe_tests]
-                if fe_mapped:
-                    command = f"npx vitest run {' '.join(fe_mapped)}"
-            if framework in ("pytest", "mixed") or not command:
-                py_mapped = [t for t in mapped_tests if t in py_tests]
-                if py_mapped:
-                    command = f"pytest {' '.join(py_mapped)}"
+        command_plans: list[TestCommandPlan] = []
+        py_mapped = [t for t in mapped_tests if t in py_tests]
+        fe_mapped = [t for t in mapped_tests if t in fe_tests]
+
+        if py_mapped:
+            command_plans.append(
+                TestCommandPlan(
+                    framework="pytest",
+                    command="pytest",
+                    arguments=py_mapped,
+                    test_files=py_mapped,
+                    timeout_seconds=DEFAULT_TEST_TIMEOUT_SECONDS,
+                )
+            )
+        if fe_mapped:
+            if js_framework == "jest":
+                command_plans.append(
+                    TestCommandPlan(
+                        framework="jest",
+                        command="npm",
+                        arguments=["test", "--", *fe_mapped],
+                        test_files=fe_mapped,
+                        timeout_seconds=DEFAULT_TEST_TIMEOUT_SECONDS,
+                    )
+                )
+            else:
+                command_plans.append(
+                    TestCommandPlan(
+                        framework="vitest",
+                        command="npx",
+                        arguments=["vitest", "run", *fe_mapped],
+                        test_files=fe_mapped,
+                        timeout_seconds=DEFAULT_TEST_TIMEOUT_SECONDS,
+                    )
+                )
+
+        if command_plans:
+            command = " && ".join(p.to_cli_string() for p in command_plans)
         elif framework == "pytest":
             command = "pytest backend/tests/"
-        elif framework == "vitest":
+        elif framework in ("vitest", "jest"):
             command = "npm --prefix frontend test"
+        else:
+            command = ""
 
         return DiffTestMappingResult(
             changed_files=clean_changed,
@@ -247,4 +318,5 @@ class DiffTestMapper:
             test_command=command,
             timeout_seconds=DEFAULT_TEST_TIMEOUT_SECONDS,
             evidence=evidence_list,
+            command_plans=command_plans,
         )
