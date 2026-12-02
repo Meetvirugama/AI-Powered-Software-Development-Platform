@@ -129,6 +129,23 @@ class AIQualityEvaluator:
         fallback = getattr(gateway_or_provider, "fallback_provider", None)
         fallback_active = getattr(gateway_or_provider, "fallback_active", False)
 
+        if fallback is not None:
+            raw_fallback_name = getattr(fallback, "provider_name", None)
+            if isinstance(raw_fallback_name, str) and raw_fallback_name.strip():
+                fallback_norm = raw_fallback_name.strip().lower()
+                if fallback_norm not in self.permitted_providers:
+                    return ProviderValidationCheck(
+                        provider_name=provider_name,
+                        status="INVALID_PROVIDER",
+                        is_allowed=False,
+                        is_healthy=False,
+                        active_model=str(active_model),
+                        message=(
+                            f"Fallback provider '{fallback_norm}' is NOT in permitted providers "
+                            f"{sorted(self.permitted_providers)}. Only Groq is permitted."
+                        ),
+                    )
+
         if fallback_active:
             fallback_name = getattr(fallback, "provider_name", "fallback")
             return ProviderValidationCheck(
