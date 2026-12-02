@@ -83,6 +83,7 @@ class BoundedRepairLoop:
         patch_validator: RepairPatchValidator | None = None,
         repair_synthesizer: LLMRepairSynthesizer | None = None,
         edit_synthesizer: EditSynthesizer | None = None,
+        failure_diagnoser: Any = None,
         llm_gateway: Any = None,
         *,
         max_repair_attempts: int = MAX_TASK_REPAIR_ATTEMPTS,
@@ -103,6 +104,9 @@ class BoundedRepairLoop:
             self.traceback_analyzer = traceback_analyzer
             self.patch_validator = patch_validator
 
+        from ai.services.failure_diagnoser import FailureDiagnoser
+
+        self.failure_diagnoser = failure_diagnoser or FailureDiagnoser()
         self.repair_synthesizer = repair_synthesizer or LLMRepairSynthesizer(
             edit_synthesizer=edit_synthesizer,
             llm_gateway=llm_gateway,
@@ -234,6 +238,31 @@ class BoundedRepairLoop:
                 forbidden_files=forbidden_files,
                 allow_test_edits=effective_allow_test_edits,
             )
+
+            if patch_payload is None:
+                logger.info(
+                    "repair_no_actionable_patch",
+                    extra={"task_id": task_id, "attempt": current_attempts},
+                )
+                self.workspace_manager.record_timeline_event(
+                    task_id=task_id,
+                    event_type=WorkspaceExecutionEventType.REPAIR_ATTEMPT_COMPLETED,
+                    message=f"No actionable non-stub repair synthesized on attempt {current_attempts}.",
+                    payload={"attempt_number": current_attempts},
+                )
+                repair_records.append(
+                    RepairAttemptRecord(
+                        task_id=task_id,
+                        attempt_number=current_attempts,
+                        timestamp=attempt_start.isoformat(),
+                        patch_summary="No actionable non-stub repair patch synthesized.",
+                        patch_hash=f"no-patch-attempt-{current_attempts}",
+                        test_status_before=initial_run.status,
+                        test_status_after=TestOutcomeStatus.FAILED,
+                        success=False,
+                    )
+                )
+                continue
 
             # 2. Validate patch with Dev's RepairPatchValidator (with Anti-Reward Hacking Gate)
             validation: PatchValidationResult = self.patch_validator.validate_patch(
@@ -382,7 +411,7 @@ class BoundedRepairLoop:
         allowed_files: Sequence[str] | None = None,
         forbidden_files: Sequence[str] | None = None,
         allow_test_edits: bool = False,
-    ) -> RepairPatchPayload:
+    ) -> RepairPatchPayload | None:
         """Synthesize a repair patch payload using LLMRepairSynthesizer or custom callback."""
         if callable(patch_synthesizer):
             res = patch_synthesizer(task_id, attempt_number, diagnosis)
@@ -596,10 +625,41 @@ class BoundedRepairLoop:
             )
 
     def _diagnose_failures(self, raw_output: str, framework: str) -> TracebackDiagnosisResult:
-        """Safely invoke diagnosis across FailureTracebackAnalyzer or duck-typed analyzer."""
+        """Safely invoke traceback analyzer and enrich failures with FailureDiagnoser."""
         if hasattr(self.traceback_analyzer, "diagnose"):
-            return self.traceback_analyzer.diagnose(raw_output, framework=framework)
-        return self.traceback_analyzer.analyze_traceback(raw_output, framework=framework)
+            result = self.traceback_analyzer.diagnose(raw_output, framework=framework)
+        else:
+            result = self.traceback_analyzer.analyze_traceback(raw_output, framework=framework)
+
+        try:
+            structured_diags = self.failure_diagnoser.diagnose_failure(raw_output, framework=framework)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("failure_diagnoser_notice: %s", exc)
+            return result
+
+        if structured_diags and result.failures:
+            for idx, failure in enumerate(result.failures):
+                diag = structured_diags[min(idx, len(structured_diags) - 1)]
+                if not getattr(failure, "suggested_action", None) and getattr(diag, "suggested_action", None):
+                    failure.suggested_action = diag.suggested_action
+        elif structured_diags and not result.failures:
+            first_diag = structured_diags[0]
+            app_frame = next((fr for fr in first_diag.frames if not getattr(fr, "is_test_frame", False)), None)
+            result.failures.append(
+                DiagnosedFailure(
+                    failure_id="diag-1",
+                    category="TEST_FAILURE",
+                    test_name=first_diag.failed_test_name,
+                    file_path=first_diag.root_cause_file or (app_frame.file_path if app_frame else None),
+                    line_number=first_diag.root_cause_line or (app_frame.line_number if app_frame else None),
+                    error_type=first_diag.error_type or "Error",
+                    error_message=first_diag.error_message or "",
+                    stack_trace_snippet=first_diag.raw_snippet or "",
+                    suggested_action=first_diag.suggested_action,
+                )
+            )
+            result.total_failed = max(result.total_failed, len(result.failures))
+        return result
 
 
 from ai.services.llm_repair_synthesizer import LLMRepairSynthesizer

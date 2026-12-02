@@ -3492,6 +3492,45 @@ export const taskHandlers = [
   }),
 
   // --------------------------------------------------------------------------
+  // 16b. POST /api/v1/tasks/:taskId/authorize-publication — Operator Gate
+  // --------------------------------------------------------------------------
+  http.post('*/api/v1/tasks/:taskId/authorize-publication', async ({ params, request }) => {
+    const taskId = String(params.taskId);
+    const task = getTaskFromStore(taskId);
+    if (!task && (taskId.includes('not-found') || taskId.includes('missing'))) {
+      return HttpResponse.json(
+        {
+          error: {
+            code: 'TASK_NOT_FOUND',
+            message: `Task '${taskId}' not found.`,
+            retryable: false,
+          },
+        },
+        { status: 404 }
+      );
+    }
+
+    const payload = (await request.json().catch(() => ({}))) as { head_sha?: string; notes?: string };
+    if (task) {
+      const updatedTask: TaskDetailResponse = {
+        ...task,
+        status: 'PUBLISHING',
+        updated_at: new Date().toISOString(),
+      };
+      db.tasks.set(taskId, updatedTask);
+    }
+    return HttpResponse.json(
+      {
+        task_id: taskId,
+        status: 'PUBLISHING',
+        head_sha: payload.head_sha || '',
+        authorized: true,
+      },
+      { status: 200 }
+    );
+  }),
+
+  // --------------------------------------------------------------------------
   // 17. POST /api/v1/tasks/:taskId/publish (and /create-pr) — Authorized Draft PR Publication
   // --------------------------------------------------------------------------
   http.post('*/api/v1/tasks/:taskId/publish', async ({ params, request }) => {
@@ -4011,6 +4050,75 @@ export const taskHandlers = [
           'Deprecation': 'true',
         },
       }
+    );
+  }),
+
+  // --------------------------------------------------------------------------
+  // P3.1 Aligned Workflow & Prompt-to-Plan Endpoints
+  // --------------------------------------------------------------------------
+  http.post('*/api/v1/tasks/prompt-to-plan', async ({ request }) => {
+    const payload = (await request.json().catch(() => ({}))) as {
+      repository_id?: string;
+      prompt?: string;
+      title?: string;
+    };
+    const now = new Date().toISOString();
+    const taskId = `task-prompt-${Date.now()}`;
+    return HttpResponse.json(
+      {
+        task_id: taskId,
+        repository_id: payload.repository_id || 'repo-1',
+        title: payload.title || (payload.prompt || 'New Task').slice(0, 80),
+        description: payload.prompt || 'New Task',
+        status: 'PENDING_APPROVAL',
+        plan_version: 1,
+        ambiguity_detected: false,
+        clarifications: [],
+        created_at: now,
+        updated_at: now,
+      },
+      { status: 201 }
+    );
+  }),
+
+  http.get('*/api/v1/tasks/:taskId/workflow-status', ({ params }) => {
+    const taskId = String(params.taskId);
+    const task = getTaskFromStore(taskId);
+    const wfStatus =
+      task?.status === 'FAILED'
+        ? 'FAILED'
+        : task?.status === 'DRAFT_PR_CREATED' || task?.status === 'READY_FOR_PUBLICATION'
+        ? 'COMPLETED'
+        : task?.status === 'EXECUTING'
+        ? 'RUNNING'
+        : 'IDLE';
+    return HttpResponse.json(
+      {
+        task_id: taskId,
+        workflow_id: `wf-${taskId}`,
+        status: wfStatus,
+        durability_mode: 'REDIS_WORKER',
+        current_step: null,
+        completed_steps: [],
+        step_records: {},
+        updated_at: task?.updated_at || new Date().toISOString(),
+      },
+      { status: 200 }
+    );
+  }),
+
+  http.post('*/api/v1/tasks/:taskId/run-workflow', ({ params }) => {
+    const taskId = String(params.taskId);
+    return HttpResponse.json(
+      {
+        task_id: taskId,
+        workflow_id: `wf-${taskId}`,
+        status: 'QUEUED',
+        durability_mode: 'REDIS_WORKER',
+        message: 'Autonomous execution has been accepted.',
+        status_url: `/api/v1/tasks/${taskId}/workflow-status`,
+      },
+      { status: 202 }
     );
   }),
 ];

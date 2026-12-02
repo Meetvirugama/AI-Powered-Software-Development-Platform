@@ -21,8 +21,12 @@ import fnmatch
 import hashlib
 import json
 import logging
+import shutil
+import subprocess
+import tempfile
 import time
 from collections.abc import Sequence
+from pathlib import Path
 from typing import Any, Mapping
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -298,9 +302,66 @@ class EditSynthesizer:
         workspace_manager: Any = None,
         task_id: str | None = None,
     ) -> tuple[bool, str | None]:
-        """Stage F: Sandbox lint validation (Ruff / linter checks)."""
-        # If ruff is installed and task sandbox is available, we run a focused check.
-        # Fallback to passing if linter is not configured for the target environment.
+        """Stage F: Sandbox lint validation via ruff when available."""
+        py_files = {
+            path: content
+            for path, content in (simulated_contents or {}).items()
+            if str(path).lower().endswith((".py", ".pyi"))
+        }
+        if not py_files:
+            return True, None
+
+        ruff_bin = shutil.which("ruff")
+        if not ruff_bin:
+            logger.warning("edit_synthesizer_ruff_unavailable_lint_skipped")
+            return True, None
+
+        with tempfile.TemporaryDirectory(prefix="ruff-validate-") as tmp_dir:
+            tmp_root = Path(tmp_dir).resolve()
+            written_paths: list[str] = []
+            for rel_path, content in py_files.items():
+                clean_rel = str(rel_path).replace("\\", "/").lstrip("/")
+                parts = [p for p in Path(clean_rel).parts if p not in ("", ".", "..")]
+                if not parts:
+                    continue
+                target_file = tmp_root.joinpath(*parts)
+                target_file.parent.mkdir(parents=True, exist_ok=True)
+                target_file.write_text(content, encoding="utf-8")
+                written_paths.append(str(target_file))
+
+            if not written_paths:
+                return True, None
+
+            try:
+                proc = subprocess.run(
+                    [ruff_bin, "check", "--output-format=json", *written_paths],
+                    capture_output=True,
+                    text=True,
+                    timeout=15,
+                    shell=False,
+                    check=False,
+                )
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                logger.warning("edit_synthesizer_ruff_invocation_failed: %s", exc)
+                return True, None
+
+            if proc.returncode != 0:
+                try:
+                    findings = json.loads(proc.stdout or "[]")
+                except (json.JSONDecodeError, ValueError, TypeError):
+                    findings = []
+                if isinstance(findings, list) and findings:
+                    snippets = []
+                    for item in findings[:5]:
+                        code = item.get("code") or "LINT"
+                        msg = item.get("message") or ""
+                        row = (item.get("location") or {}).get("row") or "?"
+                        fname = Path(str(item.get("filename") or "")).name or "file"
+                        snippets.append(f"{fname}:{row} [{code}] {msg}")
+                    return False, "Ruff lint violation(s): " + "; ".join(snippets)
+                err_text = (proc.stderr or proc.stdout or "Lint check failed").strip()
+                return False, f"Ruff lint check failed: {redact(err_text[:400])}"
+
         return True, None
 
     # -----------------------------------------------------------------------
