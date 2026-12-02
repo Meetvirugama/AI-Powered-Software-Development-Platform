@@ -17,7 +17,6 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator, Sequence
 import copy
-from itertools import cycle
 import json
 import logging
 import time
@@ -26,6 +25,8 @@ import uuid
 
 import httpx
 from pydantic import BaseModel
+
+from ai.key_pool import RedisAPIKeyPool, parse_retry_after
 
 from .provider import LLMProvider
 from .schemas import (
@@ -149,13 +150,19 @@ class GeminiProvider(LLMProvider):
         max_retries: int = 3,
         client: httpx.AsyncClient | None = None,
         concurrency_limit: int = 50,
+        redis: Any = None,
+        key_pool: RedisAPIKeyPool | None = None,
     ) -> None:
         valid_keys = [k.strip() for k in api_keys if k and k.strip()]
         if not valid_keys:
             raise ValueError("GeminiProvider requires at least one non-empty API key.")
 
         self._api_keys = valid_keys
-        self._key_cycle = cycle(self._api_keys)
+        self._key_pool = key_pool or RedisAPIKeyPool(
+            provider="gemini",
+            api_keys=self._api_keys,
+            redis=redis,
+        )
         self._default_model = _GEMINI_MODEL_ALIASES.get(default_model, default_model)
         self._timeout_seconds = timeout_seconds
         self._max_retries = max_retries
@@ -201,7 +208,7 @@ class GeminiProvider(LLMProvider):
         return self._client
 
     def _next_key(self) -> str:
-        return next(self._key_cycle)
+        return self._key_pool.acquire_sync()
 
     def _build_payload(self, request: LLMRequest) -> tuple[dict[str, Any], str]:
         """Convert LLMRequest into Gemini JSON payload including messages, schema, and tools."""
@@ -298,9 +305,12 @@ class GeminiProvider(LLMProvider):
 
             last_error: Exception | None = None
             start_time = time.monotonic()
+            max_attempts = self._key_pool.max_attempts(self._max_retries)
+            tried_keys: set[str] = set()
 
-            for attempt in range(self._max_retries):
-                current_key = self._next_key()
+            for attempt in range(max_attempts):
+                current_key = await self._key_pool.acquire(exclude=tried_keys)
+                tried_keys.add(current_key)
                 url = f"{_GEMINI_API_BASE}/{model}:generateContent"
                 headers = {"x-goog-api-key": current_key}
 
@@ -380,19 +390,28 @@ class GeminiProvider(LLMProvider):
                     if response.status_code in (401, 403):
                         error_msg = _redact_key(response.text, current_key)
                         logger.error("gemini_auth_failed", extra={"status": response.status_code, "body": error_msg[:200]})
-                        raise LLMAuthenticationError(
+                        await self._key_pool.mark_invalid(current_key)
+                        last_error = LLMAuthenticationError(
                             f"Gemini authentication failed (HTTP {response.status_code})",
                             status_code=response.status_code,
                             provider=self.provider_name,
                         )
+                        if attempt + 1 < max_attempts and self._key_pool.has_untried_healthy_key(tried_keys):
+                            continue
+                        raise last_error
 
                     if response.status_code == 429:
                         logger.warning("gemini_rate_limited", extra={"attempt": attempt + 1})
+                        cooldown = parse_retry_after(getattr(response, "headers", None), default=60.0)
+                        await self._key_pool.mark_rate_limited(current_key, cooldown_seconds=cooldown)
                         last_error = LLMRateLimitError(
                             "Gemini rate limit exceeded (HTTP 429)",
                             provider=self.provider_name,
                         )
-                        await asyncio.sleep(0.1)
+                        if self._key_pool.has_untried_healthy_key(tried_keys):
+                            continue
+                        if attempt + 1 < max_attempts:
+                            await asyncio.sleep(0.1)
                         continue
 
                     if response.status_code in _RETRYABLE_STATUS_CODES:
@@ -444,7 +463,7 @@ class GeminiProvider(LLMProvider):
 
             if isinstance(last_error, LLMError):
                 raise last_error
-            raise LLMUnavailableError(f"Gemini failed after {self._max_retries} attempts.", provider=self.provider_name)
+            raise LLMUnavailableError(f"Gemini failed after {max_attempts} attempts.", provider=self.provider_name)
 
     async def generate_stream(
         self, request: LLMRequest
@@ -454,9 +473,12 @@ class GeminiProvider(LLMProvider):
             payload, model = self._build_payload(request)
             client = self._get_client()
             url = f"{_GEMINI_API_BASE}/{model}:streamGenerateContent?alt=sse"
+            max_attempts = self._key_pool.max_attempts(self._max_retries)
+            tried_keys: set[str] = set()
 
-            for attempt in range(self._max_retries):
-                current_key = self._next_key()
+            for attempt in range(max_attempts):
+                current_key = await self._key_pool.acquire(exclude=tried_keys)
+                tried_keys.add(current_key)
                 headers = {
                     "x-goog-api-key": current_key,
                     "Accept": "text/event-stream",
@@ -464,9 +486,22 @@ class GeminiProvider(LLMProvider):
                 try:
                     async with client.stream("POST", url, json=payload, headers=headers) as resp:
                         if resp.status_code != 200:
-                            if resp.status_code == 429 and attempt + 1 < self._max_retries:
-                                await asyncio.sleep(0.1)
-                                continue
+                            if resp.status_code in (401, 403):
+                                await self._key_pool.mark_invalid(current_key)
+                                if attempt + 1 < max_attempts and self._key_pool.has_untried_healthy_key(tried_keys):
+                                    continue
+                                raise LLMAuthenticationError(
+                                    f"Gemini authentication failed (HTTP {resp.status_code})",
+                                    status_code=resp.status_code,
+                                    provider=self.provider_name,
+                                )
+                            if resp.status_code == 429:
+                                cooldown = parse_retry_after(getattr(resp, "headers", None), default=60.0)
+                                await self._key_pool.mark_rate_limited(current_key, cooldown_seconds=cooldown)
+                                if attempt + 1 < max_attempts:
+                                    if not self._key_pool.has_untried_healthy_key(tried_keys):
+                                        await asyncio.sleep(0.1)
+                                    continue
                             body = await resp.aread()
                             safe_body = _redact_key(body.decode("utf-8", errors="replace")[:300], current_key)
                             if (
@@ -522,7 +557,7 @@ class GeminiProvider(LLMProvider):
                             chunk_idx += 1
                         return
                 except (httpx.TimeoutException, httpx.TransportError) as exc:
-                    if attempt + 1 >= self._max_retries:
+                    if attempt + 1 >= max_attempts:
                         raise LLMUnavailableError(f"Gemini stream failed: {exc}", provider=self.provider_name) from exc
                     await asyncio.sleep(0.5)
 

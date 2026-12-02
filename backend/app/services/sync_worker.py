@@ -596,7 +596,6 @@ async def process_sync_job(
                 api_keys=gemini_keys,
                 model=settings.gemini_embedding_model,
                 dimensions=settings.embedding_dimensions,
-                max_retries=min(max(len(gemini_keys) * 2, 2), 4),
                 profile_version=getattr(settings, "embedding_profile_version", "v2"),
                 document_task_type=getattr(
                     settings, "embedding_document_task_type", "RETRIEVAL_DOCUMENT"
@@ -604,14 +603,16 @@ async def process_sync_job(
                 query_task_type=getattr(
                     settings, "embedding_query_task_type", "CODE_RETRIEVAL_QUERY"
                 ),
+                redis=redis,
             )
             if gemini_keys
             else None
         )
 
+        scaled_rpm = settings.embedding_max_requests_per_minute * max(1, len(gemini_keys))
         rate_limiter = DistributedEmbeddingRateLimiter(
             redis=redis,
-            max_requests_per_minute=settings.embedding_max_requests_per_minute,
+            max_requests_per_minute=scaled_rpm,
         )
 
         emb_batch_size = min(max(1, int(getattr(settings, "embedding_batch_size", 100))), 100)

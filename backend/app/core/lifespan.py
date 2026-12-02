@@ -44,6 +44,13 @@ def init_llm_gateway(app: FastAPI) -> bool:
         gemini_keys = settings.all_gemini_keys
         groq_keys = settings.all_groq_keys
 
+        redis_client = None
+        try:
+            from app.core.redis import get_async_redis_client
+            redis_client = get_async_redis_client()
+        except Exception as redis_exc:
+            logger.debug("Async Redis client unavailable for LLM key pool: %s", redis_exc)
+
         primary_provider = None
         fallback_provider = None
 
@@ -51,22 +58,26 @@ def init_llm_gateway(app: FastAPI) -> bool:
             primary_provider = GeminiProvider(
                 api_keys=gemini_keys,
                 default_model=settings.gemini_chat_model,
+                redis=redis_client,
             )
         elif groq_keys:
             primary_provider = GroqProvider(
                 api_keys=groq_keys,
                 model=settings.groq_chat_model,
+                redis=redis_client,
             )
 
         if settings.ai_fallback_provider == "groq" and groq_keys and (not primary_provider or primary_provider.provider_name != "groq"):
             fallback_provider = GroqProvider(
                 api_keys=groq_keys,
                 model=settings.groq_chat_model,
+                redis=redis_client,
             )
         elif settings.ai_fallback_provider == "gemini" and gemini_keys and (not primary_provider or primary_provider.provider_name != "gemini"):
             fallback_provider = GeminiProvider(
                 api_keys=gemini_keys,
                 default_model=settings.gemini_chat_model,
+                redis=redis_client,
             )
 
         if primary_provider:
@@ -133,6 +144,14 @@ def init_rag_pipeline(app: FastAPI) -> bool:
 
         if gemini_keys:
             try:
+                from ai.embeddings.service import CachedEmbeddingService
+                from app.core.redis import get_async_redis_client
+                redis_client = None
+                try:
+                    redis_client = get_async_redis_client()
+                except Exception as exc:
+                    logger.debug("Async Redis client unavailable for embedding services: %s", exc)
+
                 embedding_provider = GeminiEmbeddingProvider(
                     api_keys=gemini_keys,
                     model=settings.gemini_embedding_model,
@@ -144,14 +163,8 @@ def init_rag_pipeline(app: FastAPI) -> bool:
                     query_task_type=getattr(
                         settings, "embedding_query_task_type", "CODE_RETRIEVAL_QUERY"
                     ),
+                    redis=redis_client,
                 )
-                from ai.embeddings.service import CachedEmbeddingService
-                from app.core.redis import get_async_redis_client
-                redis_client = None
-                try:
-                    redis_client = get_async_redis_client()
-                except Exception as exc:
-                    logger.debug("Async Redis client unavailable for CachedEmbeddingService: %s", exc)
                 embedding_service = CachedEmbeddingService(
                     provider=embedding_provider,
                     redis_client=redis_client,

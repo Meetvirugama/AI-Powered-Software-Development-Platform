@@ -15,7 +15,6 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator
 import copy
-from itertools import cycle
 import json
 import logging
 import os
@@ -24,6 +23,8 @@ from typing import Any
 
 import httpx
 from pydantic import BaseModel
+
+from ai.key_pool import RedisAPIKeyPool, key_id_for, parse_retry_after
 
 from .provider import LLMProvider
 from .schemas import (
@@ -135,6 +136,9 @@ class GroqProvider(LLMProvider):
         concurrency_limit: int = 50,
         *,
         api_key: str | None = None,
+        max_retries: int = _MAX_RETRIES,
+        redis: Any = None,
+        key_pool: RedisAPIKeyPool | None = None,
     ) -> None:
         if api_key and not api_keys:
             api_keys = [api_key]
@@ -147,7 +151,12 @@ class GroqProvider(LLMProvider):
         if not self._api_keys:
             raise ValueError("No Groq API keys configured. Set GROQ_API_KEYS env var.")
 
-        self._key_cycle = cycle(self._api_keys)
+        self._max_retries = max_retries
+        self._key_pool = key_pool or RedisAPIKeyPool(
+            provider="groq",
+            api_keys=self._api_keys,
+            redis=redis,
+        )
         self._timeout = timeout
         self._default_model = _MODEL_MAP.get(model, _DEFAULT_MODEL)
         self._external_client = client
@@ -200,10 +209,13 @@ class GroqProvider(LLMProvider):
                 payload["max_tokens"] = safe_max
 
         last_error: LLMError | None = None
+        max_attempts = self._key_pool.max_attempts(self._max_retries)
+        tried_keys: set[str] = set()
 
         async with self._semaphore:
-            for attempt in range(1, _MAX_RETRIES + 1):
-                api_key = self._next_key()
+            for attempt in range(1, max_attempts + 1):
+                api_key = await self._key_pool.acquire(exclude=tried_keys)
+                tried_keys.add(api_key)
                 client = self._get_client()
 
                 try:
@@ -233,12 +245,18 @@ class GroqProvider(LLMProvider):
                         )
                         logger.warning(
                             "groq_rate_limit_rotating_key",
-                            extra={"attempt": attempt, "key_masked": f"{api_key[:4]}...{api_key[-4:]}"},
+                            extra={"attempt": attempt, "key_id": key_id_for(api_key)},
                         )
-                        # Groq rate limits are org-wide; back off so rolling TPM window advances
-                        retry_after_str = resp.headers.get("retry-after")
-                        sleep_time = float(retry_after_str) if retry_after_str and retry_after_str.replace(".", "", 1).isdigit() else (2.0 * attempt)
-                        await asyncio.sleep(min(sleep_time, 5.0))
+                        explicit_retry = parse_retry_after(getattr(resp, "headers", None), default=0.0)
+                        await self._key_pool.mark_rate_limited(
+                            api_key,
+                            cooldown_seconds=explicit_retry if explicit_retry > 0 else 60.0,
+                        )
+                        if self._key_pool.has_untried_healthy_key(tried_keys):
+                            continue
+                        if attempt < max_attempts:
+                            sleep_time = explicit_retry if explicit_retry > 0 else (2.0 * attempt)
+                            await asyncio.sleep(min(sleep_time, 5.0))
                         continue
 
                     if resp.status_code == 400:
@@ -261,7 +279,7 @@ class GroqProvider(LLMProvider):
                             retry_resp = await client.post(
                                 _GROQ_CHAT_URL,
                                 headers={
-                                    "Authorization": f"Bearer {self._next_key()}",
+                                    "Authorization": f"Bearer {await self._key_pool.acquire()}",
                                     "Content-Type": "application/json",
                                 },
                                 json=payload_copy,
@@ -282,11 +300,15 @@ class GroqProvider(LLMProvider):
                         )
 
                     if resp.status_code in (401, 403):
-                        raise LLMAuthenticationError(
+                        await self._key_pool.mark_invalid(api_key)
+                        last_error = LLMAuthenticationError(
                             f"Groq authentication failure (HTTP {resp.status_code}).",
                             status_code=resp.status_code,
                             provider=self.provider_name,
                         )
+                        if attempt < max_attempts and self._key_pool.has_untried_healthy_key(tried_keys):
+                            continue
+                        raise last_error
 
                     if resp.status_code == 413:
                         curr_max = payload.get("max_tokens", 3200)
@@ -299,7 +321,7 @@ class GroqProvider(LLMProvider):
                             retry_resp = await client.post(
                                 _GROQ_CHAT_URL,
                                 headers={
-                                    "Authorization": f"Bearer {self._next_key()}",
+                                    "Authorization": f"Bearer {await self._key_pool.acquire()}",
                                     "Content-Type": "application/json",
                                 },
                                 json=payload,
@@ -355,7 +377,7 @@ class GroqProvider(LLMProvider):
                 except httpx.RequestError as exc:
                     last_error = LLMUnavailableError(str(exc), provider=self.provider_name)
 
-                if attempt < _MAX_RETRIES:
+                if attempt < max_attempts:
                     wait_time = _BACKOFF_BASE_SECONDS * (2 ** (attempt - 1))
                     logger.info(
                         "groq_retry_backoff",
@@ -367,7 +389,7 @@ class GroqProvider(LLMProvider):
             raise last_error
 
         raise LLMUnavailableError(
-            f"Groq unavailable after {_MAX_RETRIES} attempts.",
+            f"Groq unavailable after {max_attempts} attempts.",
             provider=self.provider_name,
         )
 
@@ -384,7 +406,7 @@ class GroqProvider(LLMProvider):
     # ------------------------------------------------------------------
 
     def _next_key(self) -> str:
-        return next(self._key_cycle)
+        return self._key_pool.acquire_sync()
 
     def _resolve_model(self, requested: str) -> str:
         return _MODEL_MAP.get(requested, self._default_model)
@@ -517,9 +539,13 @@ class GroqProvider(LLMProvider):
         payload = self._build_payload(request, resolved_model)
         payload["stream"] = True
 
+        max_attempts = self._key_pool.max_attempts(self._max_retries)
+        tried_keys: set[str] = set()
+
         async with self._semaphore:
-            for attempt in range(1, _MAX_RETRIES + 1):
-                api_key = self._next_key()
+            for attempt in range(1, max_attempts + 1):
+                api_key = await self._key_pool.acquire(exclude=tried_keys)
+                tried_keys.add(api_key)
                 client = self._get_client()
 
                 try:
@@ -534,9 +560,22 @@ class GroqProvider(LLMProvider):
                         json=payload,
                     ) as resp:
                         if resp.status_code != 200:
-                            if resp.status_code == 429 and attempt < _MAX_RETRIES:
-                                await asyncio.sleep(0.1)
-                                continue
+                            if resp.status_code in (401, 403):
+                                await self._key_pool.mark_invalid(api_key)
+                                if attempt < max_attempts and self._key_pool.has_untried_healthy_key(tried_keys):
+                                    continue
+                                raise LLMAuthenticationError(
+                                    f"Groq authentication failure (HTTP {resp.status_code}).",
+                                    status_code=resp.status_code,
+                                    provider=self.provider_name,
+                                )
+                            if resp.status_code == 429:
+                                cooldown = parse_retry_after(getattr(resp, "headers", None), default=60.0)
+                                await self._key_pool.mark_rate_limited(api_key, cooldown_seconds=cooldown)
+                                if attempt < max_attempts:
+                                    if not self._key_pool.has_untried_healthy_key(tried_keys):
+                                        await asyncio.sleep(0.1)
+                                    continue
                             body = await resp.aread()
                             raise LLMUnavailableError(
                                 f"Groq stream error (HTTP {resp.status_code}): {body.decode('utf-8', errors='replace')[:200]}",
@@ -578,7 +617,7 @@ class GroqProvider(LLMProvider):
                             chunk_idx += 1
                         return
                 except (httpx.TimeoutException, httpx.RequestError) as exc:
-                    if attempt >= _MAX_RETRIES:
+                    if attempt >= max_attempts:
                         raise LLMUnavailableError(f"Groq stream failed: {exc}", provider=self.provider_name) from exc
                     await asyncio.sleep(0.5)
 

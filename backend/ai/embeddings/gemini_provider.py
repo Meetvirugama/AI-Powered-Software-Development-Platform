@@ -19,10 +19,11 @@ import logging
 import os
 import random
 from collections.abc import Sequence
-from itertools import cycle
 from typing import Any
 
 import httpx
+
+from ai.key_pool import RedisAPIKeyPool, key_id_for, parse_retry_after
 
 from .client import (
     AuthenticationError,
@@ -99,6 +100,8 @@ class GeminiEmbeddingProvider(EmbeddingProvider):
         task_type: GeminiTaskType | str | None = None,
         document_task_type: GeminiTaskType | str = GeminiTaskType.RETRIEVAL_DOCUMENT,
         query_task_type: GeminiTaskType | str = GeminiTaskType.CODE_RETRIEVAL_QUERY,
+        redis: Any = None,
+        key_pool: RedisAPIKeyPool | None = None,
     ) -> None:
         if api_keys:
             valid_keys = [k.strip() for k in api_keys if k and k.strip()]
@@ -110,7 +113,11 @@ class GeminiEmbeddingProvider(EmbeddingProvider):
             raise ValueError("GeminiEmbeddingProvider requires at least one non-empty API key.")
 
         self._api_keys = valid_keys
-        self._key_cycle = cycle(self._api_keys)
+        self._key_pool = key_pool or RedisAPIKeyPool(
+            provider="gemini_embeddings",
+            api_keys=self._api_keys,
+            redis=redis,
+        )
         self._model = model if model.startswith("models/") else f"models/{model}"
         self._dimensions = dimensions
         self._timeout = timeout
@@ -159,6 +166,8 @@ class GeminiEmbeddingProvider(EmbeddingProvider):
         timeout: float = _DEFAULT_TIMEOUT_SECONDS,
         client: httpx.AsyncClient | None = None,
         max_retries: int = _MAX_RETRIES,
+        redis: Any = None,
+        key_pool: RedisAPIKeyPool | None = None,
     ) -> GeminiEmbeddingProvider:
         """Factory constructing a v2 GeminiEmbeddingProvider with verified task types."""
         return cls(
@@ -171,6 +180,8 @@ class GeminiEmbeddingProvider(EmbeddingProvider):
             profile_version="v2",
             document_task_type=GeminiTaskType.RETRIEVAL_DOCUMENT,
             query_task_type=GeminiTaskType.CODE_RETRIEVAL_QUERY,
+            redis=redis,
+            key_pool=key_pool,
         )
 
     @property
@@ -226,7 +237,7 @@ class GeminiEmbeddingProvider(EmbeddingProvider):
         return self._client
 
     def _next_key(self) -> str:
-        return next(self._key_cycle)
+        return self._key_pool.acquire_sync()
 
     async def embed(self, text: str, *, task_type: GeminiTaskType | str | None = None) -> list[float]:
         """Embed a single text snippet."""
@@ -303,10 +314,12 @@ class GeminiEmbeddingProvider(EmbeddingProvider):
 
         client = self._get_client()
         last_error: EmbeddingError | None = None
-        max_attempts = self._max_retries
+        max_attempts = self._key_pool.max_attempts(self._max_retries)
+        tried_keys: set[str] = set()
 
         for attempt in range(1, max_attempts + 1):
-            api_key = self._next_key()
+            api_key = await self._key_pool.acquire(exclude=tried_keys)
+            tried_keys.add(api_key)
             url = f"{_GEMINI_API_BASE}/{self._model}:batchEmbedContents"
             headers = {"x-goog-api-key": api_key}
             self._total_requests += 1
@@ -330,13 +343,8 @@ class GeminiEmbeddingProvider(EmbeddingProvider):
 
                 if response.status_code == 429:
                     self._total_rate_limit_hits += 1
-                    retry_after: float | None = None
-                    ra_hdr = response.headers.get("Retry-After") if hasattr(response, "headers") else None
-                    if ra_hdr:
-                        try:
-                            retry_after = float(ra_hdr)
-                        except (ValueError, TypeError):
-                            retry_after = None
+                    parsed_ra = parse_retry_after(getattr(response, "headers", None), default=0.0)
+                    retry_after: float | None = parsed_ra if parsed_ra > 0 else None
                     last_error = RateLimitError(
                         "Gemini embedding rate limit exceeded.",
                         retry_after=retry_after,
@@ -344,25 +352,33 @@ class GeminiEmbeddingProvider(EmbeddingProvider):
                     )
                     logger.warning(
                         "gemini_embedding_rate_limit_rotating_key",
-                        extra={"attempt": attempt, "key_masked": f"{api_key[:4]}...{api_key[-4:]}"},
+                        extra={"attempt": attempt, "key_id": key_id_for(api_key)},
                     )
-                    if retry_after and retry_after > 0:
-                        await asyncio.sleep(retry_after)
-                    elif attempt >= len(self._api_keys):
-                        base_wait = min(1.5 * (attempt // len(self._api_keys) + 1), 8.0)
-                        await asyncio.sleep(base_wait * random.uniform(0.8, 1.2))
-                    else:
-                        # Fresh API key available: rotate promptly with tiny jitter
-                        await asyncio.sleep(random.uniform(0.02, 0.06))
+                    await self._key_pool.mark_rate_limited(
+                        api_key,
+                        cooldown_seconds=retry_after if retry_after is not None else 60.0,
+                    )
+                    if self._key_pool.has_untried_healthy_key(tried_keys):
+                        continue
+                    if attempt < max_attempts:
+                        if retry_after and retry_after > 0:
+                            await asyncio.sleep(retry_after)
+                        else:
+                            base_wait = min(1.5 * (attempt // max(1, len(self._api_keys)) + 1), 8.0)
+                            await asyncio.sleep(base_wait * random.uniform(0.8, 1.2))
                     continue
 
                 if response.status_code in {401, 403}:
-                    self._total_failures += 1
-                    raise AuthenticationError(
+                    await self._key_pool.mark_invalid(api_key)
+                    last_error = AuthenticationError(
                         f"Gemini authentication failed (HTTP {response.status_code}): {_redact_key(response.text[:200], api_key)}",
                         status_code=response.status_code,
                         provider=self.provider_name,
                     )
+                    if attempt < max_attempts and self._key_pool.has_untried_healthy_key(tried_keys):
+                        continue
+                    self._total_failures += 1
+                    raise last_error
 
                 if response.status_code == 400:
                     self._total_failures += 1
