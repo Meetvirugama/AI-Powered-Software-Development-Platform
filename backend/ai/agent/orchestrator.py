@@ -313,7 +313,7 @@ class AgentOrchestrator:
                         tool_res.result.get("status")
                         if isinstance(tool_res.result, dict)
                         else None
-                    )
+                    ) or "retrieval_error"
                     state.record_tool_failure(
                         tool_name=tc.name,
                         arguments=tc.arguments,
@@ -325,6 +325,11 @@ class AgentOrchestrator:
                     Message.tool_result(tc.id, tc.name, tool_res.to_model_content())
                 )
 
+                res_event_status = (
+                    tool_res.result.get("status")
+                    if isinstance(tool_res.result, dict)
+                    else None
+                )
                 state.record_event(
                     "tool_call_completed" if not tool_res.is_error else "tool_call_failed",
                     f"Completed tool {tc.name}",
@@ -332,6 +337,7 @@ class AgentOrchestrator:
                     data={
                         "arguments": tc.arguments,
                         "is_error": tool_res.is_error,
+                        "status": res_event_status or ("retrieval_error" if tool_res.is_error else "ok"),
                         "duration_ms": tool_res.execution_time_ms,
                     },
                 )
@@ -377,6 +383,7 @@ class AgentOrchestrator:
                     "tool": event.tool_name or "unknown",
                     "input": event_data.get("arguments", {}),
                     "is_error": event_data.get("is_error", False),
+                    "status": event_data.get("status", "error" if event_data.get("is_error") else "ok"),
                     "duration_ms": event_data.get("duration_ms", 0.0),
                 })
 
@@ -401,6 +408,20 @@ class AgentOrchestrator:
                     for ch in unique_chunks
                 }
             ),
+            "evidence_files": sorted(
+                {ch.file_path for ch in unique_chunks if getattr(ch, "file_path", None)}
+            ),
+            "evidence_spans": [
+                {
+                    "file_path": ch.file_path,
+                    "start_line": ch.start_line,
+                    "end_line": ch.end_line,
+                    "source_provenance": (getattr(ch, "metadata", None) or {}).get(
+                        "retrieval_source", "db_chunk"
+                    ),
+                }
+                for ch in unique_chunks[:20]
+            ],
             "timings_ms": {
                 "initial_retrieval_ms": round(initial_retrieval_ms, 3),
                 "model_wait_ms": round(model_wait_ms, 3),
@@ -455,11 +476,15 @@ class AgentOrchestrator:
 
         # Fallback if no RAGPipeline injected (e.g. standalone test)
         if not unique_chunks:
+            fallback_status = "no_match"
+            if state.tool_failures:
+                failure_statuses = {str(f.get("status") or "") for f in state.tool_failures}
+                fallback_status = "timeout" if "timeout" in failure_statuses else "retrieval_degraded"
             return RepositoryAnswer(
                 answer="No verified repository source code was retrieved to answer this question.",
                 sources=[],
                 confidence="low",
-                status="retrieval_degraded" if state.tool_failures else "no_match",
+                status=fallback_status,
                 agent_metadata=agent_metadata,
             )
         return RepositoryAnswer(

@@ -24,15 +24,17 @@ team_rules.md rules enforced:
 
 from __future__ import annotations
 
+import difflib
 import inspect
 import json
 import logging
+import os
 import re
 import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from typing import Any, Protocol, Self, runtime_checkable
-from uuid import UUID
+from uuid import NAMESPACE_DNS, UUID, uuid5
 
 from app.core.errors import APIError, ErrorCode
 from app.core.secret_redaction import redact
@@ -346,6 +348,7 @@ class RAGPipeline:
         memory: list[MemoryEntry] | None = None,
         model: str | None = None,
         system_instruction: str | None = None,
+        user_id: UUID | str | None = None,
     ) -> RepositoryAnswer:
         """
         Answer a repository-scoped question using the full RAG pipeline.
@@ -353,7 +356,7 @@ class RAGPipeline:
         Steps:
             1. Validate inputs and normalize conversation history.
             2. Hybrid retrieval → candidate code chunks.
-            3. Graceful fallback if no chunks retrieved.
+            3. Graceful fallback via SourceResolver (when user_id + explicit path available) or safe no-evidence response.
             4. ContextBuilder → token-bounded AgentContext.
             5. PromptBuilder → structured message list.
             6. LLM call with JSON repair loop (max 2 attempts).
@@ -368,6 +371,7 @@ class RAGPipeline:
             memory:        Optional project memory entries (rules, decisions, etc.).
             model:         Optional model override for this inference request.
             system_instruction: Optional override for system prompt instructions.
+            user_id:       Optional authenticated owner ID for SourceResolver GitHub fallback.
 
         Returns:
             RepositoryAnswer with grounded citations and a confidence level.
@@ -377,7 +381,15 @@ class RAGPipeline:
             APIError(500, INTERNAL_SERVER_ERROR)                 — unrecoverable LLM error.
         """
         start_time = time.monotonic()
-        prepared = await self._prepare_chat(question, repository_id, history, memory, model, system_instruction)
+        prepared = await self._prepare_chat(
+            question,
+            repository_id,
+            history,
+            memory,
+            model,
+            system_instruction,
+            user_id=user_id,
+        )
         if isinstance(prepared, RepositoryAnswer):
             return prepared
 
@@ -401,6 +413,7 @@ class RAGPipeline:
         memory: list[MemoryEntry] | None = None,
         model: str | None = None,
         system_instruction: str | None = None,
+        user_id: UUID | str | None = None,
     ) -> AsyncIterator[dict[str, Any]]:
         """Stream a grounded answer as events.
 
@@ -416,7 +429,15 @@ class RAGPipeline:
         """
         start_time = time.monotonic()
         yield {"event": "status", "stage": "retrieving"}
-        prepared = await self._prepare_chat(question, repository_id, history, memory, model, system_instruction)
+        prepared = await self._prepare_chat(
+            question,
+            repository_id,
+            history,
+            memory,
+            model,
+            system_instruction,
+            user_id=user_id,
+        )
         if isinstance(prepared, RepositoryAnswer):
             yield {"event": "done", "answer": prepared}
             return
@@ -479,6 +500,7 @@ class RAGPipeline:
         memory: list[MemoryEntry] | None,
         model: str | None,
         system_instruction: str | None,
+        user_id: UUID | str | None = None,
     ) -> "_PreparedChat | RepositoryAnswer":
         """Steps 1–4: validate, retrieve, assemble context, build prompt.
 
@@ -537,7 +559,82 @@ class RAGPipeline:
             raise
         retrieval_latency_ms = (time.monotonic() - retrieval_start) * 1000
 
-        # ---- Step 2: Never fall back to inventory-only speculation --------
+        # ---- Step 2: Shared SourceResolver fallback on explicit paths ----
+        fallback_failures: list[dict[str, Any]] = []
+        if not chunks and user_id is not None:
+            db = self._db_session or getattr(self.grounding_validator, "_db", None)
+            from unittest.mock import Mock
+
+            if db is not None and not isinstance(db, Mock) and getattr(db, "_is_mock_db", False) is not True:
+                candidate_paths = self._extract_candidate_file_paths(cleaned_question, related_files)
+                if candidate_paths:
+                    from ai.retrieval.base import CodeChunk as AICodeChunk
+                    from app.services.source_resolver import SourceResolver
+
+                    resolver = SourceResolver(db)
+                    resolved_chunks: list[Any] = []
+                    for cand_path in candidate_paths[:3]:
+                        try:
+                            res = await resolver.read(
+                                repo_uuid,
+                                cand_path,
+                                user_id=user_id,
+                                allow_github_fallback=True,
+                            )
+                        except Exception as exc:  # noqa: BLE001
+                            fallback_failures.append(
+                                {
+                                    "tool": "source_resolver",
+                                    "arguments": {"file_path": cand_path},
+                                    "file_path": cand_path,
+                                    "status": "retrieval_error",
+                                    "error": redact(str(exc)),
+                                }
+                            )
+                            continue
+
+                        if res.ok and (res.content or "").strip():
+                            content_text = res.content or ""
+                            resolved_chunks.append(
+                                AICodeChunk(
+                                    id=uuid5(
+                                        NAMESPACE_DNS,
+                                        f"{repo_uuid}:{res.file_path}:{res.start_line}:{res.end_line}",
+                                    ),
+                                    repository_id=repo_uuid,
+                                    file_id=res.file_id
+                                    or uuid5(NAMESPACE_DNS, f"{repo_uuid}:{res.file_path}"),
+                                    symbol_id=None,
+                                    content=content_text,
+                                    token_count=max(1, len(content_text.split())),
+                                    start_line=res.start_line,
+                                    end_line=max(res.start_line, res.end_line),
+                                    content_hash=uuid5(NAMESPACE_DNS, content_text).hex,
+                                    score=1.0,
+                                    file_path=res.file_path,
+                                    metadata={
+                                        "retrieval_source": res.provenance,
+                                        "total_file_lines": res.total_file_lines,
+                                        "commit_sha": res.commit_sha,
+                                        "ref": res.ref,
+                                    },
+                                )
+                            )
+                        elif not res.ok:
+                            fallback_failures.append(
+                                {
+                                    "tool": "source_resolver",
+                                    "arguments": {"file_path": cand_path},
+                                    "file_path": res.file_path or cand_path,
+                                    "status": res.status,
+                                    "error": res.error_message or str(res.status),
+                                    "candidates": list(res.ambiguity_candidates or []),
+                                }
+                            )
+                    if resolved_chunks:
+                        chunks = resolved_chunks
+
+        # ---- Step 2b: Never fall back to inventory-only speculation ------
         if not chunks:
             logger.info(
                 "rag_pipeline_zero_code_chunks",
@@ -546,11 +643,13 @@ class RAGPipeline:
                     "related_files_count": len(related_files),
                     "question": cleaned_question[:100],
                     "retrieval_latency_ms": round(retrieval_latency_ms, 2),
+                    "fallback_failures": len(fallback_failures),
                 },
             )
             return await self._build_no_evidence_answer(
                 repo_uuid=repo_uuid,
                 related_files=related_files,
+                tool_failures=fallback_failures or None,
             )
 
         # ---- Step 3: Context assembly ------------------------------------
@@ -667,6 +766,12 @@ class RAGPipeline:
             "prompt_build_ms": round(prompt_build_ms, 3),
             "prep_latency_ms": round(prep_latency_ms, 3),
             "retrieval_metrics": retrieval_metrics,
+            "evidence_sources": sorted(
+                {
+                    (getattr(c, "metadata", None) or {}).get("retrieval_source", "db_chunk")
+                    for c in (kept_chunks if isinstance(kept_chunks, (list, tuple)) else [])
+                }
+            ),
         }
 
     async def _ground_and_redact(self, raw_answer: RepositoryAnswer, prepared: "_PreparedChat") -> RepositoryAnswer:
@@ -977,57 +1082,152 @@ class RAGPipeline:
         """Internal retrieval delegating to public retrieve()."""
         return await self.retrieve(query, repository_id, top_k=self._max_retrieval_top_k)
 
+    @staticmethod
+    def _extract_candidate_file_paths(question: str, related_files: list[Any]) -> list[str]:
+        """Extract explicit safe repository file path references from a user question."""
+        from app.core.input_security import UnsafePathError, validate_repo_relative_path
+
+        candidates: list[str] = []
+        seen: set[str] = set()
+
+        def _add(raw_path: str) -> None:
+            cleaned = (raw_path or "").strip().strip("`'\".,:;!?()[]{}")
+            if not cleaned or cleaned.startswith(("http://", "https://")):
+                return
+            try:
+                safe = validate_repo_relative_path(cleaned)
+            except UnsafePathError:
+                return
+            if safe and safe not in seen:
+                seen.add(safe)
+                candidates.append(safe)
+
+        # 1. Explicit file paths / filenames in the question (e.g. src/server.js, main.py, package.json)
+        path_token_re = re.compile(
+            r"(?:^|[\s`'\"(])((?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\.(?:py|js|jsx|ts|tsx|mjs|cjs|go|java|rs|rb|php|cs|cpp|c|h|hpp|json|ya?ml|toml|ini|cfg|md|txt|sql|sh|html|css|scss|xml))\b",
+            re.IGNORECASE,
+        )
+        for match in path_token_re.finditer(question):
+            _add(match.group(1))
+
+        # 2. Extensionless well-known files or known related_files mentioned directly
+        known_rel_paths: list[str] = []
+        for rf in related_files or []:
+            p = getattr(rf, "path", None) or (rf if isinstance(rf, str) else None)
+            if isinstance(p, str) and p.strip():
+                known_rel_paths.append(p.strip())
+
+        q_lower = question.lower()
+        for kp in known_rel_paths:
+            kp_norm = kp.replace("\\", "/").lstrip("/")
+            base = os.path.basename(kp_norm)
+            if kp_norm.lower() in q_lower:
+                _add(kp_norm)
+            elif base and re.search(rf"(?<![A-Za-z0-9_.-]){re.escape(base.lower())}(?![A-Za-z0-9_.-])", q_lower):
+                _add(kp_norm)
+
+        return candidates
+
+    @staticmethod
+    def _suggest_close_files(
+        requested_path: str,
+        related_files: list[Any],
+        limit: int = 3,
+    ) -> list[str]:
+        """Return close-match filenames strictly from verified ``related_files`` (never invented)."""
+        req_norm = (requested_path or "").replace("\\", "/").strip().lstrip("/")
+        if not req_norm or not related_files:
+            return []
+
+        req_base = os.path.basename(req_norm).lower()
+        req_stem, req_ext = os.path.splitext(req_base)
+
+        available: list[str] = []
+        seen: set[str] = set()
+        for rf in related_files:
+            p = getattr(rf, "path", None) or (rf if isinstance(rf, str) else None)
+            if isinstance(p, str) and p.strip():
+                norm_p = p.replace("\\", "/").strip().lstrip("/")
+                if norm_p not in seen:
+                    seen.add(norm_p)
+                    available.append(norm_p)
+
+        if not available:
+            return []
+
+        scored: list[tuple[float, str]] = []
+        for cand in available:
+            cand_lower = cand.lower()
+            cand_base = os.path.basename(cand_lower)
+            cand_stem, cand_ext = os.path.splitext(cand_base)
+
+            full_ratio = difflib.SequenceMatcher(None, req_norm.lower(), cand_lower).ratio()
+            base_ratio = difflib.SequenceMatcher(None, req_base, cand_base).ratio()
+            stem_ratio = difflib.SequenceMatcher(None, req_stem, cand_stem).ratio() if req_stem and cand_stem else 0.0
+
+            score = max(full_ratio, base_ratio, stem_ratio * 0.95)
+            if req_stem and cand_stem and (req_stem in cand_stem or cand_stem in req_stem):
+                score = max(score, 0.72)
+            if req_ext and cand_ext == req_ext:
+                score += 0.08
+            if score >= 0.55:
+                scored.append((score, cand))
+
+        scored.sort(key=lambda item: (-item[0], item[1]))
+        return [cand for _, cand in scored[:limit]]
+
     async def _inspect_repository_indexing_state(self, repo_uuid: UUID) -> dict[str, Any]:
-        """Inspect repository sync status and indexed chunk count to distinguish missing chunks from zero matches."""
+        """Inspect repository sync status, chunk counts, and canonical IndexReadinessReport."""
         db = self._db_session or getattr(self.grounding_validator, "_db", None)
         state_info: dict[str, Any] = {
             "sync_status": None,
             "last_sync_error": None,
             "chunk_count": None,
+            "file_count": None,
+            "readiness": None,
         }
         if db is None:
             return state_info
         from unittest.mock import Mock
 
-        if isinstance(db, Mock):
+        if isinstance(db, Mock) or getattr(db, "_is_mock_db", False) is True:
             return state_info
 
         try:
-            from app.models.code_chunk import CodeChunk as DBCodeChunk
             from app.models.repository import Repository as DBRepo
-            from sqlalchemy import func, select
+            from app.services.index_readiness import get_repository_index_readiness_async
+            from sqlalchemy import select
 
-            async def _fetch(sess: Any) -> tuple[Any, Any]:
+            readiness = await get_repository_index_readiness_async(db, repo_uuid)
+            state_info["readiness"] = readiness
+            state_info["chunk_count"] = readiness.chunk_count
+            state_info["file_count"] = readiness.file_count
+
+            async def _fetch_repo(sess: Any) -> Any:
                 repo_stmt = select(DBRepo.sync_status, DBRepo.last_sync_error).where(DBRepo.id == repo_uuid)
-                cnt_stmt = select(func.count()).select_from(DBCodeChunk).where(DBCodeChunk.repository_id == repo_uuid)
                 exec_fn = sess.execute
                 if inspect.iscoroutinefunction(exec_fn):
                     r_res = await sess.execute(repo_stmt)
-                    c_res = await sess.execute(cnt_stmt)
                 else:
                     r_res = sess.execute(repo_stmt)
-                    c_res = sess.execute(cnt_stmt)
-                return r_res.first(), c_res.scalar()
+                return r_res.first()
 
+            repo_row = None
             if callable(db) and not hasattr(db, "execute"):
                 candidate = db()
                 if hasattr(candidate, "__aenter__"):
                     async with candidate as s:
-                        repo_row, cnt_val = await _fetch(s)
+                        repo_row = await _fetch_repo(s)
                 else:
                     with candidate as s:
-                        repo_row, cnt_val = await _fetch(s)
+                        repo_row = await _fetch_repo(s)
             elif hasattr(db, "execute"):
-                repo_row, cnt_val = await _fetch(db)
-            else:
-                return state_info
+                repo_row = await _fetch_repo(db)
 
             if repo_row is not None:
                 raw_status = repo_row[0]
                 state_info["sync_status"] = getattr(raw_status, "value", str(raw_status)) if raw_status else None
                 state_info["last_sync_error"] = repo_row[1]
-            if cnt_val is not None:
-                state_info["chunk_count"] = int(cnt_val)
         except Exception as exc:  # noqa: BLE001
             logger.debug("rag_pipeline_repo_state_check_skipped", extra={"error": str(exc)})
         return state_info
@@ -1039,14 +1239,16 @@ class RAGPipeline:
         related_files: list[Any],
         agent_metadata: dict[str, Any] | None = None,
         chunks_budget_exhausted: bool = False,
+        tool_failures: list[dict[str, Any]] | None = None,
     ) -> RepositoryAnswer:
-        """Return an explicit, non-speculative response distinguishing missing chunks, failures, and zero matches."""
+        """Return an explicit, non-speculative response distinguishing tool failures, readiness, and zero matches."""
         meta = dict(agent_metadata or {}) if agent_metadata is not None else None
-        tool_failures = list((meta or {}).get("tool_failures") or [])
+        merged_failures = list(tool_failures or []) + list((meta or {}).get("tool_failures") or [])
         repo_state = await self._inspect_repository_indexing_state(repo_uuid)
         sync_status = (repo_state.get("sync_status") or "").upper()
         db_chunk_count = repo_state.get("chunk_count")
         last_sync_error = repo_state.get("last_sync_error")
+        readiness = repo_state.get("readiness")
 
         if chunks_budget_exhausted:
             msg = (
@@ -1063,18 +1265,52 @@ class RAGPipeline:
                 agent_metadata=meta,
             )
 
-        if tool_failures:
-            statuses = {str(f.get("status") or "") for f in tool_failures}
+        # SYNC-010: Always evaluate concrete tool failures BEFORE generic repository index readiness
+        # so real tool errors (file_not_found, ambiguous_path, line_range_out_of_bounds, binary_file,
+        # timeout, retrieval_error, github_*, chunks_missing) are never masked behind "indexing is incomplete".
+        if merged_failures:
+            statuses = {str(f.get("status") or "").strip() for f in merged_failures if f.get("status")}
             err_details = "; ".join(
                 redact(str(f.get("error") or f.get("status") or "tool failure"))
-                for f in tool_failures[:2]
+                for f in merged_failures[:2]
             )
-            if "github_auth_failed" in statuses or "github_fallback_unavailable" in statuses or "github_retrieval_failed" in statuses:
+            if meta is not None:
+                meta["tool_failure_statuses"] = sorted(statuses)
+
+            if "timeout" in statuses:
+                msg = (
+                    f"Source retrieval timed out while inspecting the requested target ({err_details}). "
+                    "Please retry or narrow your query."
+                )
+                if meta is not None:
+                    meta["retrieval_status"] = "timeout"
+                return RepositoryAnswer(
+                    answer=msg,
+                    sources=[],
+                    confidence="low",
+                    status="timeout",
+                    agent_metadata=meta,
+                )
+
+            if (
+                "github_auth_failed" in statuses
+                or "github_fallback_unavailable" in statuses
+                or "github_retrieval_failed" in statuses
+            ):
                 msg = (
                     "Source code contents could not be retrieved from indexed chunks or GitHub fallback "
                     f"({err_details}). Cannot inspect implementation details without verified source code."
                 )
-                status_val = "index_not_ready" if (sync_status == "FAILED" or (related_files and db_chunk_count == 0)) else "retrieval_degraded"
+                is_incomplete_repo = (
+                    sync_status == "FAILED"
+                    or (
+                        readiness is not None
+                        and getattr(readiness, "status", None) is not None
+                        and readiness.status.value in ("EMPTY", "FAILED", "NOT_INDEXED")
+                    )
+                    or (related_files and db_chunk_count == 0)
+                )
+                status_val = "index_not_ready" if is_incomplete_repo else "retrieval_degraded"
                 if meta is not None:
                     meta["retrieval_status"] = status_val
                 return RepositoryAnswer(
@@ -1084,6 +1320,7 @@ class RAGPipeline:
                     status=status_val,
                     agent_metadata=meta,
                 )
+
             if "chunks_missing" in statuses:
                 msg = (
                     "Indexed source chunks are missing for the requested file and GitHub fallback was unavailable "
@@ -1099,27 +1336,113 @@ class RAGPipeline:
                     agent_metadata=meta,
                 )
 
-        if sync_status in ("FAILED", "SYNCING") or (related_files and db_chunk_count == 0):
-            reason = f" Last sync error: {redact(str(last_sync_error))}" if last_sync_error else ""
-            msg = (
-                f"Repository indexing is incomplete (status: {sync_status or 'MISSING_CHUNKS'}), "
-                f"so source code chunks are unavailable.{reason} File inventory alone cannot be used to answer implementation questions."
-            )
-            if meta is not None:
-                meta["retrieval_status"] = "index_not_ready"
-            return RepositoryAnswer(
-                answer=msg,
-                sources=[],
-                confidence="low",
-                status="index_not_ready",
-                agent_metadata=meta,
-            )
+            if "ambiguous_path" in statuses:
+                msg = (
+                    f"The requested file path is ambiguous ({err_details}). "
+                    "Please specify the exact repository-relative path."
+                )
+                if meta is not None:
+                    meta["retrieval_status"] = "ambiguous_path"
+                return RepositoryAnswer(
+                    answer=msg,
+                    sources=[],
+                    confidence="low",
+                    status="no_match",
+                    agent_metadata=meta,
+                )
 
-        if tool_failures:
-            err_details = "; ".join(
-                redact(str(f.get("error") or f.get("status") or "retrieval failed"))
-                for f in tool_failures[:2]
-            )
+            if "line_range_out_of_bounds" in statuses:
+                msg = (
+                    f"The requested line range is out of bounds ({err_details}). "
+                    "Please request a line range within the file's actual length."
+                )
+                if meta is not None:
+                    meta["retrieval_status"] = "line_range_out_of_bounds"
+                return RepositoryAnswer(
+                    answer=msg,
+                    sources=[],
+                    confidence="low",
+                    status="no_match",
+                    agent_metadata=meta,
+                )
+
+            if "binary_file" in statuses:
+                msg = (
+                    f"The requested file is binary and cannot be inspected as source text ({err_details})."
+                )
+                if meta is not None:
+                    meta["retrieval_status"] = "binary_file"
+                return RepositoryAnswer(
+                    answer=msg,
+                    sources=[],
+                    confidence="low",
+                    status="no_match",
+                    agent_metadata=meta,
+                )
+
+            if "file_not_found" in statuses:
+                missing_targets: list[str] = []
+                suggestions: list[str] = []
+                for f in merged_failures:
+                    if str(f.get("status") or "") != "file_not_found":
+                        continue
+                    args = f.get("arguments") if isinstance(f.get("arguments"), dict) else {}
+                    req_path = str(args.get("file_path") or f.get("file_path") or "").strip()
+                    if req_path:
+                        missing_targets.append(req_path)
+                        for s in self._suggest_close_files(req_path, related_files):
+                            if s not in suggestions:
+                                suggestions.append(s)
+                target_label = f"'{missing_targets[0]}'" if missing_targets else "the requested file"
+                suggestion_clause = (
+                    f" Verified similar file(s) in repository: {', '.join(suggestions[:3])}."
+                    if suggestions
+                    else ""
+                )
+                msg = (
+                    f"Requested file {target_label} was not found in the repository ({err_details})."
+                    f"{suggestion_clause} No verified source code is available to answer this question."
+                )
+                if meta is not None:
+                    meta["retrieval_status"] = "file_not_found"
+                    if suggestions:
+                        meta["suggested_files"] = suggestions[:3]
+                return RepositoryAnswer(
+                    answer=msg,
+                    sources=[],
+                    confidence="low",
+                    status="no_match",
+                    agent_metadata=meta,
+                )
+
+            if "symbol_not_found" in statuses:
+                suggestions = []
+                for f in merged_failures:
+                    args = f.get("arguments") if isinstance(f.get("arguments"), dict) else {}
+                    req_path = str(args.get("file_path") or f.get("file_path") or "").strip()
+                    if req_path:
+                        for s in self._suggest_close_files(req_path, related_files):
+                            if s not in suggestions:
+                                suggestions.append(s)
+                suggestion_clause = (
+                    f" Verified similar file(s) in repository: {', '.join(suggestions[:3])}."
+                    if suggestions
+                    else ""
+                )
+                msg = f"The requested symbol was not found ({err_details}).{suggestion_clause}"
+                if meta is not None:
+                    meta["retrieval_status"] = "symbol_not_found"
+                    if suggestions:
+                        meta["suggested_files"] = suggestions[:3]
+                return RepositoryAnswer(
+                    answer=msg,
+                    sources=[],
+                    confidence="low",
+                    status="no_match",
+                    agent_metadata=meta,
+                )
+
+            # All remaining tool failures (retrieval_error, validation_error, unknown_tool, etc.)
             if meta is not None:
                 meta["retrieval_status"] = "retrieval_degraded"
             return RepositoryAnswer(
@@ -1127,6 +1450,35 @@ class RAGPipeline:
                 sources=[],
                 confidence="low",
                 status="retrieval_degraded",
+                agent_metadata=meta,
+            )
+
+        readiness_val = (
+            readiness.status.value
+            if (readiness is not None and getattr(readiness, "status", None) is not None)
+            else None
+        )
+        if (
+            readiness_val in ("EMPTY", "NOT_INDEXED", "FAILED")
+            or (readiness_val == "PARTIAL" and db_chunk_count == 0)
+            or sync_status in ("FAILED", "SYNCING")
+            or (related_files and db_chunk_count == 0)
+        ):
+            reason = f" Last sync error: {redact(str(last_sync_error))}" if last_sync_error else ""
+            status_label = sync_status or readiness_val or "MISSING_CHUNKS"
+            msg = (
+                f"Repository indexing is incomplete (status: {status_label}), "
+                f"so source code chunks are unavailable.{reason} File inventory alone cannot be used to answer implementation questions."
+            )
+            if meta is not None:
+                meta["retrieval_status"] = "index_not_ready"
+                if readiness_val:
+                    meta["index_status"] = readiness_val
+            return RepositoryAnswer(
+                answer=msg,
+                sources=[],
+                confidence="low",
+                status="index_not_ready",
                 agent_metadata=meta,
             )
 
