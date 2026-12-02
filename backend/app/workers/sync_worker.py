@@ -280,6 +280,10 @@ async def run_worker(
 
 @asynccontextmanager
 async def _worker_lifespan(app: FastAPI):
+    settings = get_settings()
+    configure_logging(settings.log_level)
+    if settings.is_production:
+        validate_runtime_credentials(settings)
     stop_event = asyncio.Event()
     app.state.worker_id = generate_worker_id()
     app.state.worker = asyncio.create_task(run_worker(app.state.worker_id, stop_event=stop_event))

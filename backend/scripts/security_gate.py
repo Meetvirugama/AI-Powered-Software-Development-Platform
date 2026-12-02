@@ -214,7 +214,7 @@ def check_git_history() -> CheckResult:
 
 # Coarse Postgres pre-filter; Python then applies the exact patterns per line.
 _SQL_PREFILTER = (
-    r"(sk-[A-Za-z0-9_-]{20,}|gsk_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_\-]{35}|gh[pousr]_[A-Za-z0-9]{36,}|github_pat_|AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}"
+    r"(sk-[A-Za-z0-9_-]{20,}|gsk_[A-Za-z0-9]{20,}|jina_[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_\-]{35}|gh[pousr]_[A-Za-z0-9]{36,}|github_pat_|AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}"
     r"|-----BEGIN [A-Z ]*PRIVATE KEY-----"
     r"|(api_key|secret|password|passwd|private_key|token|auth)[a-z0-9_]*\s*[:=])"
 )

@@ -130,3 +130,4 @@ eb0a287ce4  # backend/tests/test_groq_only_migration.py synthetic Groq redaction
 04256be278  # backend/tests/test_jina_provider.py synthetic Jina redaction test key
 dd600d32b0  # backend/ai/embeddings/jina_provider.py log event name jina_embedding_circuit_open
 4b7477213e  # backend/ai/embeddings/jina_provider.py log event name jina_embedding_task_param_unsupported_retrying
+190aec7389  # backend/tests/test_sandbox_backend.py (commit 133794c0 on origin/yug) synthetic env allowlist test token

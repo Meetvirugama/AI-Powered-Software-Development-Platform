@@ -820,6 +820,17 @@ async def process_sync_job(
                 max_concurrency=settings.embedding_max_concurrency,
             )
             embedding_provider = embedding_service.provider
+        elif JinaEmbeddingProvider is _DEFAULT_JINA_PROVIDER and jina_keys:
+            embedding_service = create_embedding_service(
+                settings=settings,
+                redis_client=redis,
+                rate_limiter=rate_limiter,
+                batch_size=emb_batch_size,
+                max_concurrency=settings.embedding_max_concurrency,
+                service_cls=EmbeddingService,
+                use_cache=False,
+            )
+            embedding_provider = getattr(embedding_service, "provider", None)
         else:
             embedding_provider = (
                 JinaEmbeddingProvider(
