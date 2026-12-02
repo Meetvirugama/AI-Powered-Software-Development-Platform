@@ -136,8 +136,92 @@ class BugCandidateDiscoveryService:
 
     _DEPENDENCY_MANIFESTS = frozenset(
         {"package-lock.json", "yarn.lock", "pnpm-lock.yaml", "requirements.txt", "poetry.lock",
-         "pipfile.lock", "go.sum", "cargo.lock", "gemfile.lock", "composer.lock"}
+         "pipfile.lock", "go.sum", "cargo.lock", "gemfile.lock", "composer.lock", "pom.xml"}
     )
+    _MULTILANG_LANGUAGES = frozenset({"javascript", "typescript", "js", "ts", "go", "golang", "java"})
+
+    def _is_multilang_applicable(self, file_path: str, language: str | None = None) -> bool:
+        """Return True when MultiLangSecurityScanner rules apply to this file/language."""
+        if self.multilang_scanner.is_excluded_path(file_path) is True:
+            return False
+        effective_lang = (language or "").strip().lower()
+        if not effective_lang or effective_lang == "unknown":
+            detected = self.multilang_scanner.detect_language(file_path)
+            effective_lang = detected.lower() if isinstance(detected, str) else "unknown"
+        return effective_lang in self._MULTILANG_LANGUAGES
+
+    def analyzers_run(
+        self,
+        file_path: str,
+        *,
+        language: str | None = None,
+        scan_mode: str = "standard",
+        changed_files: Sequence[str] | None = None,
+    ) -> list[str]:
+        """Return the exact deterministic analyzers executed by ``discover_candidates``.
+
+        External CLI engines (``Semgrep``, ``GitleaksCLI``, ``OSVScanner``) are reported
+        only when their underlying binary is actually available at runtime; otherwise
+        built-in equivalents (or nothing for Semgrep) are reported honestly.
+        """
+        executed: list[str] = [
+            "StaticBugScanner",
+            "TaintAnalyzer",
+        ]
+        if self._is_multilang_applicable(file_path, language):
+            executed.append("MultiLangSecurityScanner")
+        if self.semgrep_runner.is_available() is True:
+            executed.append("Semgrep")
+        if self.gitleaks_runner.is_excluded(file_path) is not True:
+            executed.append(
+                "GitleaksCLI" if self.gitleaks_runner.is_available() is True else "GitleaksBuiltin"
+            )
+        if Path(file_path).name.lower() in self._DEPENDENCY_MANIFESTS:
+            executed.append(
+                "OSVScanner" if self.osv_runner.is_available() is True else "OSVBuiltin"
+            )
+        executed.append("ConfigSecurityScanner")
+        if scan_mode in ("change", "deep") or bool(changed_files):
+            executed.append("ChangeRiskAnalyzer")
+        return list(dict.fromkeys(executed))
+
+    def discover_candidates_with_metadata(
+        self,
+        *,
+        file_path: str,
+        code_content: str,
+        language: str = "python",
+        scan_mode: str = "standard",
+        changed_files: Sequence[str] | None = None,
+        repository_id: UUID | None = None,
+        workspace_root: str | None = None,
+    ) -> dict[str, Any]:
+        """Run ``discover_candidates`` and return candidates alongside accurate analyzer metadata."""
+        if not code_content or not code_content.strip():
+            return {
+                "candidates": [],
+                "analyzers_run": [],
+                "scanner_notes": [],
+            }
+        candidates = self.discover_candidates(
+            file_path=file_path,
+            code_content=code_content,
+            language=language,
+            scan_mode=scan_mode,
+            changed_files=changed_files,
+            repository_id=repository_id,
+            workspace_root=workspace_root,
+        )
+        return {
+            "candidates": candidates,
+            "analyzers_run": self.analyzers_run(
+                file_path,
+                language=language,
+                scan_mode=scan_mode,
+                changed_files=changed_files,
+            ),
+            "scanner_notes": self.scanner_availability_notes(file_path),
+        }
 
     def scanner_availability_notes(self, file_path: str) -> list[str]:
         """Explains which optional external scanners did not run for this scan.
@@ -146,12 +230,12 @@ class BugCandidateDiscoveryService:
         a clean result could not be told apart from "the scanner wasn't there".
         """
         notes: list[str] = []
-        if not self.semgrep_runner.is_available():
-            notes.append("Semgrep is not installed on this server; Semgrep security rules were skipped.")
-        if not self.gitleaks_runner.is_available():
+        if self.semgrep_runner.is_available() is not True:
+            notes.append("Semgrep CLI is not installed on this server; Semgrep security rules did not run.")
+        if self.gitleaks_runner.is_available() is not True and self.gitleaks_runner.is_excluded(file_path) is not True:
             notes.append("Gitleaks CLI is not installed; secrets were checked with built-in patterns only.")
-        if Path(file_path).name.lower() in self._DEPENDENCY_MANIFESTS and not self.osv_runner.is_available():
-            notes.append("OSV-Scanner is not installed; dependency vulnerabilities were checked against the built-in advisory list only.")
+        if Path(file_path).name.lower() in self._DEPENDENCY_MANIFESTS and self.osv_runner.is_available() is not True:
+            notes.append("OSV-Scanner CLI is not installed; dependency vulnerabilities were checked against the built-in advisory list only.")
         return notes
 
     def _discover_ast_candidates(self, code: str, file_path: str) -> list[BugCandidate]:
