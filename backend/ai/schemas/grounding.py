@@ -15,8 +15,10 @@ Checks performed on every RepositoryAnswer before it reaches the user:
         Query repository_files WHERE path = source.file AND repository_id = repo_id.
         Not found? → remove citation, add to ungrounded_sources.
 
-    Check 3 — Line Range Validity:
+    Check 3 — Line Range & Evidence Span Validity:
         Ensure start_line >= 1, end_line >= start_line.
+        When retrieved/tool-read evidence chunks are provided, require normalized path match
+        and inclusive interval overlap against at least one evidence chunk.
         Check against repository_files.line_count.
         source.end_line > file.line_count? → remove citation, add to ungrounded_sources.
 
@@ -196,12 +198,8 @@ class GroundingValidator:
         repo_exists = await self._repository_exists(repository_id)
         if not repo_exists:
             return GroundingResult(source=citation, grounded=False, reason="repository_not_found")
-        if retrieved_chunks is not None:
-            try:
-                return await self._check_source(citation, repository_id, retrieved_chunks=retrieved_chunks)
-            except TypeError:
-                return await self._check_source(citation, repository_id)
-        return await self._check_source(citation, repository_id)
+        results = await self._check_sources_batch([citation], repository_id, retrieved_chunks=retrieved_chunks)
+        return results[0]
 
     async def validate_answer(
         self,
@@ -223,17 +221,9 @@ class GroundingValidator:
                 GroundingResult(source=s, grounded=False, reason="repository_not_found")
                 for s in answer.sources
             ]
-        results: list[GroundingResult] = []
-        for s in answer.sources:
-            if retrieved_chunks is not None:
-                try:
-                    res = await self._check_source(s, repository_id, retrieved_chunks=retrieved_chunks)
-                except TypeError:
-                    res = await self._check_source(s, repository_id)
-            else:
-                res = await self._check_source(s, repository_id)
-            results.append(res)
-        return results
+        return await self._check_sources_batch(
+            answer.sources, repository_id, retrieved_chunks=retrieved_chunks
+        )
 
     async def validate_sources(
         self,
@@ -270,16 +260,9 @@ class GroundingValidator:
                     agent_metadata=getattr(answer, "agent_metadata", None),
                 )
 
-        results: list[GroundingResult] = []
-        for source in answer.sources:
-            if retrieved_chunks is not None:
-                try:
-                    result = await self._check_source(source, repository_id, retrieved_chunks=retrieved_chunks)
-                except TypeError:
-                    result = await self._check_source(source, repository_id)
-            else:
-                result = await self._check_source(source, repository_id)
-            results.append(result)
+        results = await self._check_sources_batch(
+            answer.sources, repository_id, retrieved_chunks=retrieved_chunks
+        )
 
         grounded = [r for r in results if r.grounded]
         ungrounded = [r for r in results if not r.grounded]
@@ -343,6 +326,35 @@ class GroundingValidator:
     # Internal Verification Methods
     # ------------------------------------------------------------------
 
+    async def _check_sources_batch(
+        self,
+        sources: Sequence[SourceReference],
+        repository_id: UUID,
+        retrieved_chunks: Sequence[Any] | None = None,
+    ) -> list[GroundingResult]:
+        """Validate a sequence of citations, pre-indexing evidence once when unmocked."""
+        evidence_index = _EvidenceIndex.from_chunks(retrieved_chunks) if retrieved_chunks is not None else None
+        is_default_check = getattr(self._check_source, "__func__", None) is GroundingValidator._check_source
+
+        results: list[GroundingResult] = []
+        for source in sources:
+            if is_default_check:
+                res = await self._check_source(
+                    source,
+                    repository_id,
+                    retrieved_chunks=retrieved_chunks,
+                    _evidence_index=evidence_index,
+                )
+            elif retrieved_chunks is not None:
+                try:
+                    res = await self._check_source(source, repository_id, retrieved_chunks=retrieved_chunks)
+                except TypeError:
+                    res = await self._check_source(source, repository_id)
+            else:
+                res = await self._check_source(source, repository_id)
+            results.append(res)
+        return results
+
     async def _repository_exists(self, repository_id: UUID) -> bool:
         """Verify that the repository exists in the authoritative database."""
         if self._db is None:
@@ -392,45 +404,61 @@ class GroundingValidator:
         source: SourceReference,
         repository_id: UUID,
         retrieved_chunks: Sequence[Any] | None = None,
+        *,
+        _evidence_index: _EvidenceIndex | None = None,
     ) -> GroundingResult:
         """
         Run grounding checks on a single source citation:
         1. Reject path traversal or malformed paths.
         2. Validate line range numbers (start >= 1, end >= start).
-        3. Reject citations not present in retrieved context (if retrieved_chunks provided).
+        3. Require normalized path match and line-span overlap with supplied chunks (if provided).
         4. Fail closed if DB is absent.
         5. Query repository_files for the authoritative file row.
-        6. Verify line range does not exceed actual file line_count.
+        6. Verify line range does not exceed actual file line_count (or authorized GitHub fallback).
         """
         # Path traversal guard
         clean_file = (source.file or "").strip()
-        parts = clean_file.replace("\\", "/").split("/")
-        if ".." in parts or clean_file.startswith("/"):
+        if is_unsafe_citation_path(clean_file):
             logger.warning("grounding_path_traversal_rejected", extra={"file": source.file})
             return GroundingResult(source=source, grounded=False, reason="path_traversal")
+
+        norm_cited = normalize_citation_path(clean_file)
+        if not norm_cited:
+            return GroundingResult(source=source, grounded=False, reason="file_not_found")
 
         # Line range numerical validity
         if source.start_line < 1 or source.end_line < source.start_line:
             return GroundingResult(source=source, grounded=False, reason="line_range_invalid")
 
-        # Check against retrieved chunks if provided (P0.4)
-        if retrieved_chunks is not None:
-            retrieved_files = {
-                (getattr(c, "file_path", None) or "").replace("\\", "/").strip().lstrip("/")
-                for c in retrieved_chunks
-            }
-            clean_cited = clean_file.replace("\\", "/").strip().lstrip("/")
-            matched = False
-            for rf in retrieved_files:
-                if rf == clean_cited or rf.endswith("/" + clean_cited) or clean_cited.endswith("/" + rf):
-                    matched = True
-                    break
-            if not matched:
+        # Check against retrieved/tool-read evidence chunks (normalized path + inclusive interval overlap)
+        matching_chunks: list[Any] = []
+        if _evidence_index is not None or retrieved_chunks is not None:
+            evidence_index = (
+                _evidence_index
+                if _evidence_index is not None
+                else _EvidenceIndex.from_chunks(retrieved_chunks or ())
+            )
+            path_matched, span_overlapped, matching_chunks = evidence_index.match(
+                norm_cited, source.start_line, source.end_line
+            )
+            if not path_matched:
                 logger.info(
                     "grounding_not_in_retrieved_context",
-                    extra={"file": source.file, "retrieved_files": list(retrieved_files)},
+                    extra={"file": source.file, "retrieved_files": list(evidence_index.by_path.keys())},
                 )
                 return GroundingResult(source=source, grounded=False, reason="not_in_retrieved_context")
+            if not span_overlapped:
+                logger.info(
+                    "grounding_span_not_in_retrieved_context",
+                    extra={
+                        "file": source.file,
+                        "start_line": source.start_line,
+                        "end_line": source.end_line,
+                    },
+                )
+                return GroundingResult(
+                    source=source, grounded=False, reason="line_range_not_in_retrieved_context"
+                )
 
         # Fail closed if no database session
         if self._db is None:
@@ -458,14 +486,14 @@ class GroundingValidator:
             if session is not None and not inspect.iscoroutinefunction(getattr(session, "execute", None)):
                 try:
                     file_row = get_file_by_path(db=session, repository_id=repository_id, path=source.file)
+                    if file_row is None and norm_cited != source.file:
+                        file_row = get_file_by_path(db=session, repository_id=repository_id, path=norm_cited)
                 except Exception as exc:  # noqa: BLE001
                     logger.error("grounding_db_query_failed", extra={"error": str(exc), "file": source.file})
                     return GroundingResult(source=source, grounded=False, reason="db_error")
 
             if file_row is None and not isinstance(session, Mock):
-                clean_paths = [clean_file, clean_file.lstrip("/")]
-                if clean_file.startswith("./"):
-                    clean_paths.append(clean_file[2:])
+                clean_paths = list(dict.fromkeys([p for p in (clean_file, norm_cited) if p]))
 
                 async def _run_query(stmt: Any) -> Any:
                     if session_factory is not None:
@@ -501,9 +529,8 @@ class GroundingValidator:
 
                     repo_obj = await _run_query(select(RepoModel).where(RepoModel.id == repository_id))
                     repo_name = (getattr(repo_obj, "name", None) or "").strip() if repo_obj else ""
-                    suffix_p = clean_file.lstrip("/").removeprefix("./")
-                    if repo_name and suffix_p.startswith(f"{repo_name}/"):
-                        stripped_repo = suffix_p[len(repo_name) + 1 :]
+                    if repo_name and norm_cited.startswith(f"{repo_name}/"):
+                        stripped_repo = norm_cited[len(repo_name) + 1 :]
                         if stripped_repo:
                             repo_prefix_stmt = select(RepositoryFile).where(
                                 RepositoryFile.repository_id == repository_id,
@@ -514,34 +541,31 @@ class GroundingValidator:
                                 source.file = file_row.path
 
                 if file_row is None:
-                    # Suffix match fallback at a strict path-segment boundary ('/' + suffix_p):
+                    # Suffix match fallback at a strict path-segment boundary ('/' + norm_cited):
                     # e.g. model cites "css/style.css" for "SchoolWeb/css/style.css",
                     # but "init.py" must NOT match "src/__init__.py".
-                    suffix_p = clean_file.lstrip("/").removeprefix("./")
-                    if suffix_p:
-                        suffix_stmt = select(RepositoryFile).where(
-                            RepositoryFile.repository_id == repository_id,
-                            RepositoryFile.path.endswith("/" + suffix_p),
-                        )
-                        file_row = await _run_query(suffix_stmt)
-                        if file_row is not None:
-                            source.file = file_row.path
+                    suffix_stmt = select(RepositoryFile).where(
+                        RepositoryFile.repository_id == repository_id,
+                        RepositoryFile.path.endswith("/" + norm_cited),
+                    )
+                    file_row = await _run_query(suffix_stmt)
+                    if file_row is not None:
+                        source.file = file_row.path
 
             if file_row is None:
-                # Allow citations verified against authorized GitHub-fallback chunks when repository_files
-                # row is absent (e.g. incomplete index where read_file_range/get_symbol read live GitHub).
-                if retrieved_chunks is not None:
-                    norm_cited = clean_file.replace("\\", "/").strip().lstrip("/")
-                    for ch in retrieved_chunks:
-                        ch_meta = getattr(ch, "metadata", None) or {}
-                        if ch_meta.get("retrieval_source") != "github_fallback":
-                            continue
-                        ch_path = (getattr(ch, "file_path", "") or "").replace("\\", "/").strip().lstrip("/")
-                        if ch_path == norm_cited or ch_path.endswith("/" + norm_cited) or norm_cited.endswith("/" + ch_path):
-                            max_allowed = ch_meta.get("total_file_lines") or getattr(ch, "end_line", None)
-                            if max_allowed is not None and source.end_line > int(max_allowed):
-                                return GroundingResult(source=source, grounded=False, reason="line_range_invalid")
-                            return GroundingResult(source=source, grounded=True, reason="ok_github_fallback")
+                # Allow citations verified against overlapping authorized GitHub-fallback chunks when
+                # repository_files row is absent (e.g. incomplete index where read_file_range/get_symbol read live GitHub).
+                for ch in matching_chunks:
+                    ch_meta = (
+                        ch.get("metadata") if isinstance(ch, Mapping) else getattr(ch, "metadata", None)
+                    ) or {}
+                    if ch_meta.get("retrieval_source") != "github_fallback":
+                        continue
+                    ch_end = ch.get("end_line") if isinstance(ch, Mapping) else getattr(ch, "end_line", None)
+                    max_allowed = ch_meta.get("total_file_lines") or ch_end
+                    if max_allowed is not None and source.end_line > int(max_allowed):
+                        return GroundingResult(source=source, grounded=False, reason="line_range_invalid")
+                    return GroundingResult(source=source, grounded=True, reason="ok_github_fallback")
                 return GroundingResult(source=source, grounded=False, reason="file_not_found")
 
             line_count = getattr(file_row, "line_count", None)

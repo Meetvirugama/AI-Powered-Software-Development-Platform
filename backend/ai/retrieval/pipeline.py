@@ -155,7 +155,12 @@ class RAGPipeline:
         )
 
         if self.grounding_validator is not None:
-            answer = await self.grounding_validator.validate_sources(answer, repository_id)
+            try:
+                answer = await self.grounding_validator.validate_sources(
+                    answer, repository_id, retrieved_chunks=chunks
+                )
+            except TypeError:
+                answer = await self.grounding_validator.validate_sources(answer, repository_id)
 
         return answer
 

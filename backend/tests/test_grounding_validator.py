@@ -412,3 +412,158 @@ async def test_inverted_line_range_citation_rejected(db_repo_id, grounding_db_se
 
     assert len(result.sources) == 0
     assert result.confidence == "low"
+
+
+
+def _chunk(file_path: str, start_line: int, end_line: int, metadata: dict | None = None):
+    return SimpleNamespace(
+        file_path=file_path,
+        start_line=start_line,
+        end_line=end_line,
+        metadata=metadata,
+    )
+
+
+class TestChunkSpanValidation:
+    @pytest.mark.asyncio
+    async def test_citation_contained_and_exact_boundary_accepted(self, db_repo_id, grounding_db_session):
+        validator = GroundingValidator(db_session=grounding_db_session)
+        chunks = [_chunk("src/auth.py", 1, 15)]
+        contained = _db_source("src/auth.py", start=5, end=10)
+        exact = _db_source("src/auth.py", start=1, end=15)
+
+        with patch("app.repositories.repository_files.get_file_by_path", return_value=SimpleNamespace(line_count=100)):
+            res_contained = await validator.validate_citation(contained, db_repo_id, retrieved_chunks=chunks)
+            res_exact = await validator.validate_citation(exact, db_repo_id, retrieved_chunks=chunks)
+
+        assert res_contained.grounded is True
+        assert res_exact.grounded is True
+
+    @pytest.mark.asyncio
+    async def test_citation_partially_overlapping_chunk_accepted_under_overlap_rule(
+        self, db_repo_id, grounding_db_session
+    ):
+        validator = GroundingValidator(db_session=grounding_db_session)
+        chunks = [_chunk("src/auth.py", 1, 15)]
+        partial = _db_source("src/auth.py", start=10, end=20)
+
+        with patch("app.repositories.repository_files.get_file_by_path", return_value=SimpleNamespace(line_count=100)):
+            res = await validator.validate_citation(partial, db_repo_id, retrieved_chunks=chunks)
+
+        assert res.grounded is True
+
+    @pytest.mark.asyncio
+    async def test_citation_outside_retrieved_span_but_inside_file_rejected(
+        self, db_repo_id, grounding_db_session
+    ):
+        validator = GroundingValidator(db_session=grounding_db_session)
+        chunks = [_chunk("src/auth.py", 1, 15)]
+        spoofed = _db_source("src/auth.py", start=40, end=45)
+
+        with patch("app.repositories.repository_files.get_file_by_path", return_value=SimpleNamespace(line_count=100)):
+            res = await validator.validate_citation(spoofed, db_repo_id, retrieved_chunks=chunks)
+
+        assert res.grounded is False
+        assert res.reason == "line_range_not_in_retrieved_context"
+
+    @pytest.mark.asyncio
+    async def test_citation_outside_full_file_rejected(self, db_repo_id, grounding_db_session):
+        validator = GroundingValidator(db_session=grounding_db_session)
+        chunks = [_chunk("src/auth.py", 1, 15)]
+        beyond_file = _db_source("src/auth.py", start=10, end=120)
+
+        with patch("app.repositories.repository_files.get_file_by_path", return_value=SimpleNamespace(line_count=50)):
+            res = await validator.validate_citation(beyond_file, db_repo_id, retrieved_chunks=chunks)
+
+        assert res.grounded is False
+        assert res.reason == "line_range_invalid"
+
+    @pytest.mark.asyncio
+    async def test_citation_incorrect_path_rejected(self, db_repo_id, grounding_db_session):
+        validator = GroundingValidator(db_session=grounding_db_session)
+        chunks = [_chunk("src/auth.py", 1, 15)]
+        wrong_file = _db_source("src/other.py", start=1, end=10)
+
+        with patch("app.repositories.repository_files.get_file_by_path", return_value=SimpleNamespace(line_count=100)):
+            res = await validator.validate_citation(wrong_file, db_repo_id, retrieved_chunks=chunks)
+
+        assert res.grounded is False
+        assert res.reason == "not_in_retrieved_context"
+
+    @pytest.mark.asyncio
+    async def test_citation_with_equivalent_normalized_paths_accepted(self, db_repo_id, grounding_db_session):
+        validator = GroundingValidator(db_session=grounding_db_session)
+        chunks = [_chunk("src/auth/service.py", 1, 20)]
+        variants = [
+            _db_source("./src//auth/./service.py", start=5, end=10),
+            _db_source("src\\auth\\service.py", start=5, end=10),
+            _db_source("my-repo/src/auth/service.py", start=5, end=10),
+        ]
+
+        with patch("app.repositories.repository_files.get_file_by_path", return_value=SimpleNamespace(line_count=100)):
+            results = await validator.validate_answer(
+                db_repo_id, _db_answer(variants), retrieved_chunks=chunks
+            )
+
+        assert all(r.grounded for r in results)
+
+    @pytest.mark.asyncio
+    async def test_multiple_chunks_same_file_and_adjacent_span(self, db_repo_id, grounding_db_session):
+        validator = GroundingValidator(db_session=grounding_db_session)
+        chunks = [
+            _chunk("src/auth.py", 1, 15),
+            _chunk("src/auth.py", 16, 30),
+            _chunk("src/auth.py", 60, 80),
+        ]
+        in_first = _db_source("src/auth.py", start=2, end=8)
+        in_third = _db_source("src/auth.py", start=65, end=75)
+        spanning_adjacent = _db_source("src/auth.py", start=12, end=20)
+        in_gap = _db_source("src/auth.py", start=35, end=50)
+
+        with patch("app.repositories.repository_files.get_file_by_path", return_value=SimpleNamespace(line_count=100)):
+            results = await validator.validate_answer(
+                db_repo_id,
+                _db_answer([in_first, in_third, spanning_adjacent, in_gap]),
+                retrieved_chunks=chunks,
+            )
+
+        assert [r.grounded for r in results] == [True, True, True, False]
+        assert results[3].reason == "line_range_not_in_retrieved_context"
+
+    @pytest.mark.asyncio
+    async def test_mixed_valid_and_invalid_citations_filtered_independently(
+        self, db_repo_id, grounding_db_session
+    ):
+        validator = GroundingValidator(db_session=grounding_db_session)
+        chunks = [_chunk("src/auth.py", 1, 15), _chunk("src/models.py", 10, 30)]
+        valid_src = _db_source("src/auth.py", start=3, end=12)
+        bad_span = _db_source("src/auth.py", start=40, end=50)
+        bad_path = _db_source("src/routes.py", start=1, end=5)
+        answer = _db_answer([valid_src, bad_span, bad_path], confidence="high")
+
+        with patch("app.repositories.repository_files.get_file_by_path", return_value=SimpleNamespace(line_count=100)):
+            validated = await validator.validate_sources(answer, db_repo_id, retrieved_chunks=chunks)
+
+        assert validated.sources == [valid_src]
+        assert validated.confidence == "low"
+
+    @pytest.mark.asyncio
+    async def test_github_fallback_chunk_also_enforces_span_overlap(self, db_repo_id, grounding_db_session):
+        validator = GroundingValidator(db_session=grounding_db_session)
+        gh_chunk = _chunk(
+            "src/unindexed.py",
+            1,
+            15,
+            metadata={"retrieval_source": "github_fallback", "total_file_lines": 80},
+        )
+        valid_gh = _db_source("src/unindexed.py", start=5, end=12)
+        spoof_gh = _db_source("src/unindexed.py", start=40, end=50)
+
+        with patch("app.repositories.repository_files.get_file_by_path", return_value=None):
+            res_ok = await validator.validate_citation(valid_gh, db_repo_id, retrieved_chunks=[gh_chunk])
+            res_bad = await validator.validate_citation(spoof_gh, db_repo_id, retrieved_chunks=[gh_chunk])
+
+        assert res_ok.grounded is True
+        assert res_ok.reason == "ok_github_fallback"
+        assert res_bad.grounded is False
+        assert res_bad.reason == "line_range_not_in_retrieved_context"
