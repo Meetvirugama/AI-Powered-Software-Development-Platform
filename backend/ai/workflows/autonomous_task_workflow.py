@@ -87,10 +87,31 @@ def _detect_durability_mode() -> str:
 
 logger = logging.getLogger(__name__)
 
-# In-memory durable registry for fast status queries and duplicate prevention
+# Bounded in-memory registry for fast status queries and duplicate prevention
+_MAX_WORKFLOW_CACHE = 500
 _active_workflows: dict[str, AutonomousWorkflowResult] = {}
 _task_to_workflow: dict[str, str] = {}
 _registry_lock = threading.RLock()
+
+
+def _prune_completed_workflows() -> None:
+    """Evict oldest terminal workflows when cache exceeds _MAX_WORKFLOW_CACHE."""
+    if len(_active_workflows) <= _MAX_WORKFLOW_CACHE:
+        return
+    terminal = {
+        AutonomousWorkflowStatus.COMPLETED,
+        AutonomousWorkflowStatus.FAILED,
+        AutonomousWorkflowStatus.CANCELLED,
+        AutonomousWorkflowStatus.TIMED_OUT,
+    }
+    for wf_id in list(_active_workflows.keys()):
+        if len(_active_workflows) <= _MAX_WORKFLOW_CACHE:
+            break
+        wf = _active_workflows.get(wf_id)
+        if wf and wf.status in terminal:
+            _active_workflows.pop(wf_id, None)
+            if _task_to_workflow.get(wf.task_id) == wf_id:
+                _task_to_workflow.pop(wf.task_id, None)
 
 
 # ---------------------------------------------------------------------------
@@ -120,6 +141,16 @@ def publish_workflow_event(
             },
         }
         r.publish("platform_events", json.dumps(event_dict))
+        # Also broadcast standardized task.* SSE event names expected by the frontend client.
+        mapped_type = (
+            "task.status.updated"
+            if event_type in ("WORKFLOW_STARTED", "WORKFLOW_COMPLETED", "WORKFLOW_FAILED")
+            else "task.step.updated"
+        )
+        r.publish(
+            "platform_events",
+            json.dumps({**event_dict, "type": mapped_type}),
+        )
     except Exception as exc:
         logger.debug("publish_workflow_event_failed: %s", exc)
 
@@ -392,6 +423,7 @@ def run_autonomous_task_workflow(
     with _registry_lock:
         _active_workflows[wf_id] = result
         _task_to_workflow[task_id] = wf_id
+        _prune_completed_workflows()
 
     def update_step(name: str, status: str, output: dict[str, Any] | None = None, error: str | None = None) -> None:
         rec = result.step_records.get(name) or WorkflowStepRecord(step_name=name, status=status)
@@ -547,6 +579,7 @@ def submit_autonomous_workflow(
         )
         _active_workflows[wf_id] = result
         _task_to_workflow[task_id] = wf_id
+        _prune_completed_workflows()
 
     if background:
         # Launch durable workflow in a background worker thread

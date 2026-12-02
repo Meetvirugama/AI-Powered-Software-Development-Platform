@@ -481,6 +481,14 @@ class TaskExecutionOrchestrator:
                     except Exception as err:
                         logger.debug("Non-fatal checkpoint/budget recording: %s", err)
 
+                    # Enforce ExecutionBudgetManager limits instead of treating them as write-only.
+                    if self.budget_manager.is_budget_exhausted():
+                        from ai.services.execution_budget_manager import BudgetExceededError
+
+                        raise BudgetExceededError(
+                            f"Execution budget exhausted for task '{task_id_str}' at step '{step_rec.step_id}'."
+                        )
+
             if exec_result.status in (StepExecutionStatus.FAILED, StepExecutionStatus.LOOP_DETECTED):
                 exec_attempt.status = ExecutionStatus.FAILED.value
                 exec_attempt.completed_at = datetime.now(timezone.utc)
