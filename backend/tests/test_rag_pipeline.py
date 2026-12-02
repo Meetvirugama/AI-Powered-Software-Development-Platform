@@ -851,3 +851,179 @@ class TestFailClosedPipelineFinalization:
         assert fail_ans.agent_metadata is not None
         assert fail_ans.agent_metadata["mode"] == "agentic"
         assert "context_metrics" in fail_ans.agent_metadata
+
+
+class TestPromptBudgetEndToEndInvariants:
+    """Section 2.5 tests for complete prompt assembly, tiny windows, streaming, repair, compression, and model limits."""
+
+    @pytest.mark.asyncio
+    async def test_mandatory_input_overflow_blocks_before_provider_call(self):
+        from app.core.errors import APIError, ErrorCode
+
+        chunks = [_make_chunk()]
+        pipeline, _, mock_llm = _make_pipeline(chunks=chunks)
+        pipeline.context_builder = ContextBuilder(max_context_tokens=900, reserved_output_tokens=200)
+        pipeline._max_context_tokens = 900
+        pipeline._max_output_tokens = 200
+
+        with pytest.raises(APIError) as exc_info:
+            await pipeline.chat(" ".join(f"word{i}" for i in range(600)), uuid.uuid4(), [])
+        assert exc_info.value.code == ErrorCode.INVALID_REQUEST
+        mock_llm.generate.assert_not_awaited()
+
+        # System instruction override overflow also blocked before provider
+        with pytest.raises(APIError) as exc_sys:
+            await pipeline.chat(
+                "Short question",
+                uuid.uuid4(),
+                [],
+                system_instruction=" ".join(f"rule{i}" for i in range(600)),
+            )
+        assert exc_sys.value.code == ErrorCode.INVALID_REQUEST
+        mock_llm.generate.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_tiny_window_keeps_output_reserve_and_rejects_nonpositive_capacity(self):
+        from app.core.errors import APIError, ErrorCode
+
+        pipeline, _, mock_llm = _make_pipeline(chunks=[_make_chunk()])
+        pipeline.context_builder = ContextBuilder(max_context_tokens=512, reserved_output_tokens=512)
+        pipeline._max_context_tokens = 512
+        pipeline._max_output_tokens = 512
+
+        with pytest.raises(APIError) as exc_info:
+            await pipeline.chat("Where is auth?", uuid.uuid4(), [])
+        assert exc_info.value.code == ErrorCode.INVALID_REQUEST
+        mock_llm.generate.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_large_inventory_1000_files_fitted_and_exact_messages_dispatched(self):
+        from types import SimpleNamespace
+
+        from ai.context.models import RepositoryFile
+        from ai.context.token_budget import estimate_request_tokens
+
+        chunk = _make_chunk(file_path="src/auth/service.py", start_line=10, end_line=20)
+        pipeline, _, mock_llm = _make_pipeline(chunks=[chunk])
+        pipeline.context_builder = ContextBuilder(
+            max_context_tokens=2200,
+            provider="gemini",
+            model="gemini-3.8-flash",
+            reserved_output_tokens=200,
+        )
+        pipeline._max_context_tokens = 2200
+        pipeline._max_output_tokens = 200
+
+        repo_id = uuid.uuid4()
+        files = [
+            RepositoryFile(
+                id=str(i),
+                path=f"src/long/module/path/file_{i:04d}.py",
+                language="python",
+                size_bytes=500,
+                line_count=50,
+            )
+            for i in range(1000)
+        ]
+        pipeline._get_repository_files = AsyncMock(return_value=files)
+
+        mock_db = MagicMock()
+        mock_db.execute.return_value.scalar_one_or_none.return_value = SimpleNamespace(line_count=100)
+        pipeline.grounding_validator = GroundingValidator(db_session=mock_db)
+
+        ans = await pipeline.chat("Where is authenticate defined?", repo_id, [])
+        assert ans.status == "completed"
+        dispatched_req = mock_llm.generate.call_args[0][0]
+        assert dispatched_req.input_token_cap == 2000
+        assert dispatched_req.max_tokens == 200
+        actual_est = estimate_request_tokens(
+            dispatched_req, provider=pipeline._provider, model=dispatched_req.model
+        ).estimated_tokens
+        assert actual_est <= dispatched_req.input_token_cap
+        assert pipeline.last_metrics["final_prompt_estimated_tokens"] == actual_est
+        assert pipeline.last_metrics["inventory_tokens"] >= 0
+
+    @pytest.mark.asyncio
+    async def test_stream_and_normal_send_equivalent_evidence_and_explicit_max_tokens(self):
+        from types import SimpleNamespace
+
+        from ai.llm.schemas import LLMResponseChunk
+
+        chunk = _make_chunk(file_path="src/auth/service.py", start_line=10, end_line=20)
+        answer_json = _make_llm_response().content
+
+        class StreamLLM:
+            def __init__(self):
+                self.seen_stream_reqs = []
+                self.generate = AsyncMock(return_value=LLMResponse(content=answer_json, model="gemini-3.8-flash"))
+
+            async def generate_stream(self, req):
+                self.seen_stream_reqs.append(req)
+                yield LLMResponseChunk(delta=answer_json, index=0, finish_reason="stop")
+
+        stream_llm = StreamLLM()
+        pipeline = RAGPipeline(
+            retriever=SimpleNamespace(retrieve=AsyncMock(return_value=[chunk])),
+            llm_gateway=stream_llm,
+            max_context_tokens=3000,
+            max_output_tokens=333,
+            model="gemini-3.8-flash",
+        )
+        events = [e async for e in pipeline.chat_stream("Where is auth?", uuid.uuid4(), [])]
+        assert events[-1]["event"] == "done"
+        assert len(stream_llm.seen_stream_reqs) == 1
+        sent = stream_llm.seen_stream_reqs[0]
+        assert sent.max_tokens == 333
+        assert sent.input_token_cap == 3000 - 333
+        assert pipeline.last_metrics["chunks_kept"] == 1
+
+    @pytest.mark.asyncio
+    async def test_repair_fits_bounded_output_or_fails_closed_without_dropping_evidence(self):
+        from app.core.errors import APIError, ErrorCode
+
+        chunk = _make_chunk(file_path="src/auth/service.py", start_line=10, end_line=20)
+        pipeline, _, mock_llm = _make_pipeline(chunks=[chunk])
+        # First response is huge malformed JSON; second is valid
+        mock_llm.generate.side_effect = [
+            LLMResponse(content="{ bad " + ("x" * 10_000), model="gemini-3.8-flash"),
+            _make_llm_response(),
+        ]
+        # Give headroom large enough for base prompt + shrunk repair fragment
+        base_prepared = await pipeline._prepare_chat("Where is auth?", uuid.uuid4(), [], None, None, None)
+        assert not isinstance(base_prepared, RepositoryAnswer)
+        # Normal repair succeeds and keeps frozen context message[1] intact
+        res = await pipeline._generate_with_repair(
+            messages=base_prepared.messages,
+            original_question=base_prepared.question,
+            request=base_prepared.request.model_copy(update={"input_token_cap": base_prepared.prompt_estimate.estimated_tokens + 200}),
+        )
+        assert res.status == "completed"
+        second_req = mock_llm.generate.call_args_list[1][0][0]
+        assert second_req.messages[1].content == base_prepared.messages[1].content
+
+        # Tight cap leaves zero room even for minimum repair instruction -> stops at attempt 1 cleanly
+        mock_llm.generate.reset_mock()
+        mock_llm.generate.side_effect = [
+            LLMResponse(content="{ malformed", model="gemini-3.8-flash"),
+        ]
+        tight_req = base_prepared.request.model_copy(update={"input_token_cap": base_prepared.prompt_estimate.estimated_tokens})
+        with pytest.raises(APIError) as exc_tight:
+            await pipeline._generate_with_repair(
+                messages=base_prepared.messages,
+                original_question=base_prepared.question,
+                request=tight_req,
+            )
+        assert exc_tight.value.code == ErrorCode.INTERNAL_SERVER_ERROR
+        assert mock_llm.generate.await_count == 1
+
+    @pytest.mark.asyncio
+    async def test_unconfigured_model_override_refused_before_dispatch(self):
+        from app.core.errors import APIError, ErrorCode
+
+        pipeline, _, mock_llm = _make_pipeline(chunks=[_make_chunk()])
+        pipeline._model_context_limits = {"gemini:gemini-3.8-flash": 8192}
+
+        with pytest.raises(APIError) as exc_info:
+            await pipeline.chat("Where is auth?", uuid.uuid4(), [], model="unreviewed-model-x")
+        assert exc_info.value.code == ErrorCode.SERVICE_UNAVAILABLE
+        mock_llm.generate.assert_not_awaited()

@@ -643,3 +643,111 @@ class TestFeatureContextBuildersRegression:
         )
         assert explicit_limits.effective_max_tokens == 6000
         assert ctx2.token_budget == 6000
+
+
+class TestCompletePromptRequestBudget:
+    """Section 2.5 tests for compute_input_token_cap, estimate_request_tokens, config limits, and tokenizer modes."""
+
+    def test_input_token_cap_arithmetic_and_validation(self):
+        from ai.context.token_budget import compute_input_token_cap
+
+        # O subtracted once from min(W_app, W_model), then bounded by A without subtracting O again
+        assert compute_input_token_cap(app_window=10_000, model_window=8_000, output_reserve=2_000) == 6_000
+        assert compute_input_token_cap(
+            app_window=10_000, model_window=8_000, output_reserve=2_000, agent_input_allowance=5_000
+        ) == 5_000
+        assert compute_input_token_cap(
+            app_window=10_000, model_window=8_000, output_reserve=2_000, agent_input_allowance=9_000
+        ) == 6_000
+        # Tiny window still subtracts O cleanly (zero or negative cap)
+        assert compute_input_token_cap(app_window=600, model_window=None, output_reserve=512) == 88
+        assert compute_input_token_cap(app_window=512, model_window=None, output_reserve=512) == 0
+
+        for bad in (0, -100, True, float("nan"), float("inf")):
+            with pytest.raises(ValueError):
+                compute_input_token_cap(app_window=bad, model_window=None, output_reserve=100)  # type: ignore[arg-type]
+
+    def test_settings_model_context_limits_validation_and_lookup(self):
+        from app.core.config import Settings
+
+        s = Settings(_env_file=None, ai_model_context_limits='{"Gemini:models/gemini-3.8-flash": 65536}')
+        assert s.get_model_context_limit("gemini", "gemini-3.8-flash") == 65536
+        assert s.get_model_context_limit("groq", "openai/gpt-oss-120b") is None
+
+        for invalid in ("{bad", {"badkey": 100}, {"gemini:": 100}, {"gemini:m": 0}, {"gemini:m": -5}, {"gemini:m": True}):
+            with pytest.raises(ValueError):
+                Settings(_env_file=None, ai_model_context_limits=invalid)  # type: ignore[arg-type]
+
+    def test_estimate_request_tokens_counts_all_components_and_excludes_output_reserve(self):
+        import math
+
+        from ai.context.token_budget import estimate_request_tokens
+        from ai.llm.schemas import LLMRequest, LLMToolCall, LLMToolDefinition, Message
+        from ai.schemas.output import RepositoryAnswer
+
+        tool = LLMToolDefinition(
+            name="read_file_range",
+            description="Read a range of lines from a repository file.",
+            parameters={"type": "object", "properties": {"file_path": {"type": "string"}}, "required": ["file_path"]},
+        )
+        base_req = LLMRequest(
+            model="gemini-3.8-flash",
+            messages=[
+                Message.system("System instructions"),
+                Message.user("Where is auth?"),
+            ],
+            max_tokens=100,
+        )
+        est_base = estimate_request_tokens(base_req, provider="gemini", model="gemini-3.8-flash")
+
+        # Increasing max_tokens must NOT increase estimated input tokens
+        est_more_out = estimate_request_tokens(
+            base_req.model_copy(update={"max_tokens": 32_768}),
+            provider="gemini",
+            model="gemini-3.8-flash",
+        )
+        assert est_more_out.estimated_tokens == est_base.estimated_tokens
+
+        # Adding tools, tool_calls arguments, tool results, and response_schema all increase breakdown
+        rich_req = LLMRequest(
+            model="gemini-3.8-flash",
+            messages=[
+                Message.system("System instructions"),
+                Message.user("Where is auth?"),
+                Message.assistant(
+                    "",
+                    tool_calls=[
+                        LLMToolCall(
+                            id="call_abc123",
+                            name="read_file_range",
+                            arguments={"file_path": "backend/app/core/security.py", "start_line": 1, "end_line": 50},
+                        )
+                    ],
+                ),
+                Message.tool_result("call_abc123", "read_file_range", "def verify_token(tok): return True"),
+            ],
+            tools=[tool],
+            tool_choice="auto",
+            response_schema=RepositoryAnswer,
+            max_tokens=2048,
+        )
+        est_rich = estimate_request_tokens(rich_req, provider="gemini", model="gemini-3.8-flash")
+        assert est_rich.tool_definition_tokens > 0
+        assert est_rich.tool_call_tokens > 0
+        assert est_rich.tool_result_tokens > 0
+        assert est_rich.schema_tokens > 0
+        assert est_rich.estimated_tokens > est_base.estimated_tokens
+        assert est_rich.estimated_tokens == int(math.ceil(est_rich.raw_tokens * est_rich.safety_factor))
+
+    def test_estimate_request_tokens_reports_tokenizer_mode_honestly(self, monkeypatch):
+        import ai.context.token_budget as tb
+        from ai.llm.schemas import LLMRequest, Message
+
+        req = LLMRequest(model="gpt-4o", messages=[Message.user("Inspect token mode labeling cleanly")])
+        est_online = tb.estimate_request_tokens(req, provider="openai", model="gpt-4o")
+        assert est_online.tokenizer_mode in ("tiktoken", "offline_regex_approx")
+
+        monkeypatch.setattr(tb, "_get_encoder", lambda *a, **kw: None)
+        est_offline = tb.estimate_request_tokens(req, provider="openai", model="gpt-4o")
+        assert est_offline.tokenizer_mode == "offline_regex_approx"
+        assert est_offline.estimated_tokens > 0
