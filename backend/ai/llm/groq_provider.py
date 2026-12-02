@@ -451,6 +451,34 @@ class GroqProvider(LLMProvider):
 
         return payload
 
+    def build_token_accounting_payload(
+        self, request: LLMRequest | LLMToolRequest
+    ) -> tuple[dict[str, Any], str]:
+        """Build pure Groq wire payload sections relevant to input token counting."""
+        if isinstance(request, LLMToolRequest):
+            llm_req = LLMRequest.create(
+                model=request.model,
+                messages=request.messages,
+                tools=request.tools,
+                tool_choice=request.tool_choice,
+                temperature=request.temperature,
+                max_tokens=request.max_tokens,
+                allow_fallback=request.allow_fallback,
+                request_id=request.request_id,
+                estimated_tokens=request.estimated_tokens,
+                feature=request.feature,
+                input_token_cap=request.input_token_cap,
+                context_window_tokens=request.context_window_tokens,
+            )
+        else:
+            llm_req = request
+        resolved_model = self._resolve_model(llm_req.model)
+        payload = self._build_payload(llm_req, resolved_model)
+        payload.pop("max_tokens", None)
+        payload.pop("temperature", None)
+        payload.pop("stream", None)
+        return payload, resolved_model
+
     def _parse_response(
         self,
         data: dict[str, Any],
@@ -595,6 +623,8 @@ class GroqProvider(LLMProvider):
             request_id=request.request_id,
             estimated_tokens=request.estimated_tokens,
             feature=request.feature,
+            input_token_cap=getattr(request, "input_token_cap", None),
+            context_window_tokens=getattr(request, "context_window_tokens", None),
         )
         resp = await self.generate(llm_req)
         return LLMToolResponse(

@@ -292,8 +292,33 @@ class LLMRequest(BaseModel):
         default=None,
         description="Optional feature or workflow category for calibration telemetry.",
     )
+    input_token_cap: int | None = Field(
+        default=None,
+        gt=0,
+        exclude=True,
+        description="Optional internal hard ceiling on estimated input tokens before dispatch.",
+    )
+    context_window_tokens: int | None = Field(
+        default=None,
+        gt=0,
+        exclude=True,
+        description="Optional internal effective context window limit used for dispatch validation.",
+    )
 
     model_config = ConfigDict(arbitrary_types_allowed=True, extra="allow")
+
+    @field_validator("max_tokens", "input_token_cap", "context_window_tokens", mode="before")
+    @classmethod
+    def _reject_bool_or_non_finite_int(cls, v: Any) -> Any:
+        import math
+
+        if v is None:
+            return None
+        if isinstance(v, bool):
+            raise ValueError("Token budget fields cannot be booleans.")
+        if isinstance(v, float) and (not math.isfinite(v) or v != int(v)):
+            raise ValueError(f"Token budget fields must be finite integers, got {v!r}.")
+        return v
 
     @classmethod
     def create(
@@ -312,6 +337,8 @@ class LLMRequest(BaseModel):
         request_id: str | None = None,
         estimated_tokens: int | None = None,
         feature: str | None = None,
+        input_token_cap: int | None = None,
+        context_window_tokens: int | None = None,
         **kwargs: Any,
     ) -> LLMRequest:
         """Convenience constructor that normalizes heterogeneous message sequences."""
@@ -331,6 +358,8 @@ class LLMRequest(BaseModel):
             request_id=request_id,
             estimated_tokens=estimated_tokens,
             feature=feature,
+            input_token_cap=input_token_cap,
+            context_window_tokens=context_window_tokens,
             **kwargs,
         )
 
@@ -610,6 +639,29 @@ class LLMValidationError(LLMError):
         super().__init__(msg, retryable=False, provider=provider, status_code=422)
 
 
+class PromptBudgetExceededError(LLMError):
+    """Raised before dispatch when a budgeted request exceeds input capacity or lacks a verified limit."""
+
+    def __init__(
+        self,
+        detail: str = "Request exceeds effective prompt input token budget.",
+        *,
+        estimated_tokens: int | None = None,
+        input_cap: int | None = None,
+        provider: str | None = None,
+        model: str | None = None,
+        reason: str = "prompt_budget_exceeded",
+        is_fallback: bool = False,
+        status_code: int = 400,
+    ) -> None:
+        self.estimated_tokens = estimated_tokens
+        self.input_cap = input_cap
+        self.model = model
+        self.reason = reason
+        self.is_fallback = is_fallback
+        super().__init__(detail, retryable=is_fallback, provider=provider, status_code=503 if is_fallback else status_code)
+
+
 # ---------------------------------------------------------------------------
 # Tool-Capable Request and Response Primitives (task.md §5.1)
 # ---------------------------------------------------------------------------
@@ -652,8 +704,33 @@ class LLMToolRequest(BaseModel):
         default=None,
         description="Optional feature or workflow category for calibration telemetry.",
     )
+    input_token_cap: int | None = Field(
+        default=None,
+        gt=0,
+        exclude=True,
+        description="Optional internal hard ceiling on estimated input tokens before dispatch.",
+    )
+    context_window_tokens: int | None = Field(
+        default=None,
+        gt=0,
+        exclude=True,
+        description="Optional internal effective context window limit used for dispatch validation.",
+    )
 
     model_config = ConfigDict(arbitrary_types_allowed=True, extra="allow")
+
+    @field_validator("max_tokens", "input_token_cap", "context_window_tokens", mode="before")
+    @classmethod
+    def _reject_bool_or_non_finite_int(cls, v: Any) -> Any:
+        import math
+
+        if v is None:
+            return None
+        if isinstance(v, bool):
+            raise ValueError("Token budget fields cannot be booleans.")
+        if isinstance(v, float) and (not math.isfinite(v) or v != int(v)):
+            raise ValueError(f"Token budget fields must be finite integers, got {v!r}.")
+        return v
 
     @classmethod
     def create(
@@ -667,6 +744,8 @@ class LLMToolRequest(BaseModel):
         request_id: str | None = None,
         estimated_tokens: int | None = None,
         feature: str | None = None,
+        input_token_cap: int | None = None,
+        context_window_tokens: int | None = None,
         **kwargs: Any,
     ) -> LLMToolRequest:
         """Convenience constructor that normalizes heterogeneous message sequences."""
@@ -681,6 +760,8 @@ class LLMToolRequest(BaseModel):
             request_id=request_id,
             estimated_tokens=estimated_tokens,
             feature=feature,
+            input_token_cap=input_token_cap,
+            context_window_tokens=context_window_tokens,
             **kwargs,
         )
 
@@ -738,6 +819,7 @@ __all__ = [
     "LLMUnavailableError",
     "LLMValidationError",
     "Message",
+    "PromptBudgetExceededError",
     "ToolParameterSchema",
     "extract_json_payload",
     "validate_structured_payload",

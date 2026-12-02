@@ -290,6 +290,41 @@ class GeminiProvider(LLMProvider):
 
         return payload, model_name
 
+    def build_token_accounting_payload(
+        self, request: LLMRequest | LLMToolRequest
+    ) -> tuple[dict[str, Any], str]:
+        """Build pure Gemini payload sections relevant to input token counting."""
+        if isinstance(request, LLMToolRequest):
+            llm_req = LLMRequest.create(
+                model=request.model,
+                messages=request.messages,
+                tools=request.tools,
+                tool_choice=request.tool_choice,
+                temperature=request.temperature,
+                max_tokens=request.max_tokens,
+                allow_fallback=request.allow_fallback,
+                request_id=request.request_id,
+                estimated_tokens=request.estimated_tokens,
+                feature=request.feature,
+                input_token_cap=request.input_token_cap,
+                context_window_tokens=request.context_window_tokens,
+            )
+        else:
+            llm_req = request
+        payload, model_name = self._build_payload(llm_req)
+        gen_cfg = payload.get("generationConfig")
+        if isinstance(gen_cfg, dict):
+            schema_cfg = {
+                k: v
+                for k, v in gen_cfg.items()
+                if k in ("responseMimeType", "responseSchema")
+            }
+            if schema_cfg:
+                payload["generationConfig"] = schema_cfg
+            else:
+                payload.pop("generationConfig", None)
+        return payload, model_name
+
     async def generate(self, request: LLMRequest) -> LLMResponse:
         """Execute chat completion against Gemini API with retry, tool-calling, & key rotation."""
         async with self._semaphore:
@@ -539,6 +574,8 @@ class GeminiProvider(LLMProvider):
             request_id=request.request_id,
             estimated_tokens=request.estimated_tokens,
             feature=request.feature,
+            input_token_cap=getattr(request, "input_token_cap", None),
+            context_window_tokens=getattr(request, "context_window_tokens", None),
         )
         resp = await self.generate(llm_req)
         return LLMToolResponse(
