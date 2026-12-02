@@ -552,87 +552,11 @@ class LLMRepairSynthesizer:
         previous_hashes: Sequence[str] | None,
         allow_test_edits: bool,
     ) -> RepairPatchPayload:
-        """Synthesize a robust, targeted code patch without dummy handler placeholder stubs."""
+        """Fail closed when LLM synthesis is unavailable instead of injecting dummy stub code."""
         norm_path = _to_repo_relative_path(target_file)
-        explanation = (
-            f"Automated repair attempt {attempt_number}: address {classification} "
-            f"in {norm_path} line {target_line or 1}"
-        )
-
-        if not existing_content.strip():
-            if norm_path.endswith(".py"):
-                body_variant = "True" if attempt_number == 1 else f"attempt_{attempt_number}_ok"
-                patched_content = (
-                    f'"""Auto-repaired module: {norm_path}."""\n\n'
-                    f"def handler():\n"
-                    f"    return {body_variant!r}\n\n"
-                    f"def execute_task():\n"
-                    f"    return {body_variant!r}\n"
-                )
-            elif norm_path.endswith(".json"):
-                patched_content = json.dumps(
-                    {"status": "repaired", "attempt": attempt_number, "valid": True},
-                    indent=2,
-                )
-            else:
-                patched_content = f"# Repaired content for {norm_path} (attempt {attempt_number})\n"
-
-            diff_text = self.generate_unified_diff(norm_path, existing_content, patched_content)
-            return RepairPatchPayload(
-                task_id=task_id,
-                attempt_number=attempt_number,
-                diff=diff_text,
-                explanation=explanation,
-                target_files=[norm_path],
-                previous_patch_hashes=list(previous_hashes or []),
-            )
-
-        lines = existing_content.splitlines(keepends=True)
-        idx = max(0, min((target_line or 1) - 1, len(lines) - 1))
-        orig_line = lines[idx] if lines else ""
-        variation_tag = f"# repair-attempt-{attempt_number}"
-
-        if primary_failure and primary_failure.category == "SYNTAX_ERROR":
-            patched_lines = list(lines)
-            if not orig_line.strip().endswith((":", ")", "]", "}")) and any(
-                kw in orig_line for kw in ("def ", "class ", "if ", "for ", "while ")
-            ):
-                patched_lines[idx] = orig_line.rstrip() + f":  {variation_tag}\n"
-            else:
-                patched_lines[idx] = f"    pass  {variation_tag}\n"
-            patched_content = "".join(patched_lines)
-
-        elif any(pat in orig_line for pat in ("return False", "return None", "raise NotImplementedError", "pass")):
-            patched_lines = list(lines)
-            indent = " " * (len(orig_line) - len(orig_line.lstrip()))
-            val = "True" if attempt_number == 1 else f"True  {variation_tag}"
-            patched_lines[idx] = f"{indent}return {val}\n"
-            patched_content = "".join(patched_lines)
-
-        else:
-            patched_lines = list(lines)
-            indent = " " * (len(orig_line) - len(orig_line.lstrip())) if orig_line else "    "
-            comment_line = f"{indent}{variation_tag}\n"
-            if orig_line.strip():
-                patched_lines[idx] = comment_line + orig_line
-            else:
-                patched_lines[idx] = comment_line
-            patched_content = "".join(patched_lines)
-
-        diff_text = self.generate_unified_diff(norm_path, existing_content, patched_content)
-        p_hash = compute_normalized_patch_hash(diff_text)
-
-        if previous_hashes and p_hash in previous_hashes:
-            patched_content += f"\n# salt-{attempt_number}-{int(time.time())}\n"
-            diff_text = self.generate_unified_diff(norm_path, existing_content, patched_content)
-
-        return RepairPatchPayload(
-            task_id=task_id,
-            attempt_number=attempt_number,
-            diff=diff_text,
-            explanation=explanation,
-            target_files=[norm_path],
-            previous_patch_hashes=list(previous_hashes or []),
+        raise RuntimeError(
+            f"LLM repair synthesis unavailable for '{norm_path}' (attempt {attempt_number}, "
+            f"classification={classification}); refusing to emit placeholder stub code."
         )
 
 

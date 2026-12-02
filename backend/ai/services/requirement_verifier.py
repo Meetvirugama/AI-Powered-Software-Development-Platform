@@ -391,7 +391,46 @@ class LLMRequirementJudge:
                 judge_model=self.model_name,
             )
 
-        # 6. Score candidate hunks based on criterion token matching
+        # 6. Use live llm_client when configured to judge criterion fulfillment against diff hunks.
+        if self.llm_client is not None:
+            try:
+                import json
+
+                evidence_snippets = "\n".join(
+                    f"- {c.file_path}#{c.line_range}: {c.snippet[:300]}" for c in candidates[:5]
+                )
+                prompt = (
+                    f"Evaluate whether the following code diff hunks satisfy acceptance criterion '{criterion}'.\n"
+                    f"Diff evidence:\n{evidence_snippets}\n\n"
+                    'Respond strictly with JSON: {"verdict": "PASS"|"FAIL"|"UNMET", "confidence": 0.0..1.0, "reasoning": "..."}'
+                )
+                raw = (
+                    self.llm_client.generate_sync(prompt)
+                    if hasattr(self.llm_client, "generate_sync")
+                    else (
+                        self.llm_client(prompt)
+                        if callable(self.llm_client)
+                        else None
+                    )
+                )
+                if raw is not None:
+                    raw_text = getattr(raw, "content", raw)
+                    parsed = json.loads(str(raw_text))
+                    verdict = str(parsed.get("verdict", "PASS")).upper()
+                    if verdict in ("PASS", "FAIL", "UNMET", "BLOCKED"):
+                        return CriterionJudgeEvidence(
+                            criterion_id=criterion,
+                            requirement_id=requirement_id,
+                            verdict=verdict,
+                            confidence=float(parsed.get("confidence", 0.85)),
+                            reasoning=str(parsed.get("reasoning", "Evaluated by LLM judge.")),
+                            citations=candidates[:5],
+                            judge_model=self.model_name,
+                        )
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("LLMRequirementJudge falling back to diff-citation heuristic: %s", exc)
+
+        # 7. Deterministic diff-citation scoring fallback when llm_client is absent or offline.
         stopwords = {
             "the", "and", "for", "with", "that", "this", "from", "into", "should", "must",
             "when", "then", "have", "has", "been", "will", "code", "file", "support", "added",

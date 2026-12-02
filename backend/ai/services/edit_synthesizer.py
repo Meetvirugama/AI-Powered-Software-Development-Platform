@@ -297,9 +297,56 @@ class EditSynthesizer:
         workspace_manager: Any = None,
         task_id: str | None = None,
     ) -> tuple[bool, str | None]:
-        """Stage F: Sandbox lint validation (Ruff / linter checks)."""
-        # If ruff is installed and task sandbox is available, we run a focused check.
-        # Fallback to passing if linter is not configured for the target environment.
+        """Stage F: Run real Ruff lint checks on modified Python files when ruff is installed."""
+        import shutil
+        import subprocess
+        import tempfile
+        from pathlib import Path
+
+        py_files = {p: c for p, c in simulated_contents.items() if p.endswith(".py")}
+        if not py_files:
+            return True, None
+
+        ruff_bin = shutil.which("ruff")
+        if not ruff_bin:
+            logger.debug("validate_lint skipped: ruff executable not installed on host.")
+            return True, None
+
+        try:
+            with tempfile.TemporaryDirectory(prefix="edit-lint-") as tmpdir:
+                tmp_root = Path(tmpdir)
+                target_paths: list[str] = []
+                for rel_path, content in py_files.items():
+                    safe_rel = Path(rel_path.lstrip("/\\"))
+                    full_path = (tmp_root / safe_rel).resolve()
+                    if not full_path.is_relative_to(tmp_root.resolve()):
+                        continue
+                    full_path.parent.mkdir(parents=True, exist_ok=True)
+                    full_path.write_text(content, encoding="utf-8")
+                    target_paths.append(str(full_path))
+
+                if not target_paths:
+                    return True, None
+
+                # Check critical Python errors (syntax & undefined names) so broken edits get caught early.
+                proc = subprocess.run(
+                    [ruff_bin, "check", "--select=E9,F821", "--output-format=json", *target_paths],
+                    capture_output=True,
+                    text=True,
+                    timeout=15,
+                    check=False,
+                )
+                if proc.returncode != 0 and proc.stdout.strip():
+                    issues = json.loads(proc.stdout)
+                    if isinstance(issues, list) and issues:
+                        first = issues[0]
+                        code = first.get("code", "LINT")
+                        msg = first.get("message", "Lint check failed")
+                        loc = first.get("location", {}) or {}
+                        return False, f"Lint error ({code}) at line {loc.get('row', '?')}: {msg}"
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("validate_lint non-fatal runner error: %s", exc)
+
         return True, None
 
     # -----------------------------------------------------------------------
