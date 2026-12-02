@@ -499,7 +499,7 @@ class IncrementalIndexer:
         """Execute an async DB operation inside a nested savepoint when supported by the session."""
         begin_nested = getattr(sess, "begin_nested", None)
         if callable(begin_nested):
-            nested_cm = begin_nested()
+            nested_cm: Any = begin_nested()
             if hasattr(nested_cm, "__aenter__"):
                 async with nested_cm:
                     return await coro_fn()
@@ -913,7 +913,8 @@ class IncrementalIndexer:
                     missing_slots: list[tuple[dict[str, Any], int]] = []
                     for pf in prepared_files:
                         chunks = pf["chunks"]
-                        pf["vectors"] = [None] * len(chunks)
+                        vectors: list[list[float] | None] = [None] * len(chunks)
+                        pf["vectors"] = vectors
                         for idx_c, chunk in enumerate(chunks):
                             chunk_meta = dict(chunk.metadata or {})
                             fp_key = compute_chunk_index_fingerprint(
@@ -924,7 +925,7 @@ class IncrementalIndexer:
                             )
                             reused = reusable_by_fp.get(fp_key)
                             if reused is not None:
-                                pf["vectors"][idx_c] = reused
+                                vectors[idx_c] = reused
                             else:
                                 missing_slots.append((pf, idx_c))
                                 missing_texts.append(pf["chunk_texts"][idx_c])
