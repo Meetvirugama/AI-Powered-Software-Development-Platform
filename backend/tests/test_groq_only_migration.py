@@ -742,7 +742,9 @@ class TestGroqNonTruncationAndIntegratedWorkflows:
                 def read_file(self, tid: str, path: str):
                     return SimpleNamespace(success=True, content=multi_files[path], error=None)
 
-                def write_file(self, tid: str, path: str, content: str, create_parents: bool = True):
+                def write_file(
+                    self, tid: str, path: str, content: str, create_parents: bool = True
+                ):
                     multi_files[path] = content
                     return SimpleNamespace(success=True, error=None)
 
@@ -1096,14 +1098,12 @@ class TestR5EndToEndIntegration:
 
             (tmp_path / "billing").mkdir(parents=True)
             (tmp_path / "billing" / "tax.py").write_text(
-                "def compute_tax(amount: float) -> float:\n"
-                "    return round(amount * 0.18, 2)\n",
+                "def compute_tax(amount: float) -> float:\n    return round(amount * 0.18, 2)\n",
                 encoding="utf-8",
             )
             (tmp_path / "auth").mkdir(parents=True)
             (tmp_path / "auth" / "tokens.py").write_text(
-                "def verify_jwt_signature(token: str) -> bool:\n"
-                "    return bool(token)\n",
+                "def verify_jwt_signature(token: str) -> bool:\n    return bool(token)\n",
                 encoding="utf-8",
             )
             scanned = FileWalker().walk(tmp_path)
@@ -1125,7 +1125,9 @@ class TestR5EndToEndIntegration:
                     {"index": idx, "embedding": _semantic_vec(item)}
                     for idx, item in enumerate(body["input"])
                 ]
-                return httpx.Response(200, json={"model": body["model"], "data": data}, request=request)
+                return httpx.Response(
+                    200, json={"model": body["model"], "data": data}, request=request
+                )
 
             async with httpx.AsyncClient(transport=httpx.MockTransport(_jina_handler)) as jina_http:
                 cfg = SimpleNamespace(
@@ -1151,7 +1153,9 @@ class TestR5EndToEndIntegration:
                 assert "retrieval.passage" in seen_tasks
 
                 rows = mem_db.execute(
-                    sa_text("SELECT id, repository_id, file_id, symbol_id, content, token_count, embedding, start_line, end_line, content_hash, metadata FROM code_chunks WHERE repository_id = :rid"),
+                    sa_text(
+                        "SELECT id, repository_id, file_id, symbol_id, content, token_count, embedding, start_line, end_line, content_hash, metadata FROM code_chunks WHERE repository_id = :rid"
+                    ),
                     {"rid": repo_id.hex},
                 ).fetchall()
                 assert len(rows) == 2
@@ -1175,10 +1179,12 @@ class TestR5EndToEndIntegration:
                         scored_rows = []
                         for r in rows:
                             r_meta = json.loads(r.metadata)
-                            if r_meta.get("embedding_profile_version") != params.get("profile_version"):
+                            if r_meta.get("embedding_profile_version") != params.get(
+                                "profile_version"
+                            ):
                                 continue
                             c_vec = json.loads(r.embedding)
-                            cos_sim = sum(a * b for a, b in zip(q_vec, c_vec))
+                            cos_sim = sum(a * b for a, b in zip(q_vec, c_vec, strict=True))
                             scored_rows.append(
                                 SimpleNamespace(
                                     id=r.id,
@@ -1230,8 +1236,7 @@ class TestR5EndToEndIntegration:
                 class _DeterministicCrossEncoder:
                     def predict(self, pairs):
                         return [
-                            2.5 if "compute_tax" in chunk_txt else -0.5
-                            for _, chunk_txt in pairs
+                            2.5 if "compute_tax" in chunk_txt else -0.5 for _, chunk_txt in pairs
                         ]
 
                 vec_ret = VectorRetriever(db=_SQLiteVectorSession(), embedding_service=emb_svc)
@@ -1312,7 +1317,10 @@ class TestR5EndToEndIntegration:
             end_line=2,
             content_hash="taxchunk1",
             embedding=_unit_vec(0.25),
-            chunk_metadata={"file_path": "billing/tax.py", "embedding_profile_version": "jina-code-v1"},
+            chunk_metadata={
+                "file_path": "billing/tax.py",
+                "embedding_profile_version": "jina-code-v1",
+            },
         )
         db_session.add(db_chunk)
         db_session.commit()
@@ -1344,8 +1352,8 @@ class TestR5EndToEndIntegration:
             body = json.loads(request.content.decode("utf-8"))
             if body.get("stream"):
                 sse_payload = (
-                    f'data: {json.dumps({"choices": [{"delta": {"content": grounded_json[:40]}}]})}\n'
-                    f'data: {json.dumps({"choices": [{"delta": {"content": grounded_json[40:]}, "finish_reason": "stop"}]})}\n'
+                    f"data: {json.dumps({'choices': [{'delta': {'content': grounded_json[:40]}}]})}\n"
+                    f"data: {json.dumps({'choices': [{'delta': {'content': grounded_json[40:]}, 'finish_reason': 'stop'}]})}\n"
                     "data: [DONE]\n"
                 ).encode("utf-8")
                 return httpx.Response(
@@ -1415,7 +1423,9 @@ class TestR5EndToEndIntegration:
                 request=request,
             )
 
-        async with httpx.AsyncClient(transport=httpx.MockTransport(_groq_chat_handler)) as groq_http:
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(_groq_chat_handler)
+        ) as groq_http:
             provider = GroqProvider(api_keys=["gsk_test_chat_stream_r5"], client=groq_http)
             gateway = LLMGateway(provider=provider, fallback_provider=None)
             mock_retriever = SimpleNamespace(retrieve=AsyncMock(return_value=[rag_chunk]))
@@ -1460,7 +1470,11 @@ class TestR5EndToEndIntegration:
             # 2. Verify chat.py agentic mode -> AgentOrchestrator.run -> ToolExecutor -> grounded answer
             agentic_resp = client.post(
                 f"/api/v1/repositories/{repo.id}/chat",
-                json={"question": "Inspect compute_tax implementation", "mode": "agentic", "history": []},
+                json={
+                    "question": "Inspect compute_tax implementation",
+                    "mode": "agentic",
+                    "history": [],
+                },
                 headers=auth_headers,
             )
             assert agentic_resp.status_code == 200
@@ -1499,8 +1513,7 @@ class TestR5EndToEndIntegration:
         task_git(source_repo, "init", "-b", "main")
         (source_repo / "billing").mkdir()
         (source_repo / "billing" / "tax.py").write_text(
-            "def compute_tax(amount: float) -> float:\n"
-            "    return amount * 0.1\n",
+            "def compute_tax(amount: float) -> float:\n    return amount * 0.1\n",
             encoding="utf-8",
         )
         (source_repo / "tests").mkdir()
@@ -1612,7 +1625,10 @@ class TestR5EndToEndIntegration:
                 200,
                 json={
                     "choices": [
-                        {"message": {"role": "assistant", "content": content}, "finish_reason": "stop"}
+                        {
+                            "message": {"role": "assistant", "content": content},
+                            "finish_reason": "stop",
+                        }
                     ],
                     "usage": {"prompt_tokens": 40, "completion_tokens": 30},
                 },
@@ -1905,3 +1921,190 @@ class TestR5EndToEndIntegration:
         assert len(factory_calls) == 1
         assert factory_calls[0]["use_cache"] is False
         assert factory_calls[0]["service_cls"] is sync_worker.EmbeddingService
+
+
+class TestGroqRegressionFixes:
+    """Regression tests covering strict schema normalization, retry propagation, streaming safety, and fallback checks."""
+
+    def test_build_strict_groq_json_schema_all_production_schemas(self):
+        from ai.llm.groq_provider import build_strict_groq_json_schema
+        from ai.pipeline import RepositoryAnswer
+        from ai.services.bug_detection_engine import _LLMBugFindingsEnvelope
+        from ai.services.code_review_engine import _LLMReviewOutputEnvelope
+        from ai.services.explanation_service import CodeExplanation
+        from ai.services.task_planner import PlannerSchema
+        from ai.services.test_generation_service import TestGenerationResult
+
+        for freeform_cls in (RepositoryAnswer, TestGenerationResult, PlannerSchema):
+            spec = build_strict_groq_json_schema(freeform_cls)
+            assert spec["type"] == "json_schema"
+            assert spec["json_schema"]["strict"] is False
+
+        def _assert_strict_nodes(node, path="$"):
+            if isinstance(node, dict):
+                if node.get("type") == "object":
+                    assert node.get("additionalProperties") is False, (
+                        f"{path}: expected additionalProperties=False, got {node.get('additionalProperties')}"
+                    )
+                    props = node.get("properties")
+                    if isinstance(props, dict):
+                        req = set(node.get("required") or [])
+                        assert set(props.keys()).issubset(req), (
+                            f"{path}: missing required keys {sorted(set(props.keys()) - req)}"
+                        )
+                for k, v in node.items():
+                    _assert_strict_nodes(v, f"{path}.{k}")
+            elif isinstance(node, list):
+                for idx, item in enumerate(node):
+                    _assert_strict_nodes(item, f"{path}[{idx}]")
+
+        for strict_cls in (_LLMBugFindingsEnvelope, _LLMReviewOutputEnvelope, CodeExplanation):
+            spec = build_strict_groq_json_schema(strict_cls)
+            assert spec["type"] == "json_schema"
+            assert spec["json_schema"]["strict"] is True
+            _assert_strict_nodes(spec["json_schema"]["schema"])
+
+    @pytest.mark.asyncio
+    async def test_groq_generate_inline_400_413_404_retries_do_not_mask_401_or_429(
+        self, monkeypatch
+    ):
+        import asyncio
+        from unittest.mock import AsyncMock
+
+        import httpx
+        from ai.llm.client import (
+            LLMAuthenticationError,
+            LLMRateLimitError,
+            LLMRequest,
+        )
+        from ai.llm.groq_provider import GroqProvider
+        from ai.llm.schemas import Message
+        from ai.services.explanation_service import CodeExplanation
+
+        monkeypatch.setattr(asyncio, "sleep", AsyncMock())
+
+        # Case A: 400 (json_schema unsupported) inline retry receives 401 -> raises LLMAuthenticationError
+        calls_400 = []
+
+        def transport_400(request: httpx.Request) -> httpx.Response:
+            calls_400.append(request)
+            if len(calls_400) == 1:
+                return httpx.Response(
+                    400, json={"error": {"message": "json_schema strict rejected"}}
+                )
+            return httpx.Response(401, json={"error": {"message": "Invalid API key gsk_secret"}})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(transport_400)) as client:
+            provider = GroqProvider(api_keys=["gsk_test_1"], client=client)
+            with pytest.raises(LLMAuthenticationError):
+                await provider.generate(
+                    LLMRequest(
+                        model="openai/gpt-oss-120b",
+                        messages=[Message(role="user", content="Explain")],
+                        response_schema=CodeExplanation,
+                        response_schema_mode="strict",
+                    )
+                )
+        assert len(calls_400) == 2
+
+        # Case B: 413 (max_tokens > 1800) inline retry receives 401 -> raises LLMAuthenticationError
+        calls_413 = []
+
+        def transport_413(request: httpx.Request) -> httpx.Response:
+            calls_413.append(request)
+            if len(calls_413) == 1:
+                return httpx.Response(413, json={"error": {"message": "Request too large"}})
+            return httpx.Response(401, json={"error": {"message": "Invalid API key"}})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(transport_413)) as client:
+            provider = GroqProvider(api_keys=["gsk_test_1"], client=client)
+            with pytest.raises(LLMAuthenticationError):
+                await provider.generate(
+                    LLMRequest(
+                        model="openai/gpt-oss-120b",
+                        messages=[Message(role="user", content="Summarize")],
+                        max_tokens=4096,
+                    )
+                )
+        assert len(calls_413) == 2
+
+        # Case C: 404 (alternate supported model fallback) inline retry receives 429 -> raises LLMRateLimitError
+        calls_404 = []
+
+        def transport_404(request: httpx.Request) -> httpx.Response:
+            calls_404.append(request)
+            if len(calls_404) == 1:
+                return httpx.Response(404, json={"error": {"message": "Model not found"}})
+            return httpx.Response(
+                429,
+                headers={"Retry-After": "0"},
+                json={"error": {"message": "Rate limit exceeded"}},
+            )
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(transport_404)) as client:
+            provider = GroqProvider(api_keys=["gsk_test_1"], client=client)
+            with pytest.raises(LLMRateLimitError):
+                await provider.generate(
+                    LLMRequest(
+                        model="llama-3.3-70b-versatile",
+                        messages=[Message(role="user", content="Hello")],
+                    )
+                )
+        assert len(calls_404) >= 2
+
+    @pytest.mark.asyncio
+    async def test_groq_generate_stream_midstream_timeout_after_chunk_does_not_retry(
+        self, monkeypatch
+    ):
+        import asyncio
+        from unittest.mock import AsyncMock
+
+        import httpx
+        from ai.llm.client import LLMRequest, LLMTimeoutError
+        from ai.llm.groq_provider import GroqProvider
+        from ai.llm.schemas import Message
+
+        monkeypatch.setattr(asyncio, "sleep", AsyncMock())
+        attempts = 0
+
+        class _MidstreamFailStream(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                yield b'data: {"choices":[{"delta":{"content":"hello "},"finish_reason":null}]}\n\n'
+                raise httpx.ReadTimeout("midstream network drop")
+
+        def transport(request: httpx.Request) -> httpx.Response:
+            nonlocal attempts
+            attempts += 1
+            return httpx.Response(200, stream=_MidstreamFailStream())
+
+        chunks = []
+        async with httpx.AsyncClient(transport=httpx.MockTransport(transport)) as client:
+            provider = GroqProvider(api_keys=["gsk_test_1"], client=client)
+            with pytest.raises(LLMTimeoutError):
+                async for chunk in provider.generate_stream(
+                    LLMRequest(
+                        model="openai/gpt-oss-120b",
+                        messages=[Message(role="user", content="Stream")],
+                        stream=True,
+                    )
+                ):
+                    chunks.append(chunk.delta)
+
+        assert attempts == 1
+        assert chunks == ["hello "]
+
+    def test_ai_quality_evaluator_rejects_unpermitted_fallback_provider(self):
+        from types import SimpleNamespace
+
+        from ai.services.ai_quality_evaluator import AIQualityEvaluator
+
+        evaluator = AIQualityEvaluator(permitted_providers={"groq"})
+        gateway = SimpleNamespace(
+            provider=SimpleNamespace(provider_name="groq", _model="openai/gpt-oss-120b"),
+            fallback_provider=SimpleNamespace(provider_name="gemini"),
+            fallback_active=False,
+        )
+        check = evaluator.validate_provider(gateway)
+        assert check.is_allowed is False
+        assert check.status == "INVALID_PROVIDER"
+        assert "gemini" in check.message.lower()

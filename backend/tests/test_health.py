@@ -81,7 +81,9 @@ def test_health_live_endpoint(client: TestClient) -> None:
     assert res.json()["status"] == "ok"
 
 
-def test_health_ready_success_or_degraded(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_health_ready_success_or_degraded(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Verify GET /health/ready returns 200 when database connectivity succeeds."""
     from unittest.mock import MagicMock
     from app.main import app
@@ -122,10 +124,14 @@ def test_health_ready_success_or_degraded(client: TestClient, monkeypatch: pytes
     assert data["rag_pipeline"]["status"] == "healthy"
 
 
-def test_health_ready_returns_503_on_db_outage(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_health_ready_returns_503_on_db_outage(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Verify GET /health/ready returns 503 and does not leak credentials when DB is down."""
     mock_session = MagicMock()
-    mock_session.__enter__.side_effect = Exception("password=super_secret_db_password connection refused")
+    mock_session.__enter__.side_effect = Exception(
+        "password=super_secret_db_password connection refused"
+    )
     monkeypatch.setattr("app.api.v1.health.SessionLocal", lambda: mock_session)
 
     res = client.get("/health/ready")
@@ -167,7 +173,9 @@ def test_modular_initialization_isolation(monkeypatch: pytest.MonkeyPatch) -> No
     assert test_app.state.explanation_history_service is not None
 
 
-def test_health_ready_no_jina_key_degraded(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_health_ready_no_jina_key_degraded(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """F-01: Health readiness reports degraded when retriever has no Jina key."""
     from app.main import app
 
@@ -195,7 +203,9 @@ def test_health_ready_no_jina_key_degraded(client: TestClient, monkeypatch: pyte
     assert "retriever unavailable" in data["rag_pipeline"]["message"]
 
 
-def test_health_ready_no_llm_key_degraded(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_health_ready_no_llm_key_degraded(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """F-01: Health readiness reports degraded when no LLM gateway is configured."""
     from app.main import app
 
@@ -222,11 +232,18 @@ def test_health_ready_no_llm_key_degraded(client: TestClient, monkeypatch: pytes
     assert data["rag_pipeline"]["status"] == "degraded"
 
 
-def test_health_ready_normal_configuration_ready(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_health_ready_normal_configuration_ready(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """F-01: Health readiness reports ready when all dependencies and retriever are available."""
     from app.main import app
 
-    app.state.service_readiness = {"database": True, "redis": True, "llm_gateway": True, "rag_pipeline": True}
+    app.state.service_readiness = {
+        "database": True,
+        "redis": True,
+        "llm_gateway": True,
+        "rag_pipeline": True,
+    }
     llm = object()
     retriever = object()
     app.state.llm_gateway = llm
@@ -272,3 +289,47 @@ async def test_rag_pipeline_chat_without_retriever_returns_degraded():
     assert "no retriever is configured" in answer.answer
     assert answer.confidence == "low"
     assert answer.sources == []
+
+
+@pytest.mark.asyncio
+async def test_health_ready_hybrid_retriever_missing_vector_degraded(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    from ai.retrieval.hybrid import HybridRetriever
+    from fastapi import FastAPI, Response
+
+    import app.api.v1.health as health_mod
+
+    class _FakeSession:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def execute(self, *args, **kwargs):
+            res = MagicMock()
+            res.scalar.return_value = 0
+            return res
+
+    fake_redis = MagicMock()
+    fake_redis.ping.return_value = True
+    fake_redis.llen.return_value = 0
+    fake_redis.scan.return_value = (0, [])
+    fake_redis.keys.return_value = []
+
+    monkeypatch.setattr(health_mod, "SessionLocal", lambda: _FakeSession())
+    monkeypatch.setattr(health_mod, "get_redis", lambda: fake_redis)
+
+    app = FastAPI()
+    app.state.llm_gateway = SimpleNamespace(provider=SimpleNamespace(provider_name="groq"))
+    app.state.rag_pipeline = SimpleNamespace(
+        retriever=HybridRetriever(vector_retriever=None, lexical_retriever=object()),
+        llm=object(),
+    )
+
+    result = await health_mod.health_readiness(SimpleNamespace(app=app), Response())
+    assert result.rag_pipeline.status == "degraded"
+    assert "vector retriever" in result.rag_pipeline.message.lower()
+    assert result.status == "degraded"

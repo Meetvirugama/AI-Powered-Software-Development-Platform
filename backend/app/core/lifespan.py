@@ -27,10 +27,26 @@ class _LoopBoundGateway:
         self.gateway = gateway
         self.loop = asyncio.get_running_loop()
 
+    @property
+    def provider(self):
+        return getattr(self.gateway, "provider", None)
+
+    @property
+    def provider_name(self):
+        return getattr(self.gateway, "provider_name", None)
+
     async def generate(self, request):
         if asyncio.get_running_loop() is self.loop:
             return await self.gateway.generate(request)
         future = asyncio.run_coroutine_threadsafe(self.gateway.generate(request), self.loop)
+        return await asyncio.wrap_future(future)
+
+    async def generate_with_tools(self, request):
+        if asyncio.get_running_loop() is self.loop:
+            return await self.gateway.generate_with_tools(request)
+        future = asyncio.run_coroutine_threadsafe(
+            self.gateway.generate_with_tools(request), self.loop
+        )
         return await asyncio.wrap_future(future)
 
 
@@ -55,6 +71,7 @@ def init_llm_gateway(app: FastAPI) -> bool:
                 api_keys=groq_keys,
                 model=settings.groq_chat_model,
                 redis=redis_client,
+                timeout=settings.ai_request_timeout_seconds,
                 tpm_budget=getattr(settings, "groq_tpm_budget", None),
             )
 
