@@ -261,7 +261,13 @@ class ContainerBackend(SandboxBackend):
         if not network_enabled:
             docker_cmd.append("--network=none")
 
-        # gVisor userspace kernel isolation
+        # gVisor userspace kernel isolation: fail closed in production if runsc is missing
+        if self._use_gvisor and not self._gvisor_verified:
+            if getattr(settings, "is_production", False):
+                raise SandboxSecurityError(
+                    "gVisor (runsc) runtime is required in production but is not available on this host."
+                )
+            logger.warning("gVisor runsc unavailable; falling back to default runc runtime (non-production only).")
         if self._gvisor_verified:
             docker_cmd.append("--runtime=runsc")
 
@@ -283,49 +289,18 @@ class ContainerBackend(SandboxBackend):
             container_env["PIP_DISABLE_PIP_VERSION_CHECK"] = "1"
             container_env["NPM_CONFIG_OFFLINE"] = "true"
 
-        # Safe custom environment overrides (preventing host path leaks and sensitive credential overrides)
+        # Only allow strictly approved custom environment variables inside the container
+        # (matches WorkspaceCommandRunner.sanitize_environment allowlist + safe PYTHONPATH).
         if custom_env:
-            blocked_env_keys = {
-                "PATH",
-                "HOME",
-                "TEMP",
-                "TMP",
-                "RUNNER_AUTH_SECRET",
-                "DATABASE_URL",
-                "REDIS_URL",
-                "SECRET_KEY",
-                "JWT_SECRET",
-                "OPENAI_API_KEY",
-                "ANTHROPIC_API_KEY",
-                "GEMINI_API_KEY",
-                "GEMINI_API_KEYS",
-                "GROQ_API_KEY",
-                "GROQ_API_KEYS",
-                "GITHUB_TOKEN",
-                "GITHUB_PRIVATE_KEY",
-                "GITHUB_APP_PRIVATE_KEY",
-                "GITHUB_WEBHOOK_SECRET",
-                "GITHUB_CLIENT_SECRET",
-                "LD_PRELOAD",
-                "LD_LIBRARY_PATH",
-                "DYLD_INSERT_LIBRARIES",
-                "PYTHONINSPECT",
-                "PYTHONSTARTUP",
-            }
+            allowed_custom_env_keys = {"NODE_ENV", "LANG", "LC_ALL", "PYTHONUNBUFFERED", "PYTHONPATH"}
             for k, v in custom_env.items():
                 k_upper = k.upper()
-                if (
-                    k_upper in blocked_env_keys
-                    or k_upper.startswith("AWS_")
-                    or k_upper.startswith("AZURE_")
-                    or k_upper.startswith("GCP_")
-                    or k_upper.startswith("GOOGLE_")
-                ):
+                if k_upper not in allowed_custom_env_keys:
                     continue
                 if k_upper == "PYTHONPATH":
                     container_env["PYTHONPATH"] = f"/workspace/.deps:/workspace:{v}"
                 else:
-                    container_env[k] = str(v)
+                    container_env[k_upper] = str(v)
 
         for k in sorted(container_env.keys()):
             docker_cmd.extend(["-e", f"{k}={container_env[k]}"])

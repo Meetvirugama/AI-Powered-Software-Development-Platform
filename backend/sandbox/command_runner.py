@@ -474,14 +474,29 @@ class WorkspaceCommandRunner:
         cwd: Path,
         timeout_seconds: int = 30,
     ) -> RawCommandResult:
-        """Direct subprocess execution for internal git management operations."""
+        """Restricted host-side git helper (only safe git subcommands with sanitized env)."""
+        cmd = [str(part) for part in command_list]
+        allowed_git_subcommands = {"fetch", "rev-parse", "rev-list", "status", "diff", "log", "branch", "show"}
+        # Fail closed: allow only internal git operations and block config/exec flags like `-c` or `--upload-pack`.
+        if len(cmd) < 2 or Path(cmd[0]).name.lower() not in ("git", "git.exe"):
+            raise WorkspacePolicyViolationError("execute_raw_command only permits internal git commands.")
+        subcmd = cmd[1].strip().lower()
+        if subcmd not in allowed_git_subcommands:
+            raise WorkspacePolicyViolationError(f"Git subcommand '{subcmd}' is not permitted in execute_raw_command.")
+        for arg in cmd[2:]:
+            arg_l = arg.strip().lower()
+            if arg_l in ("-c", "--config") or arg_l.startswith(("-c=", "--upload-pack", "--exec")):
+                raise WorkspacePolicyViolationError(f"Unsafe git flag '{arg}' blocked in execute_raw_command.")
+
+        bounded_timeout = min(max(1, int(timeout_seconds)), MAX_TIMEOUT_SECONDS)
         proc = subprocess.run(
-            list(command_list),
+            cmd,
             cwd=str(cwd),
+            env=self.sanitize_environment(),
             capture_output=True,
             text=True,
             check=False,
-            timeout=timeout_seconds,
+            timeout=bounded_timeout,
         )
         return RawCommandResult(
             exit_code=proc.returncode,
