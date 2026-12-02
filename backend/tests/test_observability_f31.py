@@ -140,9 +140,9 @@ def test_json_formatter_enriches_with_trace_and_context_ids():
 
 def test_build_llm_span_attributes():
     attrs = build_llm_span_attributes(
-        provider="gemini",
-        requested_model="gemini-flash-lite-latest",
-        effective_model="gemini-flash-lite-latest",
+        provider="groq",
+        requested_model="openai/gpt-oss-120b",
+        effective_model="openai/gpt-oss-120b",
         temperature=0.2,
         max_tokens=2048,
         input_tokens=150,
@@ -155,15 +155,15 @@ def test_build_llm_span_attributes():
         estimated_cost_usd=0.00005,
     )
 
-    assert attrs[GEN_AI_SYSTEM] == "gemini"
+    assert attrs[GEN_AI_SYSTEM] == "groq"
     assert attrs[GEN_AI_OPERATION_NAME] == "generate"
-    assert attrs[GEN_AI_REQUEST_MODEL] == "gemini-flash-lite-latest"
-    assert attrs[GEN_AI_RESPONSE_MODEL] == "gemini-flash-lite-latest"
+    assert attrs[GEN_AI_REQUEST_MODEL] == "openai/gpt-oss-120b"
+    assert attrs[GEN_AI_RESPONSE_MODEL] == "openai/gpt-oss-120b"
     assert attrs[GEN_AI_USAGE_INPUT_TOKENS] == 150
     assert attrs[GEN_AI_USAGE_OUTPUT_TOKENS] == 60
     assert attrs[GEN_AI_FALLBACK_ATTEMPTED] is True
     assert attrs["gen_ai.fallback.initial_provider"] == "groq"
-    assert attrs["gen_ai.fallback.target_provider"] == "gemini"
+    assert attrs["gen_ai.fallback.target_provider"] == "groq"
     assert attrs["gen_ai.fallback.reason"] == "RateLimitError"
     assert attrs["gen_ai.usage.cost"] == 0.00005
 
@@ -319,8 +319,8 @@ def test_langfuse_adapter_noop_when_disabled():
     # Calling methods must be completely safe no-ops
     adapter.record_generation(
         trace_id="trace-123",
-        model="gemini-flash-lite-latest",
-        provider="gemini",
+        model="openai/gpt-oss-120b",
+        provider="groq",
         input_tokens=100,
         output_tokens=50,
     )
@@ -342,8 +342,8 @@ def test_langfuse_adapter_records_with_mock_client():
     adapter.record_generation(
         trace_id="trace-abc",
         name="llm.generate",
-        model="gemini-flash-lite-latest",
-        provider="gemini",
+        model="openai/gpt-oss-120b",
+        provider="groq",
         input_tokens=100,
         output_tokens=50,
         latency_ms=250.0,
@@ -355,7 +355,7 @@ def test_langfuse_adapter_records_with_mock_client():
     mock_client.generation.assert_called_once()
     kwargs = mock_client.generation.call_args.kwargs
     assert kwargs["trace_id"] == "trace-abc"
-    assert kwargs["model"] == "gemini-flash-lite-latest"
+    assert kwargs["model"] == "openai/gpt-oss-120b"
     # Privacy safeguard: input and output are None because capture_prompts=False
     assert kwargs["input"] is None
     assert kwargs["output"] is None
@@ -399,8 +399,8 @@ def test_metrics_recorder():
     metrics_recorder = get_observability_metrics()
     # Must record without raising any exception
     metrics_recorder.record_llm_request(
-        provider="gemini",
-        model="gemini-flash-lite-latest",
+        provider="groq",
+        model="openai/gpt-oss-120b",
         duration_s=0.25,
         input_tokens=100,
         output_tokens=50,

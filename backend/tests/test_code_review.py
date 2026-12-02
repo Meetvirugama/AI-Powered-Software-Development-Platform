@@ -1204,7 +1204,7 @@ async def test_code_review_engine_repair_loop_on_fences():
     mock_gateway = MagicMock()
     mock_gateway.provider.provider_name = "groq"
     mock_gateway.generate = AsyncMock(
-        return_value=LLMResponse(content=fenced_raw, model="gemini-flash-lite-latest")
+        return_value=LLMResponse(content=fenced_raw, model="openai/gpt-oss-120b")
     )
 
     engine = AICodeReviewEngine(llm_gateway=mock_gateway)
@@ -1225,7 +1225,7 @@ async def test_code_review_engine_exhaustion_raises():
     mock_gateway = MagicMock()
     mock_gateway.provider.provider_name = "groq"
     mock_gateway.generate = AsyncMock(
-        return_value=LLMResponse(content="Still invalid JSON", model="gemini-flash-lite-latest")
+        return_value=LLMResponse(content="Still invalid JSON", model="openai/gpt-oss-120b")
     )
 
     engine = AICodeReviewEngine(llm_gateway=mock_gateway)

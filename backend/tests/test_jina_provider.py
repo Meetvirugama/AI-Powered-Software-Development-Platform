@@ -69,7 +69,9 @@ def _mock_resp(
 
 
 class TestJinaProviderInitializationAndPayloads:
-    def test_init_validation_and_defaults(self) -> None:
+    def test_init_validation_and_defaults(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.delenv("JINA_API_KEY", raising=False)
+        monkeypatch.delenv("JINA_API_KEYS", raising=False)
         with pytest.raises(
             ValueError, match="JinaEmbeddingProvider requires at least one non-empty JINA_API_KEY"
         ):

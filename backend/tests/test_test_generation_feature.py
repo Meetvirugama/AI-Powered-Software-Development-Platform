@@ -269,7 +269,7 @@ async def test_test_generation_service_json_repair_loop_on_fences():
     mock_gateway = MagicMock()
     mock_gateway.provider.provider_name = "groq"
     mock_gateway.generate = AsyncMock(
-        return_value=LLMResponse(content=fenced_raw, model="gemini-flash-lite-latest")
+        return_value=LLMResponse(content=fenced_raw, model="openai/gpt-oss-120b")
     )
 
     service = TestGenerationService(llm_gateway=mock_gateway)
@@ -339,7 +339,7 @@ async def test_test_generation_service_redacts_secrets_in_prompt():
     mock_gateway = MagicMock()
     mock_gateway.provider.provider_name = "groq"
     mock_gateway.generate = AsyncMock(
-        return_value=LLMResponse(content=json.dumps(payload_dict), model="gemini-flash-lite-latest")
+        return_value=LLMResponse(content=json.dumps(payload_dict), model="openai/gpt-oss-120b")
     )
 
     service = TestGenerationService(llm_gateway=mock_gateway)
