@@ -14,12 +14,12 @@ Coordinates embedding operations across the application:
 from __future__ import annotations
 
 import asyncio
-from collections import OrderedDict
 import hashlib
 import json
 import logging
 import math
 import time
+from collections import OrderedDict
 from collections.abc import Sequence
 from typing import Any, Self
 
@@ -69,6 +69,15 @@ class EmbeddingService:
         self._batch_size = batch_size
         self._max_concurrency = max_concurrency
         self._rate_limiter = rate_limiter
+
+        from .gemini_provider import GeminiEmbeddingProvider
+
+        if (
+            rate_limiter is not None
+            and isinstance(provider, GeminiEmbeddingProvider)
+            and getattr(provider, "handles_rate_limiting", False) is not True
+        ):
+            provider.attach_rate_limiter(rate_limiter)
         self._metrics: dict[str, Any] = {
             "requests": 0,
             "sub_batches": 0,
@@ -188,6 +197,19 @@ class EmbeddingService:
     # Public API
     # ------------------------------------------------------------------
 
+    def _should_acquire_outer_rate_limit(self) -> bool:
+        """
+        Return True if EmbeddingService must acquire rate-limit quota before calling provider.
+
+        Providers that handle per-HTTP-attempt rate limiting internally (e.g. GeminiEmbeddingProvider
+        with `handles_rate_limiting is True`) skip outer acquisition to avoid double RPM consumption.
+        """
+        return (
+            self._rate_limiter is not None
+            and hasattr(self._rate_limiter, "acquire")
+            and getattr(self._provider, "handles_rate_limiting", False) is not True
+        )
+
     async def embed(self, text: str, *, normalize: bool = False) -> list[float]:
         """
         Embed a single text string with strict dimension validation.
@@ -195,7 +217,7 @@ class EmbeddingService:
         if text is None:
             raise ValueError("text to embed cannot be None.")
 
-        if self._rate_limiter is not None and hasattr(self._rate_limiter, "acquire"):
+        if self._should_acquire_outer_rate_limit():
             await self._rate_limiter.acquire(getattr(self._provider, "provider_name", "gemini"))
 
         start_time = time.perf_counter()
@@ -222,7 +244,7 @@ class EmbeddingService:
         if text is None:
             raise ValueError("text to embed cannot be None.")
 
-        if self._rate_limiter is not None and hasattr(self._rate_limiter, "acquire"):
+        if self._should_acquire_outer_rate_limit():
             await self._rate_limiter.acquire(getattr(self._provider, "provider_name", "gemini"))
 
         start_time = time.perf_counter()
@@ -272,7 +294,7 @@ class EmbeddingService:
 
         async def _run_sub_batch(batch: list[str]) -> list[list[float]]:
             async with semaphore:
-                if self._rate_limiter is not None and hasattr(self._rate_limiter, "acquire"):
+                if self._should_acquire_outer_rate_limit():
                     await self._rate_limiter.acquire(getattr(self._provider, "provider_name", "gemini"))
                 if use_documents_endpoint and hasattr(self._provider, "embed_documents") and callable(self._provider.embed_documents):
                     return await self._provider.embed_documents(batch)
