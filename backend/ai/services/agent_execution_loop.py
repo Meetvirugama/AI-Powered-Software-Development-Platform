@@ -96,6 +96,7 @@ class StepExecutionRecord:
     validation_status: str | None = None
     changed_files: list[str] = field(default_factory=list)
     failure_category: str | None = None
+    agent_role: str | None = None
 
 
 @dataclass
@@ -189,7 +190,10 @@ class AgentExecutionLoop:
         forbidden_files: Sequence[str] | None = None,
         edit_synthesizer: Any = None,
         policy_engine: TaintPolicyEngine | None = None,
+        dispatcher: Any = None,
     ) -> None:
+        from agent.specialized.dispatcher import AgentDispatcher
+
         self.workspace_manager = workspace_manager
         self.max_iterations = max_iterations
         self.max_cycle_repetitions = max_cycle_repetitions
@@ -198,6 +202,7 @@ class AgentExecutionLoop:
         self.forbidden_files = list(forbidden_files or [])
         self.edit_synthesizer = edit_synthesizer
         self.policy_engine = policy_engine or get_taint_policy_engine()
+        self.dispatcher = dispatcher or AgentDispatcher()
 
     def _should_use_router(self, tool_name: str) -> bool:
         router = self.tool_router
@@ -304,6 +309,7 @@ class AgentExecutionLoop:
         step_payloads: Mapping[str, Any] | None = None,
         repository_id: str | None = None,
         approvals: Sequence[Any] | None = None,
+        task_intent: Any = None,
     ) -> AgentExecutionResult:
         """Execute an approved plan inside the task's isolated workspace sandbox."""
         start_time = datetime.now(UTC)
@@ -423,6 +429,7 @@ class AgentExecutionLoop:
                 step_input=step_input,
                 repository_id=repository_id,
                 approvals=approvals,
+                task_intent=task_intent,
             )
             step_records.append(step_record)
 
@@ -460,11 +467,23 @@ class AgentExecutionLoop:
         step_input: Mapping[str, Any],
         repository_id: str | None = None,
         approvals: Sequence[Any] | None = None,
+        task_intent: Any = None,
     ) -> StepExecutionRecord:
         """Execute a single plan step dispatching to WorkspaceManager operations."""
         step_id = step.step_id
         action_type = str(getattr(step, "action_type", None) or getattr(step, "step_type", "edit")).lower()
         expected_files = list(getattr(step, "expected_files", []) or getattr(step, "target_files", []) or [])
+        assigned_agent = self.dispatcher.dispatch_for_step(
+            action_type=action_type,
+            expected_files=expected_files,
+            task_intent=task_intent,
+        )
+        role_guidance = assigned_agent.format_prompt_guidance()
+        synth_task_context = {
+            "specialized_agent": assigned_agent.role.value,
+            "specialized_agent_name": assigned_agent.name,
+            "role_guidance": role_guidance,
+        }
         step_prov_ids = list(getattr(step, "provenance_ids", []) or [])
         if getattr(step, "provenance", None) and getattr(step.provenance, "provenance_id", None):
             step_prov_ids.append(step.provenance.provenance_id)
@@ -473,8 +492,13 @@ class AgentExecutionLoop:
         self.workspace_manager.record_timeline_event(
             task_id=task_id,
             event_type=WorkspaceExecutionEventType.TOOL_INVOCATION,
-            message=f"Starting step '{step_id}': {action_type} on {expected_files}",
-            payload={"step_id": step_id, "action_type": action_type, "files": expected_files},
+            message=f"Starting step '{step_id}' [{assigned_agent.role.value}]: {action_type} on {expected_files}",
+            payload={
+                "step_id": step_id,
+                "action_type": action_type,
+                "files": expected_files,
+                "agent_role": assigned_agent.role.value,
+            },
         )
 
         record = StepExecutionRecord(
@@ -483,9 +507,19 @@ class AgentExecutionLoop:
             status=StepExecutionStatus.RUNNING,
             target_files=expected_files,
             started_at=step_start.isoformat(),
+            agent_role=assigned_agent.role.value,
         )
 
         try:
+            # Guard against forbidden credential/env files across all specialized roles
+            for target_file in expected_files:
+                validate_repo_relative_path(target_file)
+                if assigned_agent.is_forbidden_file(target_file):
+                    record.failure_category = "POLICY_DENIED"
+                    raise WorkspaceError(
+                        f"Forbidden target file '{target_file}' blocked by {assigned_agent.name} ({assigned_agent.role.value})."
+                    )
+
             # Policy enforcement: evaluate taint and execution capability
             eval_res = self.policy_engine.evaluate_step(
                 step=step,
@@ -558,6 +592,7 @@ class AgentExecutionLoop:
                         step=step,
                         workspace_manager=self.workspace_manager,
                         allowed_files=expected_files,
+                        task_context=synth_task_context,
                     )
                     record.synthesis_attempts = synth_res.attempts
                     record.patch_hashes = synth_res.patch_hashes
@@ -638,6 +673,7 @@ class AgentExecutionLoop:
                         step=step,
                         workspace_manager=self.workspace_manager,
                         allowed_files=expected_files,
+                        task_context=synth_task_context,
                     )
                     record.synthesis_attempts = synth_res.attempts
                     record.patch_hashes = synth_res.patch_hashes

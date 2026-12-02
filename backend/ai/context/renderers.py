@@ -4,9 +4,17 @@ Owner: Meet — W1-12
 
 from __future__ import annotations
 
+import re
+import secrets
 from typing import Any
 
+from app.core.secret_redaction import redact
+
 from .models import AgentContext, ChatMessage, IntelligenceContext, MemoryEntry
+
+_SPOOFED_BOUNDARY_RE = re.compile(
+    r"<<<(?:END_)?REPO_DATA(?:_[A-Za-z0-9]+)?(?:_START|_END)?>>>"
+)
 
 
 def format_chunk(chunk: Any) -> str:
@@ -104,9 +112,8 @@ def render_related_files_section(ctx: AgentContext) -> str:
 
 
 def render_intelligence_data(ctx: IntelligenceContext) -> str:
-    """Render the complete intelligence context into structured prompt data sections with untrusted boundaries."""
+    """Render the complete intelligence context into structured prompt data sections with nonced boundaries."""
     sections = [
-        "<<<REPO_DATA_START>>>",
         "TARGET CODE UNDER ANALYSIS:\n"
         "---------------------------\n"
         f"File: {ctx.target.file_path} (lines {ctx.target.start_line}–{ctx.target.end_line})\n"
@@ -144,6 +151,7 @@ def render_intelligence_data(ctx: IntelligenceContext) -> str:
             missing_lines.append(f"- [{m.file_path}] {m.reason}")
         sections.append("\n".join(missing_lines))
 
-    sections.append("<<<REPO_DATA_END>>>")
-    return "\n\n".join(sections)
+    body = _SPOOFED_BOUNDARY_RE.sub("[NEUTRALIZED_BOUNDARY]", redact("\n\n".join(sections)))
+    nonce = secrets.token_hex(8)
+    return f"<<<REPO_DATA_{nonce}_START>>>\n{body}\n<<<REPO_DATA_{nonce}_END>>>"
 

@@ -187,6 +187,10 @@ class Settings(BaseSettings):
     observability_capture_prompts: bool = False
     observability_capture_responses: bool = False
 
+    # --- MCP Remote Server Controls ---------------------------------------
+    mcp_remote_enabled: bool = False
+    mcp_remote_timeout_seconds: float = 15.0
+
     @property
     def active_chat_model(self) -> str:
         """Resolve active default chat model based on ai_primary_provider."""

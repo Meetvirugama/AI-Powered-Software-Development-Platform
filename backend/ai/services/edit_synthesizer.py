@@ -15,7 +15,6 @@ Responsibilities:
 
 from __future__ import annotations
 
-import ast
 import asyncio
 import fnmatch
 import hashlib
@@ -280,19 +279,13 @@ class EditSynthesizer:
 
     @staticmethod
     def validate_syntax(simulated_contents: Mapping[str, str]) -> tuple[bool, str | None]:
-        """Stage E: Syntax validation for modified file contents."""
+        """Stage E: Multi-language syntax validation via shared CodeEditor AST validator."""
+        from agent.tools.code_editor import validate_syntax_content
+
         for file_path, content in simulated_contents.items():
-            norm = file_path.lower()
-            if norm.endswith(".py"):
-                try:
-                    ast.parse(content, filename=file_path)
-                except SyntaxError as exc:
-                    return False, f"Python syntax error in '{file_path}' line {exc.lineno}: {exc.msg}"
-            elif norm.endswith(".json"):
-                try:
-                    json.loads(content)
-                except json.JSONDecodeError as exc:
-                    return False, f"JSON syntax error in '{file_path}' line {exc.lineno}: {exc.msg}"
+            ok, err = validate_syntax_content(file_path, content)
+            if not ok:
+                return False, err
 
         return True, None
 
@@ -666,7 +659,13 @@ class EditSynthesizer:
                         f"Please analyze the failure and correct your edits."
                     )
 
-                system_prompt = _SYNTHESIZER_RETRY_SYSTEM_PROMPT if attempt > 1 else _SYNTHESIZER_SYSTEM_PROMPT
+                base_sys = _SYNTHESIZER_RETRY_SYSTEM_PROMPT if attempt > 1 else _SYNTHESIZER_SYSTEM_PROMPT
+                role_guidance = (
+                    str(task_context.get("role_guidance", "")).strip()
+                    if isinstance(task_context, Mapping)
+                    else ""
+                )
+                system_prompt = f"{base_sys}\n\n{role_guidance}" if role_guidance else base_sys
                 req = LLMRequest(
                     model=self._model or "gemini-2.5-flash",
                     messages=[

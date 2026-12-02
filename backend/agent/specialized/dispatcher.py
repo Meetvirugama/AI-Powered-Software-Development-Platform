@@ -8,8 +8,6 @@ Part of Phase 3 (Specialized Multi-Agent Architecture).
 from __future__ import annotations
 
 import logging
-import os
-from typing import Any
 
 from agent.specialized.base import SpecializedAgentRole, SpecializedAgentSpec
 from agent.specialized.backend_agent import create_backend_agent_spec
@@ -38,40 +36,75 @@ class AgentDispatcher:
             return self._specs[SpecializedAgentRole.BACKEND]
         return self._specs[role]
 
+    def _classify_file_domain(self, path_lower: str) -> SpecializedAgentRole:
+        if (
+            "/test" in path_lower
+            or path_lower.startswith("test")
+            or path_lower.endswith((".test.ts", ".test.tsx", ".spec.ts", ".spec.tsx", ".test.js", "_test.py"))
+        ):
+            return SpecializedAgentRole.TESTING
+        if (
+            "alembic" in path_lower
+            or "migrations/" in path_lower
+            or "/models/" in path_lower
+            or path_lower.startswith("models/")
+            or "database" in path_lower
+        ):
+            return SpecializedAgentRole.DATABASE
+        if path_lower.startswith("frontend/") or path_lower.endswith(
+            (".tsx", ".jsx", ".vue", ".svelte", ".css", ".scss", ".html")
+        ):
+            return SpecializedAgentRole.FRONTEND
+        return SpecializedAgentRole.BACKEND
+
+    def _build_coordinator_spec(self, roles: set[SpecializedAgentRole]) -> SpecializedAgentSpec:
+        specs = [self._specs[r] for r in sorted(roles, key=lambda r: r.value) if r in self._specs]
+        allowed_patterns: list[str] = []
+        forbidden_patterns: list[str] = []
+        allowed_tools: list[str] = []
+        rules: list[str] = []
+        for s in specs:
+            for p in s.allowed_file_patterns:
+                if p not in allowed_patterns:
+                    allowed_patterns.append(p)
+            for p in s.forbidden_file_patterns:
+                if p not in forbidden_patterns:
+                    forbidden_patterns.append(p)
+            for t in s.allowed_tools:
+                if t not in allowed_tools:
+                    allowed_tools.append(t)
+            for q in s.quality_gate_rules:
+                if q not in rules:
+                    rules.append(q)
+        role_names = ", ".join(s.name for s in specs)
+        return SpecializedAgentSpec(
+            role=SpecializedAgentRole.COORDINATOR,
+            name="CoordinatorAgent",
+            system_prompt=(
+                f"You are coordinating a cross-layer step spanning: {role_names}. "
+                "Preserve API/schema contracts across backend, database, frontend, and tests."
+            ),
+            allowed_file_patterns=allowed_patterns,
+            forbidden_file_patterns=forbidden_patterns or [".env*", "*.pem", "*.key", "id_rsa*"],
+            allowed_tools=allowed_tools,
+            quality_gate_rules=rules,
+        )
+
     def dispatch_for_files(self, file_paths: list[str]) -> SpecializedAgentSpec:
         """Route to an agent based on targeted file paths."""
         if not file_paths:
             return self._specs[SpecializedAgentRole.BACKEND]
 
-        norm_paths = [f.replace("\\", "/").lower().strip() for f in file_paths]
+        norm_paths = [f.replace("\\", "/").lower().strip() for f in file_paths if f.strip()]
+        if not norm_paths:
+            return self._specs[SpecializedAgentRole.BACKEND]
 
-        # 1. Test files take precedence if explicitly targeting test directories/files
-        is_all_tests = all(
-            "/test" in p or p.startswith("test") or p.endswith((".test.ts", ".test.tsx", ".spec.ts", ".spec.tsx", "_test.py"))
-            for p in norm_paths
-        )
-        if is_all_tests:
-            return self._specs[SpecializedAgentRole.TESTING]
+        domains = {self._classify_file_domain(p) for p in norm_paths}
+        if len(domains) > 1:
+            return self._build_coordinator_spec(domains)
 
-        # 2. Database models or migrations
-        is_db = any(
-            "alembic" in p or "/models/" in p or p.startswith("models/") or "database" in p
-            for p in norm_paths
-        )
-        if is_db:
-            return self._specs[SpecializedAgentRole.DATABASE]
-
-        # 3. Frontend components / web assets
-        is_fe = any(
-            p.startswith("frontend/")
-            or p.endswith((".tsx", ".jsx", ".vue", ".svelte", ".css", ".scss", ".html"))
-            for p in norm_paths
-        )
-        if is_fe:
-            return self._specs[SpecializedAgentRole.FRONTEND]
-
-        # 4. Default to Backend
-        return self._specs[SpecializedAgentRole.BACKEND]
+        only_domain = next(iter(domains))
+        return self._specs[only_domain]
 
     def dispatch_for_step(
         self,

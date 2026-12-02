@@ -561,8 +561,9 @@ class TestFeatureContextBuildersRegression:
         )
         ctx = ContextBuilder().build_intelligence_context(target=target, token_budget=1000)
         rendered = render_intelligence_data(ctx)
-        assert "<<<REPO_DATA_START>>>" in rendered
-        assert "<<<REPO_DATA_END>>>" in rendered
+        import re
+        assert re.search(r"<<<REPO_DATA_[0-9a-f]{16}_START>>>", rendered)
+        assert re.search(r"<<<REPO_DATA_[0-9a-f]{16}_END>>>", rendered)
         assert "SECRET_KEY = 123" in rendered
 
     def test_context_builder_build_uses_effective_budget(self):

@@ -7,7 +7,9 @@ sandboxed patch verification with mandatory secret redaction and SSE notificatio
 
 from __future__ import annotations
 
+import json
 import logging
+import os
 import pathlib
 import re
 import time
@@ -17,6 +19,10 @@ from app.core.secret_redaction import redact, redact_obj
 from app.services.sse_redis_streams import emit_sse_event_nonblocking, publish_mcp_notification
 
 logger = logging.getLogger(__name__)
+
+_MCP_SEARCH_SKIP_DIRS = frozenset({".git", ".venv", "node_modules", "__pycache__", "dist", "build", ".pytest_cache"})
+_MCP_MAX_SCAN_FILES = 500
+_MCP_MAX_FILE_BYTES = 262_144
 
 DEFAULT_MCP_TOOLS: List[Dict[str, Any]] = [
     {
@@ -81,6 +87,89 @@ class PlatformMCPServer:
     @property
     def initialized(self) -> bool:
         return self._initialized
+
+    def _search_workspace_symbols(self, query: str, *, limit: int = 10) -> List[Dict[str, Any]]:
+        """Extract and rank repository symbols matching `query` from workspace files."""
+        from scanner.detector import LanguageDetector
+        from scanner.extractor import SymbolExtractor
+        from scanner.symbols import FileInfo
+
+        if not self._workspace_root.exists() or not self._workspace_root.is_dir():
+            return []
+
+        detector = LanguageDetector(self._workspace_root)
+        extractor = SymbolExtractor()
+        q_lower = query.lower()
+        q_tokens = [t for t in re.split(r"[^a-zA-Z0-9_]+", q_lower) if t]
+        scored: list[tuple[float, Dict[str, Any]]] = []
+        files_scanned = 0
+
+        for parent, dirnames, filenames in os.walk(self._workspace_root):
+            dirnames[:] = sorted(
+                d for d in dirnames if d not in _MCP_SEARCH_SKIP_DIRS and not d.startswith(".")
+            )
+            for fname in sorted(filenames):
+                if files_scanned >= _MCP_MAX_SCAN_FILES:
+                    break
+                f_path = pathlib.Path(parent) / fname
+                try:
+                    resolved = f_path.resolve()
+                    if not resolved.is_relative_to(self._workspace_root) or not resolved.is_file():
+                        continue
+                    size_bytes = resolved.stat().st_size
+                    if size_bytes <= 0 or size_bytes > _MCP_MAX_FILE_BYTES:
+                        continue
+                    rel_posix = resolved.relative_to(self._workspace_root).as_posix()
+                except (OSError, ValueError) as exc:
+                    logger.debug("MCP search skipping inaccessible file '%s': %s", f_path, exc)
+                    continue
+
+                lang = detector.detect(rel_posix, root_path=self._workspace_root)
+                if lang == "unknown":
+                    continue
+                files_scanned += 1
+                try:
+                    content = resolved.read_text(encoding="utf-8", errors="ignore")
+                except OSError as exc:
+                    logger.debug("MCP search failed reading '%s': %s", rel_posix, exc)
+                    continue
+
+                f_info = FileInfo(path=rel_posix, size_bytes=size_bytes, language=lang, is_binary=False)
+                for sym in extractor.extract(f_info, content):
+                    name_l = (sym.name or "").lower()
+                    sig_l = (sym.signature or "").lower()
+                    if not name_l:
+                        continue
+                    score = 0.0
+                    if name_l == q_lower:
+                        score = 1.0
+                    elif name_l.startswith(q_lower):
+                        score = 0.9
+                    elif q_lower in name_l:
+                        score = 0.75
+                    elif q_lower in sig_l or (q_tokens and all(tok in f"{name_l} {sig_l}" for tok in q_tokens)):
+                        score = 0.55
+                    else:
+                        continue
+                    scored.append(
+                        (
+                            score,
+                            {
+                                "name": sym.name,
+                                "kind": sym.kind,
+                                "file_path": rel_posix,
+                                "start_line": sym.start_line,
+                                "end_line": sym.end_line,
+                                "signature": redact(sym.signature or ""),
+                                "score": score,
+                            },
+                        )
+                    )
+            if files_scanned >= _MCP_MAX_SCAN_FILES:
+                break
+
+        scored.sort(key=lambda item: (-item[0], item[1]["file_path"], item[1]["start_line"]))
+        return [entry for _, entry in scored[:limit]]
 
     def _emit_notification(self, method: str, params: Dict[str, Any], kind: str = "notification") -> None:
         try:
@@ -238,7 +327,13 @@ class PlatformMCPServer:
                         "id": req_id,
                         "error": {"code": -32602, "message": "Invalid params: 'query' string required"},
                     }
-                limit = int(arguments.get("limit") or 10)
+                limit = max(1, min(100, int(arguments.get("limit") or 10)))
+                matches = self._search_workspace_symbols(query.strip(), limit=limit)
+                self._emit_notification(
+                    "notifications/progress",
+                    {"tool": "repo_search_symbols", "matches": len(matches), "progress": 100},
+                    kind="progress",
+                )
                 return {
                     "jsonrpc": "2.0",
                     "id": req_id,
@@ -247,7 +342,9 @@ class PlatformMCPServer:
                         "content": [
                             {
                                 "type": "text",
-                                "text": str(redact_obj({"query": query.strip(), "limit": limit, "matches": []})),
+                                "text": json.dumps(
+                                    redact_obj({"query": query.strip(), "limit": limit, "matches": matches})
+                                ),
                             }
                         ],
                     },
@@ -261,12 +358,68 @@ class PlatformMCPServer:
                         "id": req_id,
                         "error": {"code": -32602, "message": "Invalid params: 'unified_diff' string required"},
                     }
+                from agent.tools.code_editor import CodeEditor
+                from app.services.independent_verifier import IndependentVerifier
+
+                secret_findings = IndependentVerifier.scan_diff_for_secrets(diff_str)
+                if secret_findings:
+                    return {
+                        "jsonrpc": "2.0",
+                        "id": req_id,
+                        "result": {
+                            "isError": True,
+                            "content": [
+                                {
+                                    "type": "text",
+                                    "text": redact(
+                                        f"Patch rejected: {len(secret_findings)} potential secret/credential finding(s) detected."
+                                    ),
+                                }
+                            ],
+                        },
+                    }
+
+                patch_res = CodeEditor(self._workspace_root).validate_unified_diff(diff_str, apply_to_disk=False)
+                if not patch_res.success:
+                    return {
+                        "jsonrpc": "2.0",
+                        "id": req_id,
+                        "result": {
+                            "isError": True,
+                            "content": [
+                                {
+                                    "type": "text",
+                                    "text": redact(patch_res.error or "Patch validation failed inside sandbox boundary."),
+                                }
+                            ],
+                        },
+                    }
+
+                self._emit_notification(
+                    "notifications/progress",
+                    {"tool": "sandbox_execute_patch", "target_file": patch_res.file_path, "progress": 100},
+                    kind="progress",
+                )
                 return {
                     "jsonrpc": "2.0",
                     "id": req_id,
                     "result": {
                         "isError": False,
-                        "content": [{"type": "text", "text": "Patch validated in sandbox boundary"}],
+                        "content": [
+                            {
+                                "type": "text",
+                                "text": json.dumps(
+                                    redact_obj(
+                                        {
+                                            "valid": True,
+                                            "file_path": patch_res.file_path,
+                                            "hunks_validated": patch_res.occurrences_replaced,
+                                            "ast_valid": patch_res.ast_valid,
+                                        }
+                                    )
+                                ),
+                            }
+                        ],
                     },
                 }
 

@@ -256,6 +256,21 @@ def test_detect_bugs_filters_by_min_severity_and_redacts_secrets(
             "source_type": "AI",
         }
     ]
+    from app.integrations.github.schemas import FileContentResponse
+
+    async def _fake_get_file_content(*, repository_id, user_id, request):
+        if request.path == "src/pagination.py":
+            return FileContentResponse(
+                path="src/pagination.py",
+                content=code_with_secret,
+                size_bytes=len(code_with_secret),
+                line_count=len(code_with_secret.splitlines()),
+                language="Python",
+                is_binary=False,
+            )
+        raise APIError(404, ErrorCode.FILE_NOT_FOUND, f"Not found: {request.path}")
+
+    app.state.github_source_service = SimpleNamespace(get_file_content=_fake_get_file_content)
     app.state.bug_detection_service = SimpleNamespace(
         detect_bugs=AsyncMock(return_value={"findings": ai_low_finding})
     )
@@ -275,7 +290,9 @@ def test_detect_bugs_filters_by_min_severity_and_redacts_secrets(
         assert dynamic_secret not in res.text
         assert "[REDACTED]" in finding["evidence"]
     finally:
-        del app.state.bug_detection_service
+        for attr in ("bug_detection_service", "github_source_service"):
+            if hasattr(app.state, attr):
+                delattr(app.state, attr)
 
 
 def test_detect_bugs_on_clean_file_returns_zero_findings_completed(

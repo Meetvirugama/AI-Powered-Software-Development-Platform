@@ -1540,9 +1540,10 @@ class TestDay5ReviewContext:
             head_revision="feature",
         )
         rendered = ContextBuilder().render_intelligence_data(ctx)
-        assert "<<<REPO_DATA_START>>>" in rendered
+        import re
+        assert re.search(r"<<<REPO_DATA_[0-9a-f]{16}_START>>>", rendered)
         assert "pkg/core.py" in rendered
-        assert "<<<REPO_DATA_END>>>" in rendered
+        assert re.search(r"<<<REPO_DATA_[0-9a-f]{16}_END>>>", rendered)
 
 
 # Comprehensive test suite for Week 2 Day 5 (Standalone AI Code Review History & Persistence).

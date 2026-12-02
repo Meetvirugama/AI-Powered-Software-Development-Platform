@@ -166,8 +166,9 @@ class TestDay1IntelligenceContext:
         ctx = builder.build_intelligence_context(target=target)
         rendered = builder.render_intelligence_data(ctx)
 
-        assert rendered.startswith("<<<REPO_DATA_START>>>")
-        assert rendered.endswith("<<<REPO_DATA_END>>>")
+        import re
+        assert re.match(r"^<<<REPO_DATA_[0-9a-f]{16}_START>>>", rendered)
+        assert re.search(r"<<<REPO_DATA_[0-9a-f]{16}_END>>>$", rendered)
         assert "TARGET CODE UNDER ANALYSIS:" in rendered
         assert "def payload(): return 'untrusted'" in rendered
 
