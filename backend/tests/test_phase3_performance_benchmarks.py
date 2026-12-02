@@ -399,7 +399,13 @@ async def test_hybrid_retrieval_and_rag_pipeline_record_stage_latencies(db_sessi
     mock_llm = AsyncMock()
     mock_llm.provider_name = "gemini"
     mock_llm.generate.return_value = LLMResponse(
-        content=json.dumps({"answer": "Handled by router.", "sources": [], "confidence": "high"}),
+        content=json.dumps(
+            {
+                "answer": "Handled by router.",
+                "sources": [{"file": "src/routes/service_0.js", "start_line": 1, "end_line": 10}],
+                "confidence": "high",
+            }
+        ),
         model="gemini-3.8-flash",
         input_tokens=150,
         output_tokens=20,
@@ -910,7 +916,20 @@ async def test_commit4_agent_orchestrator_enforces_token_limits_and_compacts_sta
     assert state.messages[5].content == "RECENT_VERBATIM_CODE = True"
 
     # 2. Orchestrator forwards agent_max_input_tokens / agent_max_output_tokens & preserves history in final prompt
-    repo_id = uuid4()
+    _, seeded_repo = _seed_bench_repo(db_session, name="compact-test-repo")
+    repo_id = seeded_repo.id
+    db_session.add(
+        DBRepoFile(
+            id=uuid4(),
+            repository_id=repo_id,
+            path="src/server.js",
+            language="JavaScript",
+            size_bytes=64,
+            line_count=20,
+            content_hash="hash_server_js_file",
+        )
+    )
+    db_session.commit()
     finalized_kwargs: dict[str, Any] = {}
     captured_prompt_kwargs: dict[str, Any] = {}
 

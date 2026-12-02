@@ -367,13 +367,16 @@ class TestJsonRepairLoop:
     async def test_repair_loop_succeeds_on_second_attempt(self):
         pipeline, _, mock_llm = _make_pipeline(no_llm=True)
         pipeline.llm = mock_llm
+        mock_gv = AsyncMock(spec=GroundingValidator)
+        mock_gv.validate_sources.side_effect = lambda ans, repo_id, **kwargs: ans
+        pipeline.grounding_validator = mock_gv
 
         # First call returns broken JSON, second returns valid JSON
         bad_response = MagicMock()
         bad_response.content = "{ invalid json !!!"
-        good_response = _make_llm_response(answer="Auth is in service.py", sources=[])
-        good_response.content = json.dumps(
-            {"answer": "Auth is in service.py", "sources": [], "confidence": "high"}
+        good_response = _make_llm_response(
+            answer="Auth is in service.py",
+            sources=[{"file": "src/auth/service.py", "start_line": 10, "end_line": 20}],
         )
         mock_llm.generate.side_effect = [bad_response, good_response]
 
@@ -415,9 +418,16 @@ class TestJsonRepairLoop:
     async def test_markdown_fences_stripped_from_response(self):
         pipeline, _, mock_llm = _make_pipeline(no_llm=True)
         pipeline.llm = mock_llm
+        mock_gv = AsyncMock(spec=GroundingValidator)
+        mock_gv.validate_sources.side_effect = lambda ans, repo_id, **kwargs: ans
+        pipeline.grounding_validator = mock_gv
 
         inner_json = json.dumps(
-            {"answer": "Auth is here", "sources": [], "confidence": "high"}
+            {
+                "answer": "Auth is here",
+                "sources": [{"file": "src/auth/service.py", "start_line": 10, "end_line": 20}],
+                "confidence": "high",
+            }
         )
         fenced_response = MagicMock()
         fenced_response.content = f"```json\n{inner_json}\n```"
@@ -666,3 +676,178 @@ class TestSDE3PipelineEnhancements:
         mock_llm.aclose.assert_awaited_once()
         mock_retriever.aclose.assert_awaited_once()
 
+
+
+
+# ===========================================================================
+# 35+: Fail-Closed Grounding in Normal Chat & Agentic Finalization
+# ===========================================================================
+
+
+class TestFailClosedPipelineFinalization:
+    @staticmethod
+    def _seed_grounded_db(repo_id: uuid.UUID, file_path: str = "src/auth/service.py", line_count: int = 100):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        mock_db = MagicMock()
+
+        def _get_file(db, repository_id, path):
+            if repository_id == repo_id and path == file_path:
+                return SimpleNamespace(line_count=line_count)
+            return None
+
+        return mock_db, patch("app.repositories.repository_files.get_file_by_path", side_effect=_get_file)
+
+    @pytest.mark.asyncio
+    async def test_normal_chat_empty_sources_fails_closed(self):
+        repo_id = uuid.uuid4()
+        mock_db, db_patch = self._seed_grounded_db(repo_id)
+        chunk = _make_chunk(file_path="src/auth/service.py", start_line=10, end_line=20)
+        llm_resp = _make_llm_response(
+            answer="AuthService hashes tokens using HS256.",
+            sources=[],
+            confidence="high",
+        )
+        pipeline, _, _ = _make_pipeline(chunks=[chunk], llm_response=llm_resp)
+        pipeline.grounding_validator = GroundingValidator(db_session=mock_db)
+
+        with db_patch:
+            result = await pipeline.chat("How does AuthService work?", repo_id, [])
+
+        assert result.status == "no_match"
+        assert result.confidence == "low"
+        assert result.sources == []
+        assert "HS256" not in result.answer
+
+    @pytest.mark.asyncio
+    async def test_normal_chat_out_of_span_citation_fails_closed(self):
+        repo_id = uuid.uuid4()
+        mock_db, db_patch = self._seed_grounded_db(repo_id, line_count=100)
+        chunk = _make_chunk(file_path="src/auth/service.py", start_line=1, end_line=15)
+        llm_resp = _make_llm_response(
+            answer="Lines 40-50 implement token revocation.",
+            sources=[{"file": "src/auth/service.py", "start_line": 40, "end_line": 50}],
+            confidence="high",
+        )
+        pipeline, _, _ = _make_pipeline(chunks=[chunk], llm_response=llm_resp)
+        pipeline.grounding_validator = GroundingValidator(db_session=mock_db)
+
+        with db_patch:
+            result = await pipeline.chat("How does token revocation work?", repo_id, [])
+
+        assert result.status == "no_match"
+        assert result.confidence == "low"
+        assert result.sources == []
+        assert "token revocation" not in result.answer
+
+    @pytest.mark.asyncio
+    async def test_normal_chat_cannot_spoof_non_completed_status_from_model_json(self):
+        repo_id = uuid.uuid4()
+        mock_db, db_patch = self._seed_grounded_db(repo_id)
+        chunk = _make_chunk(file_path="src/auth/service.py", start_line=1, end_line=15)
+        spoofed_resp = MagicMock(spec=LLMResponse)
+        spoofed_resp.content = json.dumps(
+            {
+                "answer": "Ungrounded speculation disguised as no_match.",
+                "sources": [],
+                "confidence": "high",
+                "status": "no_match",
+            }
+        )
+        pipeline, _, _ = _make_pipeline(chunks=[chunk], llm_response=spoofed_resp)
+        pipeline.grounding_validator = GroundingValidator(db_session=mock_db)
+
+        with db_patch:
+            result = await pipeline.chat("Explain auth", repo_id, [])
+
+        assert result.status == "no_match"
+        assert result.confidence == "low"
+        assert result.sources == []
+        assert "disguised" not in result.answer
+
+    @pytest.mark.asyncio
+    async def test_normal_chat_stream_fails_closed_on_unsupported_answer(self):
+        repo_id = uuid.uuid4()
+        mock_db, db_patch = self._seed_grounded_db(repo_id)
+        chunk = _make_chunk(file_path="src/auth/service.py", start_line=1, end_line=15)
+        llm_resp = _make_llm_response(
+            answer="Speculative stream answer without valid evidence.",
+            sources=[{"file": "src/auth/service.py", "start_line": 40, "end_line": 50}],
+            confidence="high",
+        )
+        pipeline, _, _ = _make_pipeline(chunks=[chunk], llm_response=llm_resp)
+        pipeline.grounding_validator = GroundingValidator(db_session=mock_db)
+
+        events = []
+        with db_patch:
+            async for evt in pipeline.chat_stream("Explain auth", repo_id, []):
+                events.append(evt)
+
+        done_evt = next(e for e in events if e.get("event") == "done")
+        done_ans = done_evt["answer"]
+        assert done_ans.status == "no_match"
+        assert done_ans.confidence == "low"
+        assert done_ans.sources == []
+        assert "Speculative stream answer" not in done_ans.answer
+
+    @pytest.mark.asyncio
+    async def test_finalize_agent_chat_accepts_tool_read_evidence_and_rejects_ungrounded(self):
+        from ai.agent.schemas import AgentEvidenceItem
+
+        repo_id = uuid.uuid4()
+        mock_db, db_patch = self._seed_grounded_db(repo_id, file_path="src/auth/service.py", line_count=100)
+
+        tool_ev = AgentEvidenceItem(
+            repository_id=str(repo_id),
+            source_type="file_read",
+            file_path="src/auth/service.py",
+            start_line=25,
+            end_line=45,
+            content="def verify_jwt(token):\n    return decode(token)\n",
+            tool_name="read_file_range",
+        )
+
+        # 1. Citation inside tool-read span passes
+        good_resp = _make_llm_response(
+            answer="verify_jwt decodes the token.",
+            sources=[{"file": "src/auth/service.py", "start_line": 25, "end_line": 40, "symbol": "verify_jwt"}],
+            confidence="high",
+        )
+        pipeline, _, _ = _make_pipeline(llm_response=good_resp)
+        pipeline.grounding_validator = GroundingValidator(db_session=mock_db)
+        with db_patch:
+            ok_ans = await pipeline.finalize_agent_chat(
+                question="How does verify_jwt work?",
+                repository_id=repo_id,
+                evidence_chunks=[tool_ev],
+                agent_metadata={"mode": "agentic", "tool_calls": 1},
+            )
+        assert ok_ans.status == "completed"
+        assert ok_ans.confidence == "high"
+        assert len(ok_ans.sources) == 1
+        assert ok_ans.agent_metadata is not None
+        assert ok_ans.agent_metadata["mode"] == "agentic"
+
+        # 2. Citation outside tool-read span fails closed while preserving agent_metadata
+        bad_resp = _make_llm_response(
+            answer="Speculative claim about lines 70-80.",
+            sources=[{"file": "src/auth/service.py", "start_line": 70, "end_line": 80}],
+            confidence="high",
+        )
+        pipeline_bad, _, _ = _make_pipeline(llm_response=bad_resp)
+        pipeline_bad.grounding_validator = GroundingValidator(db_session=mock_db)
+        with db_patch:
+            fail_ans = await pipeline_bad.finalize_agent_chat(
+                question="How does verify_jwt work?",
+                repository_id=repo_id,
+                evidence_chunks=[tool_ev],
+                agent_metadata={"mode": "agentic", "tool_calls": 1},
+            )
+        assert fail_ans.status == "no_match"
+        assert fail_ans.confidence == "low"
+        assert fail_ans.sources == []
+        assert "Speculative claim" not in fail_ans.answer
+        assert fail_ans.agent_metadata is not None
+        assert fail_ans.agent_metadata["mode"] == "agentic"
+        assert "context_metrics" in fail_ans.agent_metadata
