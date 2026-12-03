@@ -23,6 +23,17 @@ function renderApp() {
       </QueryClientProvider>
     </React.StrictMode>,
   );
+
+  const collectVitals = () => {
+    void import('./lib/webVitals').then(({ startWebVitals }) => startWebVitals()).catch(() => {
+      // A telemetry chunk failing to load must not interfere with rendering.
+    });
+  };
+  if ('requestIdleCallback' in window) {
+    window.requestIdleCallback(collectVitals, { timeout: 2000 });
+  } else {
+    setTimeout(collectVitals, 0);
+  }
 }
 
 if (import.meta.env.DEV && import.meta.env.VITE_ENABLE_MSW === 'true') {
