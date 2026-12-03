@@ -110,3 +110,54 @@ class RepositoryTaintSpec(BaseModel):
                 registered_count += 1
 
         return registered_count
+
+
+# Sanitizer classes paired with the vulnerability types they neutralize (Phase 2 / B23)
+SANITIZER_CLASSES: dict[str, dict[str, Any]] = {
+    "type_cast": {
+        "sanitizers": frozenset({"int", "float", "bool", "UUID"}),
+        "neutralizes": frozenset({"sql_injection", "command_injection", "path_traversal", "xss"}),
+    },
+    "parameterization": {
+        "sanitizers": frozenset({"quote"}),
+        "neutralizes": frozenset({"sql_injection"}),
+    },
+    "escaping": {
+        "sanitizers": frozenset({"escape", "shlex.quote", "html.escape", "markupsafe.escape"}),
+        "neutralizes": frozenset({"xss", "command_injection", "code_injection"}),
+    },
+    "path_normalization": {
+        "sanitizers": frozenset(
+            {
+                "secure_filename",
+                "os.path.basename",
+                "os.path.realpath",
+                "os.path.abspath",
+                "os.path.normpath",
+                "realpath",
+                "abspath",
+                "normpath",
+                "pathlib.Path.resolve",
+                "resolve",
+            }
+        ),
+        "neutralizes": frozenset({"path_traversal"}),
+    },
+    "allowlist": {
+        "sanitizers": frozenset({"allowlist", "whitelist", "enum"}),
+        "neutralizes": frozenset({"sql_injection", "command_injection", "path_traversal", "ssrf", "code_injection"}),
+    },
+}
+
+
+def classify_sanitizer(sanitizer_name: str, vuln_type: str | None = None) -> tuple[str | None, bool]:
+    """Return `(sanitizer_class, neutralizes_vuln_type)` for a sanitizer call."""
+    clean_name = (sanitizer_name or "").strip()
+    base_name = clean_name.rsplit(".", 1)[-1]
+    clean_vuln = (vuln_type or "").strip().lower()
+    for cls_name, spec in SANITIZER_CLASSES.items():
+        if clean_name in spec["sanitizers"] or base_name in spec["sanitizers"]:
+            if not clean_vuln:
+                return cls_name, True
+            return cls_name, clean_vuln in spec["neutralizes"]
+    return None, False
