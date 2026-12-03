@@ -574,19 +574,10 @@ async def lifespan(app: FastAPI):
     if settings.is_production:
         validate_runtime_credentials(settings)
 
-    # Initialize components independently
-    init_llm_gateway(app)
-    init_rag_pipeline(app)
-    init_intelligence_services(app)
-    init_history_services(app)
-    await init_github_service(app)
-    reranker_warm_up_task = start_reranker_warm_up(app)
-
     # Initialize OpenTelemetry & Observability (F31 - Issue #212)
     try:
         from app.observability import (
             setup_telemetry,
-            instrument_fastapi,
             instrument_httpx,
             instrument_sqlalchemy,
             instrument_redis,
@@ -595,7 +586,6 @@ async def lifespan(app: FastAPI):
 
         telemetry_mgr = setup_telemetry(settings)
         if telemetry_mgr.is_initialized:
-            instrument_fastapi(app)
             instrument_httpx()
             from app.core.database import engine
 
@@ -607,6 +597,14 @@ async def lifespan(app: FastAPI):
         get_langfuse_adapter(settings)
     except Exception as obs_exc:
         logger.warning("observability_startup_warning", extra={"error": str(obs_exc)})
+
+    # Construct outbound clients after HTTPX instrumentation is installed.
+    init_llm_gateway(app)
+    init_rag_pipeline(app)
+    init_intelligence_services(app)
+    init_history_services(app)
+    await init_github_service(app)
+    reranker_warm_up_task = start_reranker_warm_up(app)
 
     # ── Reconcile Stale Sync Jobs & Interrupted Week 3 Tasks in Background ───
     reconciliation_task = None

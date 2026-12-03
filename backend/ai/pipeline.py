@@ -37,6 +37,8 @@ from dataclasses import dataclass
 from typing import Any, Protocol, Self, runtime_checkable
 from uuid import NAMESPACE_DNS, UUID, uuid5
 
+from opentelemetry import trace
+
 from app.core.errors import APIError, ErrorCode
 from app.core.secret_redaction import redact
 from app.core.stage_metrics import PipelinePerformanceTracker
@@ -1156,11 +1158,15 @@ class RAGPipeline:
             return []
 
         try:
-            return await self.retriever.retrieve(
-                query=query,
-                repository_id=repo_uuid,
-                top_k=top_k,
-            )
+            with trace.get_tracer(__name__).start_as_current_span(
+                "rag.retrieve", attributes={"retrieval.top_k": top_k},
+                record_exception=False, set_status_on_exception=False,
+            ):
+                return await self.retriever.retrieve(
+                    query=query,
+                    repository_id=repo_uuid,
+                    top_k=top_k,
+                )
         except (RetrievalUnavailableError, APIError):
             raise
         except Exception as exc:

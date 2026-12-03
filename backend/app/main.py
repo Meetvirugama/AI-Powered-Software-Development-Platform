@@ -93,6 +93,12 @@ app.add_exception_handler(Exception, cast(Any, unhandled_exception_handler))
 app.include_router(health_router, include_in_schema=False)
 app.include_router(api_router, prefix=settings.api_v1_prefix)
 
+if settings.otel_enabled:
+    # Starlette builds the middleware stack before entering the lifespan.
+    from app.observability.instrumentation import instrument_fastapi
+
+    instrument_fastapi(app)
+
 __all__ = [
     "app",
     "lifespan",

@@ -8,19 +8,69 @@ and OTLP/in-memory exporters with graceful degradation and zero-downtime fault t
 from __future__ import annotations
 
 import logging
+from collections.abc import Sequence
 from typing import Any
 
 from opentelemetry import metrics, trace
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.resources import Resource
-from opentelemetry.sdk.trace import TracerProvider
-from opentelemetry.sdk.trace.export import BatchSpanProcessor, SimpleSpanProcessor
+from opentelemetry.sdk.trace import Event, ReadableSpan, TracerProvider
+from opentelemetry.sdk.trace.export import (
+    BatchSpanProcessor,
+    ConsoleSpanExporter,
+    SimpleSpanProcessor,
+    SpanExporter,
+    SpanExportResult,
+)
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.sdk.trace.sampling import ParentBased, TraceIdRatioBased
 
 logger = logging.getLogger(__name__)
 
 _TELEMETRY_MANAGER: TelemetryManager | None = None
+
+_PRIVATE_HTTP_ATTRIBUTES = {"http.url", "http.target", "url.full", "url.query"}
+
+
+class RedactingSpanExporter(SpanExporter):
+    """Keep route, timing, and operation metadata while stripping sensitive span values."""
+
+    def __init__(self, exporter: SpanExporter) -> None:
+        self._exporter = exporter
+
+    def export(self, spans: Sequence[ReadableSpan]) -> SpanExportResult:
+        safe_spans = []
+        for span in spans:
+            attributes = dict(span.attributes or {})
+            for key in tuple(attributes):
+                if key in _PRIVATE_HTTP_ATTRIBUTES or key.startswith(
+                    ("http.request.header.", "http.response.header.")
+                ):
+                    del attributes[key]
+            if attributes.get("db.system") == "redis" or attributes.get("db.system.name") == "redis":
+                attributes.pop("db.statement", None)
+                attributes.pop("db.query.text", None)
+            events = [
+                Event(event.name, {
+                    key: value for key, value in (event.attributes or {}).items()
+                    if key not in {"exception.message", "exception.stacktrace"}
+                }, event.timestamp)
+                for event in span.events
+            ]
+            safe_spans.append(ReadableSpan(
+                name=span.name, context=span.context, parent=span.parent, resource=span.resource,
+                attributes=attributes, events=events, links=span.links, kind=span.kind,
+                status=trace.Status(span.status.status_code),
+                start_time=span.start_time, end_time=span.end_time,
+                instrumentation_scope=span.instrumentation_scope,
+            ))
+        return self._exporter.export(safe_spans)
+
+    def shutdown(self) -> None:
+        self._exporter.shutdown()
+
+    def force_flush(self, timeout_millis: int = 30000) -> bool:
+        return self._exporter.force_flush(timeout_millis)
 
 
 class TelemetryManager:
@@ -37,6 +87,7 @@ class TelemetryManager:
         enabled: bool = False,
         otlp_endpoint: str | None = None,
         otlp_headers: str | None = None,
+        traces_exporter: str = "otlp",
         sample_rate: float = 1.0,
         metrics_enabled: bool = False,
         use_in_memory_exporter: bool = False,
@@ -47,6 +98,7 @@ class TelemetryManager:
         self.enabled = enabled
         self.otlp_endpoint = otlp_endpoint
         self.otlp_headers = otlp_headers
+        self.traces_exporter = traces_exporter
         self.sample_rate = sample_rate
         self.metrics_enabled = metrics_enabled
         self.use_in_memory_exporter = use_in_memory_exporter
@@ -79,9 +131,11 @@ class TelemetryManager:
             # Configure Span Exporter
             if self.use_in_memory_exporter:
                 self.in_memory_exporter = InMemorySpanExporter()
-                self.tracer_provider.add_span_processor(SimpleSpanProcessor(self.in_memory_exporter))
+                self.tracer_provider.add_span_processor(SimpleSpanProcessor(RedactingSpanExporter(self.in_memory_exporter)))
                 logger.info("telemetry_using_in_memory_span_exporter")
-            elif self.otlp_endpoint:
+            elif self.traces_exporter == "console":
+                self.tracer_provider.add_span_processor(SimpleSpanProcessor(RedactingSpanExporter(ConsoleSpanExporter())))
+            elif self.traces_exporter == "otlp" and (endpoint := (self.otlp_endpoint or "").strip()):
                 try:
                     from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
                     headers_dict = {}
@@ -90,11 +144,13 @@ class TelemetryManager:
                             if "=" in item:
                                 k, v = item.split("=", 1)
                                 headers_dict[k.strip()] = v.strip()
-                    exporter = OTLPSpanExporter(endpoint=self.otlp_endpoint, headers=headers_dict, timeout=5)
-                    self.tracer_provider.add_span_processor(BatchSpanProcessor(exporter, max_queue_size=2048))
-                    logger.info("telemetry_otlp_span_exporter_initialized", extra={"endpoint": self.otlp_endpoint})
+                    exporter = OTLPSpanExporter(endpoint=endpoint, headers=headers_dict, timeout=5)
+                    self.tracer_provider.add_span_processor(
+                        BatchSpanProcessor(RedactingSpanExporter(exporter), max_queue_size=2048)
+                    )
+                    logger.info("telemetry_otlp_span_exporter_initialized")
                 except Exception as exc:
-                    logger.warning("telemetry_otlp_exporter_init_failed", extra={"error": str(exc)})
+                    logger.warning("telemetry_otlp_exporter_init_failed", extra={"error_type": type(exc).__name__})
 
             try:
                 trace._TRACER_PROVIDER = None
@@ -163,6 +219,7 @@ def setup_telemetry(
         enabled=getattr(settings, "otel_enabled", False),
         otlp_endpoint=getattr(settings, "otel_exporter_otlp_endpoint", None),
         otlp_headers=getattr(settings, "otel_exporter_otlp_headers", None),
+        traces_exporter=getattr(settings, "otel_traces_exporter", "none"),
         sample_rate=sample_rate if sample_rate is not None else getattr(settings, "otel_trace_sample_rate", 1.0),
         metrics_enabled=getattr(settings, "otel_metrics_enabled", False),
         use_in_memory_exporter=use_in_memory_exporter,
