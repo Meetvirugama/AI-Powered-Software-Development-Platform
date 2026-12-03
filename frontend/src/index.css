@@ -5,7 +5,7 @@
   :root {
     interpolate-size: allow-keywords;
     color-scheme: light;
-    /* Paper & Vermilion — light. Paper #FFFFFF, panel #F6F5F3, ink #111111, line #E4E1DC, vermilion #D9381E */
+    /* Paper & Ink — light. Paper #FFFFFF, panel #F6F5F3, ink #111111, line #E4E1DC. No orange. */
     --background: 0 0% 100%;
     --foreground: 0 0% 7%;
     --card: 0 0% 100%;
@@ -14,11 +14,11 @@
     --popover-foreground: 0 0% 7%;
     --primary: 0 0% 7%;
     --primary-foreground: 0 0% 100%;
-    /* The one accent. White on #D9381E = 6.0:1 */
-    --cta: 8 76% 48%;
+    /* Primary action = solid ink. White on #111111 = 18.9:1 */
+    --cta: 0 0% 7%;
     --cta-foreground: 0 0% 100%;
-    --signal: 8 76% 48%;
-    --signal-secondary: 10 70% 95%;
+    --signal: 0 0% 7%;
+    --signal-secondary: 40 12% 93%;
     --secondary: 40 14% 96%;
     --secondary-foreground: 0 0% 7%;
     --muted: 40 14% 96%;
@@ -29,7 +29,7 @@
     --destructive-foreground: 0 0% 100%;
     --border: 38 13% 88%;
     --input: 38 10% 82%;
-    --ring: 8 76% 48%;
+    --ring: 0 0% 7%;
     --radius: 14px;
     --scrollbar-thumb: rgba(17, 17, 17, 0.18);
     --scrollbar-thumb-hover: rgba(17, 17, 17, 0.36);
@@ -37,7 +37,7 @@
 
   .dark {
     color-scheme: dark;
-    /* Paper & Vermilion — dark. Bg #15130F, panel #1E1B17, ink #F2EFEA, line #2E2A25, vermilion #FF5A36 */
+    /* Paper & Ink — dark. Bg #15130F, panel #1E1B17, ink #F2EFEA, line #2E2A25. No orange. */
     --background: 40 17% 7%;
     --foreground: 38 24% 93%;
     --card: 34 13% 10%;
@@ -46,10 +46,10 @@
     --popover-foreground: 38 24% 93%;
     --primary: 38 24% 93%;
     --primary-foreground: 40 17% 7%;
-    --cta: 11 100% 61%;
+    --cta: 38 24% 93%;
     --cta-foreground: 40 17% 7%;
-    --signal: 11 100% 61%;
-    --signal-secondary: 11 40% 16%;
+    --signal: 38 24% 93%;
+    --signal-secondary: 34 12% 17%;
     --secondary: 34 12% 14%;
     --secondary-foreground: 38 24% 93%;
     --muted: 34 12% 13%;
@@ -60,7 +60,7 @@
     --destructive-foreground: 40 17% 7%;
     --border: 33 11% 16%;
     --input: 33 10% 22%;
-    --ring: 11 100% 61%;
+    --ring: 38 24% 93%;
     --scrollbar-thumb: rgba(242, 239, 234, 0.16);
     --scrollbar-thumb-hover: rgba(242, 239, 234, 0.32);
   }
@@ -73,7 +73,7 @@
  *   emerald/green -> ok green   (#1A7F37)
  *   amber/yellow  -> warn ochre (#9A6700)
  *   rose/red      -> error red  (#CF222E)
- *   orange        -> vermilion  (#D9381E)
+ *   orange        -> warm neutral ink (no orange anywhere)
  *   blue/sky/cyan/teal/indigo/violet/purple + greys -> warm neutral ink
  */
 @theme {
@@ -145,17 +145,17 @@
   --color-red-800: #8E1B25;
   --color-red-900: #6A141C;
   --color-red-950: #450D12;
-  --color-orange-50: #FDF1EE;
-  --color-orange-100: #FADCD4;
-  --color-orange-200: #F4B5A5;
-  --color-orange-300: #FF8A6E;
-  --color-orange-400: #FF5A36;
-  --color-orange-500: #E8462A;
-  --color-orange-600: #D9381E;
-  --color-orange-700: #B82E18;
-  --color-orange-800: #922414;
-  --color-orange-900: #6E1B0F;
-  --color-orange-950: #4A1209;
+  --color-orange-50: #F6F5F3;
+  --color-orange-100: #ECEAE6;
+  --color-orange-200: #E4E1DC;
+  --color-orange-300: #CFCAC2;
+  --color-orange-400: #A39E96;
+  --color-orange-500: #7F7A72;
+  --color-orange-600: #5F5B55;
+  --color-orange-700: #4A4640;
+  --color-orange-800: #2E2A25;
+  --color-orange-900: #1E1B17;
+  --color-orange-950: #15130F;
   --color-blue-50: #F6F5F3;
   --color-blue-100: #ECEAE6;
   --color-blue-200: #E4E1DC;

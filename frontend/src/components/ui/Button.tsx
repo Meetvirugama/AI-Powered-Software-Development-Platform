@@ -13,7 +13,7 @@ export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
 }
 
 const VARIANT_CLASSES: Record<ButtonVariant, string> = {
-  cta: 'bg-cta text-cta-foreground border border-cta shadow-[0_1px_0_rgb(255_255_255/0.18)_inset,0_1px_2px_rgb(0_0_0/0.18)] hover:brightness-[0.94] hover:shadow-[0_1px_0_rgb(255_255_255/0.18)_inset,0_4px_12px_-4px_hsl(var(--cta)/0.55)]',
+  cta: 'bg-cta text-cta-foreground border border-cta shadow-[0_1px_0_rgb(255_255_255/0.18)_inset,0_1px_2px_rgb(0_0_0/0.18)] hover:opacity-90 hover:shadow-[0_1px_0_rgb(255_255_255/0.18)_inset,0_4px_12px_-4px_hsl(var(--cta)/0.55)]',
   primary: 'bg-primary text-primary-foreground border border-primary shadow-[0_1px_2px_rgb(0_0_0/0.15)] hover:opacity-90',
   secondary: 'bg-card text-foreground border border-border shadow-[0_1px_2px_rgb(0_0_0/0.05)] hover:bg-accent hover:border-foreground/20',
   ghost: 'bg-transparent text-muted-foreground border border-transparent hover:text-foreground hover:bg-accent/70',

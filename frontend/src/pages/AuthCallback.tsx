@@ -89,7 +89,7 @@ export function AuthCallback() {
             <button
               type="button"
               onClick={() => retrySessionCheck()}
-              className="rounded-md bg-cta px-4 py-2 text-xs font-semibold text-cta-foreground hover:brightness-95 transition-[filter,transform] cursor-pointer min-h-[38px]"
+              className="rounded-md bg-cta px-4 py-2 text-xs font-semibold text-cta-foreground hover:opacity-90 transition-[filter,transform] cursor-pointer min-h-[38px]"
             >
               Retry Check
             </button>

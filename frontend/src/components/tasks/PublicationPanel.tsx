@@ -329,7 +329,7 @@ export function PublicationPanel({
               target="_blank"
               rel="noopener noreferrer"
               data-testid="open-pr-link"
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-md bg-cta text-cta-foreground hover:brightness-95 transition-[filter,transform] shrink-0 self-start sm:self-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring min-h-[38px]"
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-md bg-cta text-cta-foreground hover:opacity-90 transition-[filter,transform] shrink-0 self-start sm:self-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring min-h-[38px]"
             >
               <span>View PR on GitHub</span>
               <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />

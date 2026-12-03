@@ -1,6 +1,6 @@
 ---
 name: MoonLit Design System
-description: Paper & Vermilion. Quiet paper surfaces (#FFFFFF light / #15130F dark), warm ink, one vermilion accent (#D9381E / #FF5A36), calm status colours, Inter for UI and JetBrains Mono for code only.
+description: Paper & Ink. Quiet paper surfaces (#FFFFFF light / #15130F dark), warm ink, no orange or brand accent, calm status colours, soft rounded geometry, Inter for UI and JetBrains Mono for code only.
 colors:
   bg-canvas: "#15130F"
   bg-panel: "#1E1B17"
@@ -12,8 +12,8 @@ colors:
   light-fg-primary: "#111111"
   light-fg-secondary: "#5F5B55"
   light-border-hairline: "#E4E1DC"
-  accent-light: "#D9381E"
-  accent-dark: "#FF5A36"
+  accent-light: "#111111"
+  accent-dark: "#F2EFEA"
   status-ok: "#1A7F37"
   status-warning: "#9A6700"
   status-error: "#CF222E"
@@ -65,7 +65,7 @@ The interface cleanly separates three operating modes:
 
 ## Colors
 
-**Paper & Vermilion.** Mostly paper and ink, one accent, and status colours that are muted rather than neon.
+**Paper & Ink.** Paper and ink only. There is no orange or brand accent; the primary action is solid ink, and status colours are muted rather than neon.
 
 | Role | Light | Dark |
 |---|---|---|
@@ -74,14 +74,14 @@ The interface cleanly separates three operating modes:
 | Ink | `#111111` | `#F2EFEA` |
 | Muted ink | `#5F5B55` | `#A39E96` |
 | Hairline | `#E4E1DC` | `#2E2A25` |
-| Accent (`--cta`, `--signal`, `--ring`) | `#D9381E` (white text, 6.0:1) | `#FF5A36` (ink text) |
+| Primary action (`--cta`, `--signal`, `--ring`) | `#111111` (white text) | `#F2EFEA` (dark text) |
 
-- **One accent only.** Vermilion is for the single primary action on a screen, focus rings and the active-selection marker. Everything else is ink on paper.
+- **No orange.** The single primary action on a screen is solid ink; focus rings and the active-page marker are ink too. The `orange` Tailwind family is remapped to the neutral scale.
 - **Status colours** are remapped in `src/index.css` (`@theme`) so existing Tailwind classes stay calm:
   - `emerald`/`green` map to ok `#1A7F37`.
   - `amber`/`yellow` map to warning `#9A6700`.
   - `rose`/`red` map to error `#CF222E`.
-  - `orange` maps to the vermilion scale.
+  - `orange` maps to the warm neutral scale.
   - `blue`/`sky`/`cyan`/`teal`/`indigo`/`violet`/`purple` and the grey families all map to one warm neutral scale.
   - Use status colour only when it carries a meaning.
 - **No glows or gradients.** Surfaces are flat. Separation comes from hairlines and the panel tint.
@@ -131,15 +131,15 @@ The interface cleanly separates three operating modes:
 
 ## Components
 
-Every interactive primitive exposes five explicit states (`default`, `hover` gated behind `@media (hover: hover) and (pointer: fine)`, `active` tactile `scale: 0.97` with `transition: scale 150ms ease-out`, `:focus-visible` `2px` vermilion ring offset by `2px`, and `disabled` at `45%` opacity with `cursor-not-allowed`):
+Every interactive primitive exposes five explicit states (`default`, `hover` gated behind `@media (hover: hover) and (pointer: fine)`, `active` tactile `scale: 0.97` with `transition: scale 150ms ease-out`, `:focus-visible` `2px` ink ring offset by `2px`, and `disabled` at `45%` opacity with `cursor-not-allowed`):
 
-- **`button-cta`**: Vermilion fill (`--cta`), one per screen, `6px` radius, `36px` standard (`44px` on the Login hero and on mobile). No hover lift; it darkens slightly on hover.
+- **`button-cta`**: Solid ink fill (`--cta`), one per screen, `6px` radius, `36px` standard (`44px` on the Login hero and on mobile). No hover lift; it fades slightly on hover.
 - **`button-primary`**: Ink fill (`--primary`) for strong secondary actions.
 - **`button-secondary`**: Transparent/surface fill with `1px solid var(--border)`, neutral hover (`--accent`). Use this for repeated per-card actions such as *View* and *Ask AI*.
 - **`button-destructive`**: Outlined `#EF4444` / `#DC2626` warning text; always placed opposite primary confirmation controls and requiring deliberate confirmation for destructive task cancellation or revocation.
 - **`badge-status`**: `4px` borderless tinted tag in sentence case ("Pending approval", not `PENDING_APPROVAL`). Sans, `12px`, weight `500`.
 - **`studio-shell`**: Unified workspace frame compressing header height and routing cleanly to all 7 repository studios (`Explorer`, `Chat`, `Explain`, `Bug Hunter`, `Tests`, `Review`, `Tasks`).
-- **`code-frame`**: `1px` bordered container housing file header bar (path, copy action, language badge), monospace gutter with `tabular-nums`, highlighted symbol target line (vermilion accent border indicator), and scrollable `scrollbar-gutter: stable` body.
+- **`code-frame`**: `1px` bordered container housing file header bar (path, copy action, language badge), monospace gutter with `tabular-nums`, highlighted symbol target line (ink border indicator), and scrollable `scrollbar-gutter: stable` body.
 - **`command-palette`**: Single global `⌘K` modal (`@/` cmdk pattern), never duplicated per page, entering from `scale(0.97)` + `opacity: 0`.
 - **`sticky-flow-footer`**: Fixed/sticky bottom action bar placing cancellation left and primary CTA right.
 

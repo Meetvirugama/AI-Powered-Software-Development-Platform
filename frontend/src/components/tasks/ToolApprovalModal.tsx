@@ -287,7 +287,7 @@ function ToolApprovalModalBody({
             type="button"
             disabled={isBusy}
             onClick={handleApprove}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md bg-cta hover:brightness-95 text-cta-foreground text-xs font-semibold cursor-pointer disabled:opacity-50 min-h-[38px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md bg-cta hover:opacity-90 text-cta-foreground text-xs font-semibold cursor-pointer disabled:opacity-50 min-h-[38px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             {approveMutation.isPending || elicitationMutation.isPending ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />

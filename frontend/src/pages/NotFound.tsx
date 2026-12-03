@@ -38,7 +38,7 @@ export function NotFound({ embedded = false }: NotFoundProps) {
         <div className="mt-6 flex flex-col sm:flex-row items-center justify-center gap-3">
           <Link
             to="/app/dashboard"
-            className="inline-flex w-full sm:w-auto items-center justify-center gap-2 rounded-md bg-cta px-4 py-2.5 text-xs font-semibold text-cta-foreground hover:brightness-95 transition-[filter,transform] min-h-[40px]"
+            className="inline-flex w-full sm:w-auto items-center justify-center gap-2 rounded-md bg-cta px-4 py-2.5 text-xs font-semibold text-cta-foreground hover:opacity-90 transition-[filter,transform] min-h-[40px]"
           >
             <Home className="h-4 w-4" aria-hidden="true" />
             Back to Dashboard

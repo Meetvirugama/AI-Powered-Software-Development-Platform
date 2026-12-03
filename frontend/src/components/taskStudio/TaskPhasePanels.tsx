@@ -741,7 +741,7 @@ export const RepositoryTaskPrTab: React.FC<RepositoryTaskPrTabProps> = memo(
               href={draftPR.pr_url}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md bg-cta text-cta-foreground hover:brightness-95 text-xs font-semibold transition-[filter,transform] shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md bg-cta text-cta-foreground hover:opacity-90 text-xs font-semibold transition-[filter,transform] shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               <span>Open on GitHub</span>
               <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
