@@ -127,13 +127,40 @@ class TestDockerfileAndDependencyHardening:
 
         assert "USER appuser" in runtime_section
         assert "USER root" not in runtime_section
+        assert "COPY --chown=appuser:appuser . ." not in runtime_section
+        assert "COPY --chown=appuser:appuser backend ./backend" in runtime_section
+        assert "COPY --chown=appuser:appuser main.py startup.sh requirements.txt ./" in runtime_section
         assert "HEALTHCHECK" in runtime_section
         assert 'ENTRYPOINT ["/app/startup.sh"]' in runtime_section
 
     def test_dockerignore_excludes_secrets_tests_and_caches(self) -> None:
         assert DOCKERIGNORE_PATH.is_file()
         entries = {line.strip() for line in DOCKERIGNORE_PATH.read_text(encoding="utf-8").splitlines() if line.strip() and not line.strip().startswith("#")}
-        for expected in (".git", ".env", ".env.*", "backend/tests/", "frontend/", "node_modules/"):
+        for expected in (
+            ".git",
+            ".env",
+            ".env.*",
+            "**/.env",
+            "**/.env.*",
+            "!**/.env.example",
+            "**/*.pem",
+            "**/*.key",
+            "**/*.db",
+            "**/*.sqlite*",
+            "azure-env-production.json",
+            ".secrets.baseline",
+            ".workspaces/",
+            ".agents/",
+            "run_local.sh",
+            "docker-compose*.yml",
+            "pyproject.toml",
+            "pytest.ini",
+            "Procfile",
+            "vercel.json",
+            "backend/tests/",
+            "frontend/",
+            "node_modules/",
+        ):
             assert expected in entries
 
     def test_production_requirements_exclude_dev_and_scanner_tools(self) -> None:

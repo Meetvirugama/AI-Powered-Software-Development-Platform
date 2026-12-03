@@ -47,9 +47,12 @@ RUN groupadd --gid 10001 appuser && \
 
 WORKDIR /app
 
+ARG APP_COMMIT_SHA=""
+
 COPY --from=builder /opt/venv /opt/venv
 COPY --from=builder --chown=appuser:appuser /opt/models /opt/models
-COPY --chown=appuser:appuser . .
+COPY --chown=appuser:appuser backend ./backend
+COPY --chown=appuser:appuser main.py startup.sh requirements.txt ./
 
 RUN chmod +x /app/startup.sh && \
     mkdir -p /app/.workspaces /opt/hf_cache && \
@@ -61,6 +64,7 @@ ENV PATH="/opt/venv/bin:$PATH" \
     PYTHONPATH="/app/backend:/app" \
     PORT=8000 \
     APP_ENV=production \
+    APP_COMMIT_SHA="${APP_COMMIT_SHA}" \
     HF_HOME=/opt/hf_cache \
     HF_HUB_OFFLINE=1 \
     TRANSFORMERS_OFFLINE=1 \

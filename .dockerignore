@@ -2,14 +2,25 @@
 .git
 .github
 .gitignore
+.gitattributes
 .pre-commit-config.yaml
+.gitleaks.toml
+.secrets.baseline
 
-# Local secrets & database artifacts
+# Local secrets, keys & database artifacts (root and recursive)
 .env
 .env.*
 !.env.example
+**/.env
+**/.env.*
+!**/.env.example
+**/*.pem
+**/*.key
 *.db
+**/*.db
 *.sqlite*
+**/*.sqlite*
+azure-env-production.json
 
 # Python caches & virtual environments
 __pycache__/
@@ -37,10 +48,17 @@ tests/
 azure-deployment-checklist.md
 PR_DESCRIPTION.md
 Dockerfile
-docker-compose.yml
+docker-compose*.yml
 Makefile
+Procfile
+vercel.json
+pyproject.toml
+pytest.ini
+run_local.sh
 
 # Dev-only directories (not needed in container)
+.workspaces/
+.agents/
 PRIVATE_PROJECT_KNOWLEDGE/
 documentation/
 loadtests/
