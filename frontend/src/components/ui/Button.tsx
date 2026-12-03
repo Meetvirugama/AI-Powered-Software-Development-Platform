@@ -13,7 +13,7 @@ export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
 }
 
 const VARIANT_CLASSES: Record<ButtonVariant, string> = {
-  cta: 'bg-cta text-cta-foreground border border-cta hover:opacity-92',
+  cta: 'bg-cta text-cta-foreground border border-cta hover:opacity-90',
   primary: 'bg-primary text-primary-foreground border border-primary hover:opacity-90',
   secondary: 'bg-background text-foreground border border-border hover:bg-accent',
   ghost: 'bg-transparent text-muted-foreground border border-transparent hover:text-foreground hover:bg-accent/70',
@@ -22,13 +22,13 @@ const VARIANT_CLASSES: Record<ButtonVariant, string> = {
 
 const SIZE_CLASSES: Record<ButtonSize, string> = {
   sm: 'h-7 px-2.5 text-xs gap-1.5 rounded-md',
-  md: 'h-9 px-3.5 text-xs sm:text-[13px] gap-2 rounded-md',
-  lg: 'min-h-[44px] px-5 text-sm gap-2 rounded-md',
+  md: 'h-9 px-3.5 text-[13px] gap-2 rounded-md',
+  lg: 'min-h-[44px] px-5 text-[15px] gap-2.5 rounded-md',
   icon: 'h-8 w-8 p-0 rounded-md',
 };
 
 /**
- * Shared accessible button enforcing hairline discipline, tactile feedback, and reduced-motion safety.
+ * Shared accessible button implementing crisp 1px step on hover and tactile press settlement.
  */
 export function Button({
   variant = 'secondary',
@@ -49,8 +49,9 @@ export function Button({
       aria-busy={isLoading || undefined}
       className={cn(
         'inline-flex items-center justify-center font-medium whitespace-nowrap select-none cursor-pointer',
-        'transition-[background-color,border-color,color,opacity,transform] duration-150',
-        'active:scale-[0.98] disabled:opacity-45 disabled:pointer-events-none disabled:active:scale-100',
+        'transition-[background-color,border-color,color,opacity,transform] duration-150 ease-[cubic-bezier(.2,.8,.2,1)]',
+        'hover:-translate-y-px active:translate-y-px active:scale-[0.985]',
+        'disabled:opacity-45 disabled:pointer-events-none disabled:hover:translate-y-0 disabled:active:translate-y-0 disabled:active:scale-100',
         'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring',
         VARIANT_CLASSES[variant],
         SIZE_CLASSES[size],

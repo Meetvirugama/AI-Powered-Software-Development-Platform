@@ -75,7 +75,7 @@ export function ConfirmDialog({
             exit={{ opacity: 0, scale: 0.97, y: 4 }}
             transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md rounded-lg border border-border bg-popover p-5 shadow-2xl"
+            className="w-full max-w-md rounded-lg border border-border bg-popover p-5 shadow-lg"
           >
             <h2 id={titleId} className="text-sm font-semibold text-foreground">
               {title}

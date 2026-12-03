@@ -12,7 +12,7 @@ const TONE_CLASSES: Record<BadgeTone, string> = {
   success: 'border-emerald-600/25 bg-emerald-500/8 text-emerald-700 dark:text-emerald-400',
   warning: 'border-amber-600/25 bg-amber-500/8 text-amber-700 dark:text-amber-400',
   danger: 'border-destructive/25 bg-destructive/8 text-destructive',
-  signal: 'border-sky-600/25 bg-sky-500/8 text-sky-700 dark:text-sky-400',
+  signal: 'border-[var(--signal)]/30 bg-[var(--signal)]/10 text-[var(--signal)]',
 };
 
 /**

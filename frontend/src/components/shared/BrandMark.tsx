@@ -5,8 +5,8 @@ interface BrandMarkProps {
   size?: number;
 }
 
-/** Crisp geometric code-bracket brand glyph shared across login and app shell headers. */
-export function BrandMark({ className, size = 24 }: BrandMarkProps) {
+/** Minimal geometric vertex mark avoiding cliché developer-tool angle brackets. */
+export function BrandMark({ className, size = 22 }: BrandMarkProps) {
   return (
     <svg
       width={size}
@@ -16,30 +16,9 @@ export function BrandMark({ className, size = 24 }: BrandMarkProps) {
       className={cn('shrink-0', className)}
       aria-hidden="true"
     >
-      <rect width="32" height="32" rx="7" className="fill-card stroke-border" />
-      <path
-        d="M12.25 10.5L7.25 16L12.25 21.5"
-        stroke="currentColor"
-        strokeWidth="2.2"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-      <path
-        d="M19.75 10.5L24.75 16L19.75 21.5"
-        stroke="hsl(var(--cta))"
-        strokeWidth="2.2"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-      <line
-        x1="17.2"
-        y1="9.5"
-        x2="14.8"
-        y2="22.5"
-        stroke="hsl(var(--signal))"
-        strokeWidth="1.9"
-        strokeLinecap="round"
-      />
+      <rect width="32" height="32" rx="6" className="fill-card stroke-border" />
+      <rect x="8.5" y="8.5" width="15" height="15" rx="2" stroke="currentColor" strokeWidth="2" />
+      <rect x="18.5" y="18.5" width="5" height="5" fill="hsl(var(--cta))" />
     </svg>
   );
 }

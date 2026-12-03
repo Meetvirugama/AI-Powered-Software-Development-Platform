@@ -1,44 +1,41 @@
 ---
 name: Code Intelligence Design System
-description: High-craft developer telemetry aesthetic pairing Obsidian-Slate OLED Dark and Warm Alabaster Light with IBM Plex Sans, JetBrains Mono Variable, Signal Emerald actions, and Precision Cyan focus/live indicators.
+description: De-slopped engineering workspace built on green-black-bone dark and warm bone-paper light surfaces with IBM Plex Sans, JetBrains Mono Variable, muted mineral sage-forest accent, and hairline geometry.
 colors:
-  bg-canvas: "#09090B"
-  bg-panel: "#111114"
-  bg-surface: "#18181B"
-  fg-primary: "#F4F4F5"
-  fg-secondary: "#A1A1AA"
-  fg-muted: "#71717A"
-  border-hairline: "#27272A"
-  border-strong: "#3F3F46"
-  light-bg-canvas: "#FAFAFA"
+  bg-canvas: "#161C1A"
+  bg-panel: "#1F2725"
+  bg-surface: "#242E2B"
+  fg-primary: "#E3E2DA"
+  fg-secondary: "#9EA59F"
+  border-hairline: "rgba(227, 226, 218, 0.11)"
+  light-bg-canvas: "#F6F6F3"
   light-bg-panel: "#FFFFFF"
-  light-bg-surface: "#F4F4F5"
-  light-fg-primary: "#09090B"
-  light-fg-secondary: "#52525B"
-  light-border-hairline: "#E4E4E7"
-  primary-emerald: "#10B981"
-  primary-emerald-light: "#047857"
-  primary-fg-dark: "#052E16"
-  accent-cyan: "#38BDF8"
-  accent-cyan-light: "#0369A1"
-  status-warning: "#F59E0B"
-  status-error: "#EF4444"
+  light-bg-surface: "#ECECE7"
+  light-fg-primary: "#1A1D1B"
+  light-fg-secondary: "#5C615E"
+  light-border-hairline: "#E0E0DA"
+  accent-mineral: "#9FC7B8"
+  accent-mineral-light: "#1F4E43"
+  accent-ink-dark: "#161C1A"
+  accent-ink-light: "#F7F6F2"
+  status-warning: "#D97706"
+  status-error: "#DC2626"
 typography:
   sans: "IBM Plex Sans"
   mono: "JetBrains Mono Variable"
   display: "IBM Plex Sans"
 rounded:
-  tag: "2px"
-  code: "4px"
+  tag: "4px"
+  code: "6px"
   button: "6px"
   card: "8px"
-  pill: "9999px"
+  panel: "12px"
 spacing:
   unit: "4px"
   gutter: "24px"
-  panel-padding: "20px"
-  header-height: "52px"
-  rail-height: "40px"
+  panel-padding: "24px"
+  header-height: "48px"
+  rail-width: "48px"
 components:
   - button-primary
   - button-secondary
@@ -71,10 +68,10 @@ The interface cleanly separates three operating modes:
 
 ## Colors
 
-The palette follows a strict **92 / 6 / 2** restraint split (preventing neon/cyan overload across dark mode):
-- **92% Monochrome Structure** — Obsidian OLED `#09090B` / `#111113` (Dark default) or crisp White/Alabaster `#FFFFFF` / `#FAFAFA` (Light), separated by subtle `1px` hairlines `#242429` / `#E4E4E7` and neutral hierarchy `#F4F4F5` / `#9F9FA8` (dark) or `#09090B` / `#52525B` (light).
-- **6% Quiet Surfaces** — Secondary interactive hover/selection tint `#18181B` / `#F4F4F5` without loud blue/green fills.
-- **2% Functional Accents** — **Signal Emerald** (`#10B981` with `#052E16` ink on dark; `#047857` with `#FFFFFF` ink on light) exclusively for primary conversion/approval CTAs and verified pass indicators; **Precision Cyan** (`#38BDF8` dark / `#0369A1` light) strictly for `:focus-visible` keyboard rings and thin `2px` active edge indicators (never flood panel backgrounds with cyan tints).
+The palette follows a strict **92 / 6 / 2** restraint split based on **`green-black-bone`** (dark) and warm stone paper (light), eliminating generic cold zinc and competing neon accents:
+- **92% Mineral Monochrome Structure** — Deep mineral forest-obsidian `#161C1A` / `#1F2725` (Dark default) or Warm Stone Paper `#F6F6F3` / `#FFFFFF` (Light), separated by subtle `1px` hairlines (`rgba(227, 226, 218, 0.11)` / `#E0E0DA`) and warm bone ink (`#E3E2DA` dark, `#1A1D1B` light).
+- **6% Quiet Surfaces** — Subtle surface lifts `#242E2B` / `#ECECE7` without blue/cyan tint washes.
+- **2% Single Accent** — **Mineral Celadon-Sage** (`#9FC7B8` with `#161C1A` ink on dark; `#1F4E43` with `#F7F6F2` ink on light) used sparingly for the single primary CTA button, keyboard focus rings, and active selection bars. Zero second accent colors (`#38BDF8` removed), zero violet.
 
 **Strict Palette Prohibitions**:
 - **Zero violet, purple, indigo, or lavender (`#8B5CF6`, `#6366F1`, `#A855F7`)** anywhere in product surfaces, favicons, gradients, or charts.
