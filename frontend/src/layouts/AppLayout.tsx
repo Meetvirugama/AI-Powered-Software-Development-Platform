@@ -356,7 +356,7 @@ function SidebarLink({ to, icon, label, collapsed, onNavigate }: SidebarLinkProp
             {isActive && (
               <motion.span
                 layoutId="sidebar-active-marker"
-                className="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-full bg-cta"
+                className="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-full bg-foreground"
                 transition={{ type: 'spring', stiffness: 520, damping: 40 }}
                 aria-hidden="true"
               />
