@@ -42,6 +42,10 @@ export function applyThemeToDocument(resolved: ResolvedTheme): void {
   } else {
     root.classList.remove('dark');
   }
+  const themeMeta = document.querySelector('meta[name="theme-color"]');
+  if (themeMeta) {
+    themeMeta.setAttribute('content', resolved === 'dark' ? '#09090b' : '#fafafa');
+  }
 }
 
 function persistTheme(preference: ThemePreference): void {
