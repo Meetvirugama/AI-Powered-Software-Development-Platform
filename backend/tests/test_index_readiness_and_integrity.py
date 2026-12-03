@@ -369,7 +369,7 @@ async def test_chunk_inspection_failure_logs_warning_and_fails_closed(
             db.commit()
 
         def fail_chunk_inspection(conn, cursor, statement, parameters, context, executemany):
-            if "SELECT file_id, metadata FROM code_chunks" in statement:
+            if "FROM code_chunks" in statement and "GROUP BY file_id" in statement:
                 raise RuntimeError("simulated code_chunks inspection outage")
 
         indexer = IncrementalIndexer(
