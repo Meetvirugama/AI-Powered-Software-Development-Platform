@@ -8,6 +8,7 @@
 import { apiClient, AI_ANALYSIS_TIMEOUT_MS } from './api';
 import type { ApiError } from '../types/api';
 import type {
+  AutonomousWorkflowStatus,
   CreateIssueFromFindingPayload,
   CreateTaskPayload,
   GitHubIssueItem,
@@ -806,7 +807,7 @@ export const triggerVerification = triggerTaskVerification;
 export interface TaskWorkflowStatusResponse {
   task_id: string;
   workflow_id: string;
-  status: string;
+  status: AutonomousWorkflowStatus;
   current_step?: string | null;
   completed_steps: string[];
   progress_percentage: number | null;
@@ -823,7 +824,7 @@ export interface TaskWorkflowStatusResponse {
 export interface TaskWorkflowAcceptedResponse {
   task_id: string;
   workflow_id: string;
-  status: string;
+  status: AutonomousWorkflowStatus;
   durability_mode: 'NATIVE_TRANSIENT' | 'DBOS_DURABLE' | 'REDIS_WORKER';
   message: string;
   status_url: string;
