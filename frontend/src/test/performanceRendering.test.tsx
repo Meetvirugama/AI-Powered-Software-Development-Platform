@@ -74,4 +74,10 @@ it('mounts only visible row content and preserves the measured scroll footprint'
   update(58, true, 100);
   expect(screen.getByRole('button', { name: 'Row 58' })).toBeInTheDocument();
   expect(screen.getAllByRole('button')).toHaveLength(8);
+  const focused = screen.getByRole('button', { name: 'Row 58' });
+  act(() => focused.focus());
+  update(58, false, 106);
+  expect(focused).toHaveFocus();
+  act(() => focused.blur());
+  expect(screen.queryByRole('button', { name: 'Row 58' })).toBeNull();
 });
