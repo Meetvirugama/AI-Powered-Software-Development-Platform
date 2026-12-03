@@ -236,7 +236,12 @@ export function RepositoryExplainStudio() {
               <button
                 key={lvl}
                 type="button"
-                onClick={() => setExplanationLevel(lvl)}
+                onClick={() => {
+                  setExplanationLevel(lvl);
+                  if (lvl === 'deep_technical') {
+                    setExplainAtDepth(true);
+                  }
+                }}
                 className={cn(
                   'px-2 py-1 text-[11px] font-medium rounded-sm transition-all cursor-pointer',
                   explanationLevel === lvl
@@ -255,7 +260,13 @@ export function RepositoryExplainStudio() {
             <input
               type="checkbox"
               checked={explainAtDepth || explanationLevel === 'deep_technical'}
-              onChange={(e) => setExplainAtDepth(e.target.checked)}
+              onChange={(e) => {
+                const nextChecked = e.target.checked;
+                setExplainAtDepth(nextChecked);
+                if (!nextChecked && explanationLevel === 'deep_technical') {
+                  setExplanationLevel('detailed');
+                }
+              }}
               className="rounded border-border text-[var(--signal)] focus:ring-ring h-3 w-3"
             />
             <span>Explain at Depth (1-Hop)</span>

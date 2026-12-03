@@ -55,6 +55,50 @@ logger = logging.getLogger(__name__)
 router = APIRouter(tags=["analysis"])
 
 
+_TESTABLE_EXTENSIONS = frozenset({".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"})
+
+
+def _is_testable_code_path(path: str) -> bool:
+    low = (path or "").lower()
+    return any(low.endswith(ext) for ext in _TESTABLE_EXTENSIONS)
+
+
+def _is_existing_test_path(path: str) -> bool:
+    low = (path or "").replace("\\", "/").lower()
+    base = low.rsplit("/", 1)[-1]
+    return (
+        base.startswith("test_")
+        or base.endswith("_test.py")
+        or ".test." in base
+        or ".spec." in base
+        or "/tests/" in f"/{low}"
+        or "/__tests__/" in f"/{low}"
+    )
+
+
+def _pick_primary_testable_file(
+    candidates: list[str],
+    requested_framework: str | None = None,
+) -> str | None:
+    """Select the best testable non-test source file from candidate paths."""
+    py_exts = (".py",)
+    js_exts = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs")
+
+    def _matches_fw(p: str) -> bool:
+        low = p.lower()
+        if requested_framework in ("pytest", "unittest"):
+            return low.endswith(py_exts)
+        if requested_framework in ("jest", "vitest"):
+            return low.endswith(js_exts)
+        return _is_testable_code_path(low)
+
+    non_tests = [p for p in candidates if _matches_fw(p) and not _is_existing_test_path(p)]
+    if non_tests:
+        return non_tests[0]
+    any_testable = [p for p in candidates if _matches_fw(p)]
+    return any_testable[0] if any_testable else None
+
+
 def _discover_test_requirements(
     repository_id: UUID,
     payload: TestGenerationRequest,
@@ -62,6 +106,7 @@ def _discover_test_requirements(
     all_repo_files: Any,
     manifest_contents: dict[str, str],
     resolved: Any,
+    extra_file_contents: dict[str, str] | None = None,
 ) -> Any:
     """Query symbols/edges and compute prioritized test requirement gaps."""
     from app.models.code_symbol import CodeSymbol
@@ -79,6 +124,8 @@ def _discover_test_requirements(
         else []
     )
     file_contents = dict(manifest_contents)
+    if extra_file_contents:
+        file_contents.update(extra_file_contents)
     if resolved.target.path and resolved.code_content:
         file_contents[resolved.target.path] = resolved.code_content
 
@@ -113,11 +160,53 @@ async def _execute_generate_tests_pipeline(
     user_id = _request_user_id(request)
     repo = await _owned_repository_async(repository_id, request, db)
 
+    generation_mode = payload.generation_mode or "targeted"
     safe_target_path = require_safe_repo_path(payload.target.path)
-    validate_target_framework_compatibility(safe_target_path, payload.framework)
+    github_source_service = getattr(request.app.state, "github_source_service", None)
+
+    # In full_repository or change_based mode, if the currently viewed file is a non-code/static
+    # file (e.g., README.md or package.json), automatically select a primary testable source file
+    # from changed_files or the repository index instead of failing with 400 UNSUPPORTED_TARGET.
+    if generation_mode == "targeted":
+        validate_target_framework_compatibility(safe_target_path, payload.framework)
+    else:
+        if generation_mode == "change_based" and payload.changed_files:
+            safe_changed: list[str] = []
+            for cf in payload.changed_files:
+                try:
+                    safe_changed.append(require_safe_repo_path(cf))
+                except APIError:
+                    continue
+            payload.changed_files = safe_changed
+        if not _is_testable_code_path(safe_target_path):
+            candidate_paths: list[str] = []
+            if generation_mode == "change_based" and payload.changed_files:
+                candidate_paths.extend(payload.changed_files)
+            if not candidate_paths and hasattr(db, "query") and getattr(db, "_is_mock_db", None) is not True:
+                try:
+                    from app.models.repository_file import RepositoryFile
+
+                    def _load_repo_paths() -> list[str]:
+                        rows = (
+                            db.query(RepositoryFile.path)
+                            .filter(RepositoryFile.repository_id == repository_id)
+                            .order_by(RepositoryFile.path)
+                            .all()
+                        )
+                        return [r.path for r in rows if r.path]
+
+                    candidate_paths.extend(await run_db(db, _load_repo_paths))
+                except Exception:
+                    pass
+            picked = _pick_primary_testable_file(candidate_paths, payload.framework)
+            if picked:
+                safe_target_path = picked
+                payload.target = payload.target.model_copy(
+                    update={"type": "file", "path": picked, "symbol": None, "start_line": None, "end_line": None}
+                )
+        validate_target_framework_compatibility(safe_target_path, payload.framework)
 
     await _stage("retrieving_context", "Resolving target and gathering repository context...")
-    github_source_service = getattr(request.app.state, "github_source_service", None)
     with timer.measure("target_resolution_and_context"):
         explain_compat_req = ExplainCodeRequest(target=payload.target, options=payload.options)
         resolved = await resolve_target_and_build_context_async(
@@ -144,14 +233,14 @@ async def _execute_generate_tests_pipeline(
         )
         from ai.context.token_budget import resolve_constrained_context_budget
         from ai.prompts import load_prompt
+        from ai.services.test_generation_service import LLMTestGenerationOutput
         from app.core.config import get_settings
-        from app.schemas.analysis import TestGenerationResult
 
         settings = get_settings()
         effective_test_budget = resolve_constrained_context_budget(
             requested_context_budget=payload.options.max_context_tokens,
             system_prompt=load_prompt("test_generation_system"),
-            response_schema=TestGenerationResult,
+            response_schema=LLMTestGenerationOutput,
             tpm_budget=getattr(settings, "groq_tpm_budget", None),
             max_output_tokens=getattr(settings, "ai_max_output_tokens", 2048),
             provider=getattr(settings, "ai_primary_provider", None),
@@ -168,6 +257,44 @@ async def _execute_generate_tests_pipeline(
             token_budget=effective_test_budget,
         )
 
+    # For full_repository and change_based modes, load bounded source snippets for additional
+    # testable files so requirement discovery and test synthesis operate across the requested scope.
+    extra_file_contents: dict[str, str] = {}
+    if generation_mode in ("full_repository", "change_based"):
+        scope_paths: list[str] = []
+        if generation_mode == "change_based":
+            scope_paths = [p for p in (payload.changed_files or []) if p != resolved.target.path]
+        else:
+            scope_paths = [
+                f.path
+                for f in all_repo_files
+                if f.path != resolved.target.path
+                and _is_testable_code_path(f.path)
+                and not _is_existing_test_path(f.path)
+            ]
+        if scope_paths and hasattr(db, "query") and getattr(db, "_is_mock_db", None) is not True:
+            try:
+                from app.services.source_resolver import SourceResolver
+
+                resolver = SourceResolver(db, github_source_service=github_source_service)
+                for extra_path in scope_paths[:6]:
+                    try:
+                        extra_res = await resolver.read(
+                            repository_id,
+                            extra_path,
+                            user_id=user_id,
+                            start_line=1,
+                            end_line=200,
+                            allow_github_fallback=True,
+                            preloaded_repo=repo,
+                        )
+                        if extra_res.ok and (extra_res.content or "").strip():
+                            extra_file_contents[extra_res.file_path or extra_path] = extra_res.content or ""
+                    except Exception:
+                        continue
+            except Exception as extra_exc:
+                logger.debug("Failed loading additional scope files: %s", extra_exc)
+
     req_result = None
     with timer.measure("requirement_discovery"):
         try:
@@ -180,9 +307,20 @@ async def _execute_generate_tests_pipeline(
                 all_repo_files,
                 manifest_contents,
                 resolved,
+                extra_file_contents,
             )
         except Exception as req_exc:
             logger.warning(f"Test requirement discovery encountered error: {req_exc}")
+
+    analyzed_files = list(
+        dict.fromkeys(
+            [
+                resolved.target.path,
+                *(req_result.target_files if req_result and req_result.target_files else []),
+                *list(extra_file_contents.keys()),
+            ]
+        )
+    )
 
     resolved_service = service if service is not None else _get_service(request, "test_generation_service", "Test generation")
     method = resolved_service.generate_tests if hasattr(resolved_service, "generate_tests") else resolved_service
@@ -206,6 +344,8 @@ async def _execute_generate_tests_pipeline(
                     "fixtures": list(detection.fixtures),
                     "revision": resolved.revision,
                     "requirements": req_result.prioritized_gaps if req_result else [],
+                    "additional_file_contexts": extra_file_contents,
+                    "analyzed_files": analyzed_files,
                 },
             )
     except APIError as exc:
@@ -328,8 +468,12 @@ async def _execute_generate_tests_pipeline(
             detection=detection,
             default_proposed_path=proposed_test_path,
         )
+        update_fields: dict[str, Any] = {}
+        if not sanitized_result.generation_mode:
+            update_fields["generation_mode"] = generation_mode
+        if not sanitized_result.analyzed_files:
+            update_fields["analyzed_files"] = analyzed_files
         if req_result:
-            update_fields: dict[str, Any] = {}
             if not sanitized_result.requirements:
                 update_fields["requirements"] = req_result.requirements
             if not sanitized_result.quality_report:
@@ -338,8 +482,8 @@ async def _execute_generate_tests_pipeline(
                 update_fields["missing_requirements"] = [
                     r.requirement_id for r in req_result.requirements if r.status in ("MISSING", "BLOCKED")
                 ]
-            if update_fields:
-                sanitized_result = sanitized_result.model_copy(update=update_fields)
+        if update_fields:
+            sanitized_result = sanitized_result.model_copy(update=update_fields)
 
     with timer.measure("execution_and_verification"):
         if payload.run_isolated_execution:

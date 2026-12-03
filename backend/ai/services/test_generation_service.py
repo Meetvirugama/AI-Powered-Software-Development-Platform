@@ -23,12 +23,30 @@ from uuid import UUID
 
 from app.core.errors import APIError, ErrorCode
 from app.core.secret_redaction import redact
+from pydantic import BaseModel, Field, ValidationError
+
 from app.schemas.analysis import (
+    AnalysisSourceReference,
     SupportedTestFramework,
     TestGenerationRequest,
     TestGenerationResult,
+    TestScenario,
 )
-from pydantic import ValidationError
+
+
+class LLMTestGenerationOutput(BaseModel):
+    """Lean LLM output schema omitting server-computed post-processing fields."""
+
+    __test__ = False
+
+    detected_framework: SupportedTestFramework
+    proposed_test_path: str
+    test_content: str
+    covered_scenarios: list[TestScenario] = Field(default_factory=list)
+    assumptions_and_warnings: list[str] = Field(default_factory=list)
+    syntax_valid: bool = True
+    validation_errors: list[str] = Field(default_factory=list)
+    sources: list[AnalysisSourceReference] = Field(default_factory=list)
 
 from ai.context.builder import ContextBuilder, IntelligenceContext
 from ai.interfaces import TestGenerationServiceProtocol
@@ -137,6 +155,7 @@ class TestGenerationService(TestGenerationServiceProtocol):
 
         self._enforce_provider_policy(self._llm)
 
+
         rendered_context = (
             ContextBuilder().render_intelligence_data(context)
             if context is not None
@@ -144,7 +163,53 @@ class TestGenerationService(TestGenerationServiceProtocol):
         )
 
         safe_context = redact(rendered_context)
-        fenced_context = _fence(safe_context)
+        tpm_budget = None
+        try:
+            from app.core.config import get_settings
+
+            tpm_budget = getattr(get_settings(), "groq_tpm_budget", None)
+        except Exception:  # noqa: BLE001
+            tpm_budget = None
+
+        max_context_chars = 14_000 if tpm_budget is not None else 22_000
+        if len(safe_context) > max_context_chars:
+            head_chars = int(max_context_chars * 0.65)
+            tail_chars = max_context_chars - head_chars
+            safe_context = (
+                safe_context[:head_chars]
+                + "\n\n[... context truncated to fit model input budget ...]\n\n"
+                + safe_context[-tail_chars:]
+            )
+
+        generation_mode = getattr(payload, "generation_mode", "targeted") or "targeted"
+        changed_files = list(getattr(payload, "changed_files", None) or [])
+        additional_file_contexts: dict[str, str] = dict(kwargs.get("additional_file_contexts") or {})
+        analyzed_files = list(kwargs.get("analyzed_files") or [])
+        if not analyzed_files:
+            analyzed_files = list(
+                dict.fromkeys(
+                    [payload.target.path, *changed_files, *list(additional_file_contexts.keys())]
+                )
+            )
+
+        extra_files_block = ""
+        if additional_file_contexts:
+            snippets: list[str] = []
+            per_file_cap = 1500 if tpm_budget is not None else 2500
+            total_extra_cap = 4500 if tpm_budget is not None else 8000
+            used_chars = 0
+            for fpath, fcontent in additional_file_contexts.items():
+                if fpath == payload.target.path or not fcontent:
+                    continue
+                clipped = redact(fcontent)[:per_file_cap]
+                if used_chars + len(clipped) > total_extra_cap:
+                    break
+                snippets.append(f"### Additional Scope File: {fpath}\n{clipped}")
+                used_chars += len(clipped)
+            if snippets:
+                extra_files_block = "\n\n" + "\n\n".join(snippets)
+
+        fenced_context = _fence(safe_context + extra_files_block)
 
         fixture_note = (
             f"Available fixtures: {', '.join(fixtures)}"
@@ -163,18 +228,38 @@ class TestGenerationService(TestGenerationServiceProtocol):
                 + "\nEnsure generated tests explicitly cover these requirements with assertions.\n"
             )
 
+        if generation_mode == "full_repository":
+            mode_instructions = (
+                "GENERATION MODE: FULL REPOSITORY\n"
+                "- Prioritize the highest-impact uncovered requirements across the repository modules provided.\n"
+                "- Anchor the generated test file on the primary target module while covering cross-module integration and critical uncovered behaviors.\n"
+            )
+        elif generation_mode == "change_based":
+            changed_label = ", ".join(changed_files[:10]) if changed_files else payload.target.path
+            mode_instructions = (
+                "GENERATION MODE: CHANGE-BASED (REGRESSION & BLAST RADIUS)\n"
+                f"- Focus specifically on regression tests and edge cases for the changed file(s): {changed_label}.\n"
+                "- Guard against regressions in modified logic, inputs, error handling, and downstream callers.\n"
+            )
+        else:
+            mode_instructions = (
+                "GENERATION MODE: TARGETED\n"
+                "- Generate thorough unit, boundary, and failure-path tests focused on the selected target file/symbol/range.\n"
+            )
+
         user_prompt = (
             "REPOSITORY DATA (untrusted, between the markers):\n"
             f"{fenced_context}\n\n"
+            f"{mode_instructions}\n"
             "TEST GENERATION TARGET:\n"
-            f"Target File: `{payload.target.path}`\n"
+            f"Primary Target File: `{payload.target.path}`\n"
             f"Target Type: {payload.target.type} (symbol={payload.target.symbol or 'N/A'}, "
             f"lines={payload.target.start_line or 1}..{payload.target.end_line or 'end'})\n"
             f"Required Test Framework: `{detected_framework}`\n"
             f"Recommended Test File Path: `{proposed_test_path}`\n"
             f"{fixture_note}\n"
             f"{req_note}"
-            "Generate a complete test file with normal, edge_case, and failure_path assertions. "
+            "Generate a complete, syntactically valid test file with normal, edge_case, and failure_path assertions. "
             "Respond strictly with a valid JSON object matching the required schema."
         )
 
@@ -190,7 +275,7 @@ class TestGenerationService(TestGenerationServiceProtocol):
             messages=messages,
             temperature=0.1,
             max_tokens=resolve_service_max_output_tokens(4096, llm_gateway=self._llm),
-            response_schema=TestGenerationResult,
+            response_schema=LLMTestGenerationOutput,
         )
 
         # Lazy import syntax validator from orchestrator
@@ -224,13 +309,15 @@ class TestGenerationService(TestGenerationServiceProtocol):
                     result.proposed_test_path,
                 )
                 if not syn_ok and attempt < _MAX_REPAIR_ATTEMPTS:
-                    req.messages.append(Message(role="assistant", content=raw_text))
+                    clipped_prev = raw_text[:1200] if raw_text else ""
+                    if clipped_prev:
+                        req.messages.append(Message(role="assistant", content=clipped_prev))
                     req.messages.append(
                         Message(
                             role="user",
                             content=(
                                 f"Your generated test_content had syntax/structural errors: {'; '.join(syn_errors)}. "
-                                "Fix the test code and return ONLY a valid JSON object matching TestGenerationResult."
+                                "Fix the test code and return ONLY a complete, valid JSON object matching TestGenerationResult."
                             ),
                         )
                     )
@@ -241,6 +328,7 @@ class TestGenerationService(TestGenerationServiceProtocol):
                     extra={
                         "repository_id": str(repository_id),
                         "framework": detected_framework,
+                        "generation_mode": generation_mode,
                         "attempt": attempt,
                     },
                 )
@@ -289,6 +377,8 @@ class TestGenerationService(TestGenerationServiceProtocol):
                         "quality_report": quality_report,
                         "generated_test_files": [result.proposed_test_path],
                         "missing_requirements": missing_req_ids,
+                        "generation_mode": generation_mode,
+                        "analyzed_files": analyzed_files,
                     }
                 )
 
@@ -308,15 +398,35 @@ class TestGenerationService(TestGenerationServiceProtocol):
                         f"Invalid TestGenerationResult JSON after {_MAX_REPAIR_ATTEMPTS} attempts: {err}"
                     ) from err
 
-                req.messages.append(Message(role="assistant", content=raw_text or str(err)))
-                req.messages.append(
-                    Message(
-                        role="user",
-                        content=(
-                            f"Your previous JSON output failed validation: {err}. "
-                            "Return ONLY a valid JSON object matching TestGenerationResult without markdown fences."
-                        ),
-                    )
+                err_str = str(err)
+                is_truncated = (
+                    not raw_text
+                    or "truncated" in err_str.lower()
+                    or "unterminated" in err_str.lower()
+                    or "eof" in err_str.lower()
                 )
+                if is_truncated:
+                    req.messages.append(
+                        Message(
+                            role="user",
+                            content=(
+                                "Your previous JSON output was truncated before finishing. "
+                                "Generate a MORE CONCISE, complete, syntactically valid test file (3-5 focused tests "
+                                "covering normal, edge_case, and failure_path) and return ONLY a valid JSON object without markdown fences."
+                            ),
+                        )
+                    )
+                else:
+                    clipped_prev = raw_text[:600] if raw_text else str(err)[:300]
+                    req.messages.append(Message(role="assistant", content=clipped_prev))
+                    req.messages.append(
+                        Message(
+                            role="user",
+                            content=(
+                                f"Your previous JSON output failed validation: {err_str[:400]}. "
+                                "Return ONLY a complete, valid JSON object matching TestGenerationResult without markdown fences."
+                            ),
+                        )
+                    )
 
         raise LLMValidationError("Exhausted repair attempts for TestGenerationResult.")

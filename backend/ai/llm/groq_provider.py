@@ -799,9 +799,16 @@ class GroqProvider(LLMProvider):
 
         choice = choices[0]
         msg = choice.get("message", {})
+        finish_reason = choice.get("finish_reason")
         content = msg.get("content") or ""
         if not content and msg.get("reasoning"):
-            content = msg.get("reasoning") or ""
+            reasoning_text = msg.get("reasoning") or ""
+            # When a structured JSON schema is expected and reasoning exhausted max_tokens
+            # (empty content + finish_reason == "length"), do not substitute prose reasoning
+            # as content unless it actually contains a JSON object; let the length-truncation
+            # guard below raise LLMValidationError with empty raw_response so repair recovers cleanly.
+            if schema is None or finish_reason != "length" or ("{" in reasoning_text and "}" in reasoning_text):
+                content = reasoning_text
 
         raw_tool_calls = msg.get("tool_calls", [])
         tool_calls: list[LLMToolCall] = []
@@ -825,7 +832,6 @@ class GroqProvider(LLMProvider):
             )
 
         usage = data.get("usage", {})
-        finish_reason = choice.get("finish_reason")
 
         if not content and not tool_calls:
             if finish_reason == "length" and schema is not None:
