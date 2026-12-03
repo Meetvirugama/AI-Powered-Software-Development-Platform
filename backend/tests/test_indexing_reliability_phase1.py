@@ -14,7 +14,7 @@ from sqlalchemy import create_engine, event, text
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from ai.embeddings.client import EmbeddingProfile
+from ai.embeddings.client import EmbeddingProfile, InvalidRequestError
 from app.core.database import Base
 from app.models.github_installation import GitHubInstallation
 from app.models.repository import Repository, SyncStatus
@@ -81,8 +81,8 @@ class _FakeEmbeddingService:
         if self.fail_all_exc is not None:
             raise self.fail_all_exc
         if self.fail_substring and any(self.fail_substring in t for t in texts):
-            raise self.fail_substring_exc or RuntimeError(
-                "HTTP 429 Too Many Requests: rate limit exceeded"
+            raise self.fail_substring_exc or InvalidRequestError(
+                "Malformed input payload for target file"
             )
         return [_deterministic_vec(float(i + 1)) for i in range(len(texts))]
 
@@ -370,7 +370,7 @@ async def test_phase1_partial_embedding_failure_persists_valid_only_and_fails_sy
         scanned = _scan_dir(repo_dir, files)
         embedder = _FakeEmbeddingService(
             fail_substring="broken_embed_target",
-            fail_substring_exc=RuntimeError("HTTP 429 Too Many Requests: upstream exhausted"),
+            fail_substring_exc=InvalidRequestError("Malformed input payload for broken_embed_target"),
         )
         indexer = IncrementalIndexer(db_session=session_factory, embedding_service=embedder)
 

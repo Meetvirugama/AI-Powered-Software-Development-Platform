@@ -335,7 +335,11 @@ def test_cross_file_batch_indexing_and_progress_callback(
     assert len(embed_calls) == 3
     assert stats["indexed"] == 12
     assert stats["chunks_embedded"] >= 12
-    assert len(progress_events) == 3
+    batch_completed_events = [
+        e for e in progress_events if e.get("substage") == "db_persistence_completed"
+    ]
+    assert len(batch_completed_events) == 3
+    assert len(progress_events) >= 3
     assert progress_events[-1]["current_file_index"] == 12
     assert progress_events[-1]["files_scanned"] == 12
 

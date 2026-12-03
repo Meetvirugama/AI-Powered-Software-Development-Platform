@@ -146,6 +146,14 @@ async def _publish_sync_progress(
         else:
             progress_pct = 0
 
+        substage = raw_stats.get("substage")
+        batch_index = raw_stats.get("batch_index")
+        total_batches = raw_stats.get("total_batches")
+        batch_label = (
+            f" (batch {batch_index}/{total_batches})"
+            if batch_index is not None and total_batches
+            else ""
+        )
         message = raw_stats.get("message")
         if not message:
             if stage == SyncJobStage.CLONING.value:
@@ -153,11 +161,34 @@ async def _publish_sync_progress(
             elif stage == SyncJobStage.SCANNING.value:
                 message = "Scanning repository files…"
             elif stage == SyncJobStage.INDEXING.value:
-                message = (
-                    f"Indexing {files_processed} / {files_total} files…"
-                    if files_total > 0
-                    else "Indexing repository files and embeddings…"
-                )
+                if substage == "files_prepared":
+                    message = f"Prepared files{batch_label}…"
+                elif substage == "chunks_generated":
+                    gen_chunks = int(raw_stats.get("chunks_generated") or 0)
+                    message = f"Generated {gen_chunks} code chunks{batch_label}…"
+                elif substage == "embedding_batch_started":
+                    emb_chunks = int(raw_stats.get("embedding_batch_chunks") or 0)
+                    message = (
+                        f"Embedding {emb_chunks} chunks{batch_label}…"
+                        if emb_chunks > 0
+                        else f"Embedding code chunks{batch_label}…"
+                    )
+                elif substage == "embedding_batch_completed":
+                    message = f"Embedded {chunks_embedded} code chunks{batch_label}…"
+                elif substage == "db_persistence_started":
+                    message = f"Persisting indexed chunks to database{batch_label}…"
+                elif substage == "db_persistence_completed":
+                    message = (
+                        f"Persisted {files_processed} / {files_total} files…"
+                        if files_total > 0
+                        else f"Persisted batch{batch_label}…"
+                    )
+                else:
+                    message = (
+                        f"Indexing {files_processed} / {files_total} files…"
+                        if files_total > 0
+                        else "Indexing repository files and embeddings…"
+                    )
             elif stage == SyncJobStage.FINALIZING.value:
                 message = "Finalizing repository index…"
 
@@ -908,6 +939,9 @@ async def process_sync_job(
             indexer = IncrementalIndexer(
                 db_session=AsyncSessionLocal,
                 embedding_service=embedding_service,
+                pipeline_prefetch_batches=int(
+                    getattr(settings, "indexer_pipeline_prefetch_batches", 2)
+                ),
             )
 
             async def _on_indexer_progress(progress_payload: dict[str, Any]) -> None:
@@ -933,17 +967,60 @@ async def process_sync_job(
                     timeout=max_index_timeout,
                 )
         except TimeoutError as timeout_exc:
+            diag = (
+                indexer.get_stage_diagnostics()
+                if "indexer" in locals() and hasattr(indexer, "get_stage_diagnostics")
+                else {
+                    "current_stage": "indexing",
+                    "stage_timings_ms": {},
+                    "stage_failures": {},
+                    "error_classification": None,
+                }
+            )
+            failed_stage = str(diag.get("current_stage") or "indexing")
+            stage_timings = dict(diag.get("stage_timings_ms") or {})
+            stage_failures = dict(diag.get("stage_failures") or {})
+            stage_failures[failed_stage] = stage_failures.get(failed_stage, 0) + 1
+            if failed_stage == "embed":
+                stage_detail = (
+                    "during stage 'embed' (embedding code chunks). "
+                    "Check Jina API latency/quota or click Sync to retry."
+                )
+            elif failed_stage in {
+                "db_load_state",
+                "reusable_vector_lookup",
+                "db_persist",
+                "db_commit",
+                "verify_chunks",
+            }:
+                stage_detail = (
+                    f"during stage '{failed_stage}' (database query/persistence). "
+                    "Check database health or click Sync to retry."
+                )
+            elif failed_stage in {"file_prepare", "file_read", "parse_extract", "chunk"}:
+                stage_detail = (
+                    f"during stage '{failed_stage}' (file scanning/parsing/chunking). "
+                    "Click Sync to retry."
+                )
+            else:
+                stage_detail = f"during stage '{failed_stage}'. Click Sync to retry."
             logger.error(
                 "sync_worker_indexing_timeout",
                 extra={
                     "job_id": str(job_id),
                     "repo_id": str(repository_id),
                     "timeout_s": max_index_timeout,
+                    "failed_stage": failed_stage,
+                    "stage_timings_ms": stage_timings,
+                    "stage_failures": stage_failures,
                 },
             )
-            raise RuntimeError(
-                f"Indexing timed out after {int(max_index_timeout)}s while embedding code chunks. "
-                "Verify your JINA_API_KEY quota or click Sync to retry."
+            raise IndexingError(
+                f"Indexing timed out after {int(max_index_timeout)}s {stage_detail}",
+                stage=failed_stage,
+                error_classification="timeout",
+                stage_timings_ms=stage_timings,
+                stage_failures=stage_failures,
             ) from timeout_exc
         finally:
             await embedding_service.aclose()
@@ -1132,9 +1209,21 @@ async def process_sync_job(
         )
         raise
     except Exception as exc:
+        failed_stage = getattr(exc, "stage", None)
+        error_classification = getattr(exc, "error_classification", None)
+        exc_stage_timings = getattr(exc, "stage_timings_ms", None)
+        exc_stage_failures = getattr(exc, "stage_failures", None)
         logger.exception(
             "sync_worker_job_failed",
-            extra={"job_id": str(job_id), "error": str(exc), "worker_id": assigned_worker},
+            extra={
+                "job_id": str(job_id),
+                "error": str(exc),
+                "worker_id": assigned_worker,
+                "failed_stage": failed_stage,
+                "error_classification": error_classification,
+                "stage_timings_ms": exc_stage_timings,
+                "stage_failures": exc_stage_failures,
+            },
         )
         user_error = _user_facing_error(exc)
         exc_stats = getattr(exc, "stats", None)
@@ -1172,6 +1261,14 @@ async def process_sync_job(
                         )
                     elif isinstance(job.stats, dict):
                         failure_stats = {**job.stats, **failure_stats}
+                    if failed_stage:
+                        failure_stats["failed_stage"] = failed_stage
+                    if error_classification:
+                        failure_stats["error_classification"] = error_classification
+                    if isinstance(exc_stage_timings, dict) and exc_stage_timings:
+                        failure_stats["stage_timings_ms"] = dict(exc_stage_timings)
+                    if isinstance(exc_stage_failures, dict) and exc_stage_failures:
+                        failure_stats["stage_failures"] = dict(exc_stage_failures)
 
                     job.status = SyncJobStatus.FAILED
                     job.stage = SyncJobStage.FAILED.value
@@ -1597,6 +1694,280 @@ async def sync_worker_loop(
     except Exception as sweep_init_exc:
         logger.debug("sync_worker_sweep_task_init_warning", extra={"error": str(sweep_init_exc)})
 
+    max_concurrent_jobs = max(1, int(getattr(settings, "sync_worker_max_concurrent_jobs", 2)))
+    job_semaphore = asyncio.Semaphore(max_concurrent_jobs)
+    active_job_tasks: set[asyncio.Task[None]] = set()
+    active_job_ids: set[str] = set()
+
+    async def _handle_dequeued_job(raw_data: Any) -> None:
+        decoded = raw_data.decode("utf-8") if isinstance(raw_data, bytes) else str(raw_data)
+        payload: dict[str, Any] = {}
+        processing_item: Any = raw_data
+        success = False
+        is_busy = False
+        tracked_job_id: str | None = None
+        try:
+            payload = json.loads(decoded)
+            not_before = payload.get("not_before")
+            if not_before is not None and time.time() < float(not_before):
+                # Job is delayed / in backoff; re-enqueue to sync_jobs and remove from processing
+                if hasattr(redis, "rpush"):
+                    await redis.rpush("sync_jobs", decoded)
+                if hasattr(redis, "lrem"):
+                    await redis.lrem("sync_jobs:processing", 1, raw_data)
+                await asyncio.sleep(0.5)
+                return
+
+            # Stamp claimed_at onto the processing payload so lease-expiry sweeps
+            # can measure claim age accurately even before DB updates.
+            if hasattr(redis, "lpush") and hasattr(redis, "lrem"):
+                is_unconfigured_mock_lpush = (
+                    hasattr(redis, "_mock_children") and "lpush" not in redis._mock_children
+                )
+                if not is_unconfigured_mock_lpush:
+                    try:
+                        payload["claimed_at"] = time.time()
+                        stamped_raw = json.dumps(payload)
+                        lpush_res = redis.lpush("sync_jobs:processing", stamped_raw)
+                        if asyncio.iscoroutine(lpush_res):
+                            await lpush_res
+                        lrem_res = redis.lrem("sync_jobs:processing", 1, raw_data)
+                        if asyncio.iscoroutine(lrem_res):
+                            await lrem_res
+                        processing_item = stamped_raw
+                    except Exception as stamp_exc:
+                        logger.debug(
+                            "sync_worker_claim_stamp_skipped",
+                            extra={"error": str(stamp_exc)},
+                        )
+                        processing_item = raw_data
+
+            job_id = UUID(payload["job_id"])
+            repo_id = UUID(payload["repository_id"])
+            user_id = UUID(payload["user_id"])
+            attempt_count = int(payload.get("attempt_count", 1))
+            target_commit = payload.get("target_commit_sha") or payload.get("commit_sha")
+            force_flag = bool(payload.get("force", False))
+
+            tracked_job_id = str(job_id)
+            active_job_ids.add(tracked_job_id)
+            _update_worker_state(local_worker_state, active_jobs=len(active_job_ids))
+
+            logger.info(
+                "sync_worker_dequeued_job",
+                extra={
+                    "job_id": str(job_id),
+                    "repo_id": str(repo_id),
+                    "attempt": attempt_count,
+                    "active_jobs": len(active_job_ids),
+                    "max_concurrent_jobs": max_concurrent_jobs,
+                },
+            )
+
+            success = await process_sync_job(
+                job_id=job_id,
+                repository_id=repo_id,
+                user_id=user_id,
+                github_service=gh_service,
+                worker_id=assigned_worker,
+                attempt_count=attempt_count,
+                target_commit_sha=target_commit,
+                force=force_flag,
+                redis_client=redis,
+                worker_state=local_worker_state,
+            )
+        except RepositoryBusyError as busy_exc:
+            logger.warning(
+                "sync_worker_repository_busy_delaying",
+                extra={
+                    "repo_id": payload.get("repository_id"),
+                    "job_id": payload.get("job_id"),
+                    "error": str(busy_exc),
+                },
+            )
+            is_busy = True
+            success = False
+        except asyncio.CancelledError:
+            raise
+        except Exception as proc_exc:
+            logger.error(
+                "sync_worker_job_processing_uncaught_error",
+                extra={"error": str(proc_exc), "worker_id": assigned_worker},
+            )
+            success = False
+        finally:
+            if tracked_job_id is not None:
+                active_job_ids.discard(tracked_job_id)
+                _update_worker_state(
+                    local_worker_state,
+                    active_jobs=len(active_job_ids),
+                    state="processing" if active_job_ids else "idle",
+                )
+            job_semaphore.release()
+
+        if success:
+            # Clean completion: remove from processing list
+            if hasattr(redis, "lrem"):
+                try:
+                    await redis.lrem("sync_jobs:processing", 1, processing_item)
+                except Exception as lrem_exc:
+                    logger.warning(
+                        "sync_worker_ack_lrem_warning", extra={"error": str(lrem_exc)}
+                    )
+        elif is_busy and payload:
+            # Repository-lock conflict: re-enqueue with delay WITHOUT incrementing attempt_count
+            payload.pop("claimed_at", None)
+            payload["not_before"] = time.time() + 10.0
+            busy_payload = json.dumps(payload)
+            if hasattr(redis, "rpush"):
+                try:
+                    await redis.rpush("sync_jobs", busy_payload)
+                except Exception as rpush_exc:
+                    logger.warning(
+                        "sync_worker_busy_rpush_warning",
+                        extra={"error": str(rpush_exc)},
+                    )
+            if hasattr(redis, "lrem"):
+                try:
+                    await redis.lrem("sync_jobs:processing", 1, processing_item)
+                except Exception as lrem_exc:
+                    logger.warning(
+                        "sync_worker_ack_lrem_warning", extra={"error": str(lrem_exc)}
+                    )
+        elif payload:
+            # Real sync failure: check retry budget
+            cur_attempt = int(payload.get("attempt_count", 1))
+            max_retries = int(getattr(settings, "sync_worker_max_retries", 3))
+
+            if cur_attempt < max_retries:
+                # Reset DB job status to QUEUED before re-enqueueing so attempt >= 2 passes atomic claim
+                should_requeue_retry = True
+                try:
+                    with SessionLocal() as retry_db:
+                        if "job_id" in payload:
+                            retry_job = retry_db.get(SyncJob, UUID(payload["job_id"]))
+                            if retry_job is not None:
+                                is_superseded_retry = (
+                                    retry_job.status == SyncJobStatus.COMPLETED
+                                    or (
+                                        retry_job.status == SyncJobStatus.FAILED
+                                        and "superseded"
+                                        in (
+                                            getattr(retry_job, "error_message", None) or ""
+                                        ).lower()
+                                    )
+                                    or _has_newer_active_sync_job(
+                                        retry_db, retry_job.repository_id, retry_job
+                                    )
+                                )
+                                if is_superseded_retry:
+                                    should_requeue_retry = False
+                                else:
+                                    retry_job.status = SyncJobStatus.QUEUED
+                                    retry_job.stage = SyncJobStage.QUEUED.value
+                                    retry_job.finished_at = None
+                                    retry_db.commit()
+                except Exception as retry_db_exc:
+                    logger.warning(
+                        "sync_job_retry_status_reset_warning",
+                        extra={
+                            "job_id": payload.get("job_id"),
+                            "error": str(retry_db_exc),
+                        },
+                    )
+
+                if not should_requeue_retry:
+                    logger.info(
+                        "sync_job_retry_skipped_superseded",
+                        extra={"job_id": payload.get("job_id")},
+                    )
+                    if hasattr(redis, "lrem"):
+                        await redis.lrem("sync_jobs:processing", 1, processing_item)
+                else:
+                    payload.pop("claimed_at", None)
+                    payload["attempt_count"] = cur_attempt + 1
+                    base_delay = float(
+                        getattr(settings, "sync_worker_retry_base_delay_seconds", 2.0)
+                    )
+                    delay = min(
+                        60.0,
+                        base_delay * (2 ** (cur_attempt - 1)) + random.uniform(0.1, 0.5),
+                    )
+                    payload["not_before"] = time.time() + delay
+
+                    logger.warning(
+                        "sync_job_retry_scheduled",
+                        extra={
+                            "job_id": payload.get("job_id"),
+                            "next_attempt": cur_attempt + 1,
+                            "delay_seconds": round(delay, 2),
+                        },
+                    )
+                    # Re-enqueue retry BEFORE acknowledging from processing
+                    retry_payload = json.dumps(payload)
+                    if hasattr(redis, "rpush"):
+                        await redis.rpush("sync_jobs", retry_payload)
+                    if hasattr(redis, "lrem"):
+                        await redis.lrem("sync_jobs:processing", 1, processing_item)
+            else:
+                # Retries exhausted -> Dead Letter Queue
+                payload.pop("claimed_at", None)
+                payload["failed_at"] = datetime.now(timezone.utc).isoformat()
+                payload["exhausted_attempts"] = cur_attempt
+                dlq_payload = json.dumps(payload)
+                if hasattr(redis, "rpush"):
+                    await redis.rpush("sync_jobs:dead_letter", dlq_payload)
+                if hasattr(redis, "lrem"):
+                    await redis.lrem("sync_jobs:processing", 1, processing_item)
+
+                # Mark SyncJob as FAILED in DB when dead-lettered
+                try:
+                    with SessionLocal() as db:
+                        if "job_id" in payload:
+                            failed_job = db.get(SyncJob, UUID(payload["job_id"]))
+                            if failed_job:
+                                superseded_dlq = (
+                                    failed_job.status == SyncJobStatus.COMPLETED
+                                    or (
+                                        failed_job.status == SyncJobStatus.FAILED
+                                        and "superseded"
+                                        in (
+                                            getattr(failed_job, "error_message", None) or ""
+                                        ).lower()
+                                    )
+                                    or _has_newer_active_sync_job(
+                                        db, failed_job.repository_id, failed_job
+                                    )
+                                )
+                                if not superseded_dlq:
+                                    failed_job.status = SyncJobStatus.FAILED
+                                    failed_job.stage = SyncJobStage.FAILED.value
+                                    failed_job.finished_at = datetime.now(timezone.utc)
+                                    failed_job.error_message = failed_job.error_message or (
+                                        f"Sync failed after {cur_attempt} attempts."
+                                    )
+                                    failed_repo = db.get(Repository, failed_job.repository_id)
+                                    if (
+                                        failed_repo
+                                        and getattr(failed_repo, "sync_status", None)
+                                        == SyncStatus.SYNCING
+                                    ):
+                                        failed_repo.sync_status = SyncStatus.FAILED
+                                    db.commit()
+                except Exception as db_err:
+                    logger.warning(
+                        "sync_job_db_status_failed_warning",
+                        extra={"error": str(db_err)},
+                    )
+
+                logger.error(
+                    "sync_job_moved_to_dead_letter",
+                    extra={
+                        "job_id": payload.get("job_id"),
+                        "exhausted_attempts": cur_attempt,
+                    },
+                )
+
     try:
         while True:
             if stop_event is not None and stop_event.is_set():
@@ -1605,7 +1976,20 @@ async def sync_worker_loop(
                 )
                 break
 
+            slot_acquired = False
             try:
+                # Acquire a concurrency slot BEFORE dequeueing so jobs stay in sync_jobs
+                # (rather than aging out in sync_jobs:processing) when all slots are busy.
+                await job_semaphore.acquire()
+                slot_acquired = True
+                if stop_event is not None and stop_event.is_set():
+                    job_semaphore.release()
+                    slot_acquired = False
+                    logger.info(
+                        "sync_worker_loop_stopping_on_event", extra={"worker_id": assigned_worker}
+                    )
+                    break
+
                 # Dequeue with reliable hand-off (prefer modern BLMOVE with test fallback)
                 raw_data = None
                 try:
@@ -1658,277 +2042,27 @@ async def sync_worker_loop(
                         await asyncio.sleep(2.0)
 
                 if raw_data:
-                    decoded = (
-                        raw_data.decode("utf-8") if isinstance(raw_data, bytes) else str(raw_data)
-                    )
-                    payload: dict[str, Any] = {}
-                    processing_item: Any = raw_data
-                    success = False
-                    is_busy = False
-                    try:
-                        payload = json.loads(decoded)
-                        not_before = payload.get("not_before")
-                        if not_before is not None and time.time() < float(not_before):
-                            # Job is delayed / in backoff; re-enqueue to sync_jobs and remove from processing
-                            if hasattr(redis, "rpush"):
-                                await redis.rpush("sync_jobs", decoded)
-                            if hasattr(redis, "lrem"):
-                                await redis.lrem("sync_jobs:processing", 1, raw_data)
-                            await asyncio.sleep(0.5)
-                            continue
-
-                        # Stamp claimed_at onto the processing payload so lease-expiry sweeps
-                        # can measure claim age accurately even before DB updates.
-                        if hasattr(redis, "lpush") and hasattr(redis, "lrem"):
-                            is_unconfigured_mock_lpush = (
-                                hasattr(redis, "_mock_children")
-                                and "lpush" not in redis._mock_children
-                            )
-                            if not is_unconfigured_mock_lpush:
-                                try:
-                                    payload["claimed_at"] = time.time()
-                                    stamped_raw = json.dumps(payload)
-                                    lpush_res = redis.lpush("sync_jobs:processing", stamped_raw)
-                                    if asyncio.iscoroutine(lpush_res):
-                                        await lpush_res
-                                    lrem_res = redis.lrem("sync_jobs:processing", 1, raw_data)
-                                    if asyncio.iscoroutine(lrem_res):
-                                        await lrem_res
-                                    processing_item = stamped_raw
-                                except Exception as stamp_exc:
-                                    logger.debug(
-                                        "sync_worker_claim_stamp_skipped",
-                                        extra={"error": str(stamp_exc)},
-                                    )
-                                    processing_item = raw_data
-
-                        job_id = UUID(payload["job_id"])
-                        repo_id = UUID(payload["repository_id"])
-                        user_id = UUID(payload["user_id"])
-                        attempt_count = int(payload.get("attempt_count", 1))
-                        target_commit = payload.get("target_commit_sha") or payload.get(
-                            "commit_sha"
-                        )
-                        force_flag = bool(payload.get("force", False))
-
-                        logger.info(
-                            "sync_worker_dequeued_job",
-                            extra={
-                                "job_id": str(job_id),
-                                "repo_id": str(repo_id),
-                                "attempt": attempt_count,
-                            },
-                        )
-
-                        success = await process_sync_job(
-                            job_id=job_id,
-                            repository_id=repo_id,
-                            user_id=user_id,
-                            github_service=gh_service,
-                            worker_id=assigned_worker,
-                            attempt_count=attempt_count,
-                            target_commit_sha=target_commit,
-                            force=force_flag,
-                            redis_client=redis,
-                            worker_state=local_worker_state,
-                        )
-                    except RepositoryBusyError as busy_exc:
-                        logger.warning(
-                            "sync_worker_repository_busy_delaying",
-                            extra={
-                                "repo_id": payload.get("repository_id"),
-                                "job_id": payload.get("job_id"),
-                                "error": str(busy_exc),
-                            },
-                        )
-                        is_busy = True
-                        success = False
-                    except asyncio.CancelledError:
-                        raise
-                    except Exception as proc_exc:
-                        logger.error(
-                            "sync_worker_job_processing_uncaught_error",
-                            extra={"error": str(proc_exc), "worker_id": assigned_worker},
-                        )
-                        success = False
-
-                    if success:
-                        # Clean completion: remove from processing list
-                        if hasattr(redis, "lrem"):
-                            try:
-                                await redis.lrem("sync_jobs:processing", 1, processing_item)
-                            except Exception as lrem_exc:
-                                logger.warning(
-                                    "sync_worker_ack_lrem_warning", extra={"error": str(lrem_exc)}
-                                )
-                    elif is_busy and payload:
-                        # Repository-lock conflict: re-enqueue with delay WITHOUT incrementing attempt_count
-                        payload.pop("claimed_at", None)
-                        payload["not_before"] = time.time() + 10.0
-                        busy_payload = json.dumps(payload)
-                        if hasattr(redis, "rpush"):
-                            try:
-                                await redis.rpush("sync_jobs", busy_payload)
-                            except Exception as rpush_exc:
-                                logger.warning(
-                                    "sync_worker_busy_rpush_warning",
-                                    extra={"error": str(rpush_exc)},
-                                )
-                        if hasattr(redis, "lrem"):
-                            try:
-                                await redis.lrem("sync_jobs:processing", 1, processing_item)
-                            except Exception as lrem_exc:
-                                logger.warning(
-                                    "sync_worker_ack_lrem_warning", extra={"error": str(lrem_exc)}
-                                )
-                    elif payload:
-                        # Real sync failure: check retry budget
-                        cur_attempt = int(payload.get("attempt_count", 1))
-                        max_retries = int(getattr(settings, "sync_worker_max_retries", 3))
-
-                        if cur_attempt < max_retries:
-                            # Reset DB job status to QUEUED before re-enqueueing so attempt >= 2 passes atomic claim
-                            should_requeue_retry = True
-                            try:
-                                with SessionLocal() as retry_db:
-                                    if "job_id" in payload:
-                                        retry_job = retry_db.get(SyncJob, UUID(payload["job_id"]))
-                                        if retry_job is not None:
-                                            is_superseded_retry = (
-                                                retry_job.status == SyncJobStatus.COMPLETED
-                                                or (
-                                                    retry_job.status == SyncJobStatus.FAILED
-                                                    and "superseded"
-                                                    in (
-                                                        getattr(retry_job, "error_message", None)
-                                                        or ""
-                                                    ).lower()
-                                                )
-                                                or _has_newer_active_sync_job(
-                                                    retry_db, retry_job.repository_id, retry_job
-                                                )
-                                            )
-                                            if is_superseded_retry:
-                                                should_requeue_retry = False
-                                            else:
-                                                retry_job.status = SyncJobStatus.QUEUED
-                                                retry_job.stage = SyncJobStage.QUEUED.value
-                                                retry_job.finished_at = None
-                                                retry_db.commit()
-                            except Exception as retry_db_exc:
-                                logger.warning(
-                                    "sync_job_retry_status_reset_warning",
-                                    extra={
-                                        "job_id": payload.get("job_id"),
-                                        "error": str(retry_db_exc),
-                                    },
-                                )
-
-                            if not should_requeue_retry:
-                                logger.info(
-                                    "sync_job_retry_skipped_superseded",
-                                    extra={"job_id": payload.get("job_id")},
-                                )
-                                if hasattr(redis, "lrem"):
-                                    await redis.lrem("sync_jobs:processing", 1, processing_item)
-                            else:
-                                payload.pop("claimed_at", None)
-                                payload["attempt_count"] = cur_attempt + 1
-                                base_delay = float(
-                                    getattr(settings, "sync_worker_retry_base_delay_seconds", 2.0)
-                                )
-                                delay = min(
-                                    60.0,
-                                    base_delay * (2 ** (cur_attempt - 1))
-                                    + random.uniform(0.1, 0.5),
-                                )
-                                payload["not_before"] = time.time() + delay
-
-                                logger.warning(
-                                    "sync_job_retry_scheduled",
-                                    extra={
-                                        "job_id": payload.get("job_id"),
-                                        "next_attempt": cur_attempt + 1,
-                                        "delay_seconds": round(delay, 2),
-                                    },
-                                )
-                                # Re-enqueue retry BEFORE acknowledging from processing
-                                retry_payload = json.dumps(payload)
-                                if hasattr(redis, "rpush"):
-                                    await redis.rpush("sync_jobs", retry_payload)
-                                if hasattr(redis, "lrem"):
-                                    await redis.lrem("sync_jobs:processing", 1, processing_item)
-                        else:
-                            # Retries exhausted -> Dead Letter Queue
-                            payload.pop("claimed_at", None)
-                            payload["failed_at"] = datetime.now(timezone.utc).isoformat()
-                            payload["exhausted_attempts"] = cur_attempt
-                            dlq_payload = json.dumps(payload)
-                            if hasattr(redis, "rpush"):
-                                await redis.rpush("sync_jobs:dead_letter", dlq_payload)
-                            if hasattr(redis, "lrem"):
-                                await redis.lrem("sync_jobs:processing", 1, processing_item)
-
-                            # Mark SyncJob as FAILED in DB when dead-lettered
-                            try:
-                                with SessionLocal() as db:
-                                    if "job_id" in payload:
-                                        failed_job = db.get(SyncJob, UUID(payload["job_id"]))
-                                        if failed_job:
-                                            superseded_dlq = (
-                                                failed_job.status == SyncJobStatus.COMPLETED
-                                                or (
-                                                    failed_job.status == SyncJobStatus.FAILED
-                                                    and "superseded"
-                                                    in (
-                                                        getattr(failed_job, "error_message", None)
-                                                        or ""
-                                                    ).lower()
-                                                )
-                                                or _has_newer_active_sync_job(
-                                                    db, failed_job.repository_id, failed_job
-                                                )
-                                            )
-                                            if not superseded_dlq:
-                                                failed_job.status = SyncJobStatus.FAILED
-                                                failed_job.stage = SyncJobStage.FAILED.value
-                                                failed_job.finished_at = datetime.now(timezone.utc)
-                                                failed_job.error_message = (
-                                                    failed_job.error_message
-                                                    or (
-                                                        f"Sync failed after {cur_attempt} attempts."
-                                                    )
-                                                )
-                                                failed_repo = db.get(
-                                                    Repository, failed_job.repository_id
-                                                )
-                                                if (
-                                                    failed_repo
-                                                    and getattr(failed_repo, "sync_status", None)
-                                                    == SyncStatus.SYNCING
-                                                ):
-                                                    failed_repo.sync_status = SyncStatus.FAILED
-                                                db.commit()
-                            except Exception as db_err:
-                                logger.warning(
-                                    "sync_job_db_status_failed_warning",
-                                    extra={"error": str(db_err)},
-                                )
-
-                            logger.error(
-                                "sync_job_moved_to_dead_letter",
-                                extra={
-                                    "job_id": payload.get("job_id"),
-                                    "exhausted_attempts": cur_attempt,
-                                },
-                            )
+                    # Ownership of the semaphore slot transfers to _handle_dequeued_job
+                    slot_acquired = False
+                    if max_concurrent_jobs == 1:
+                        await _handle_dequeued_job(raw_data)
+                    else:
+                        job_task = asyncio.create_task(_handle_dequeued_job(raw_data))
+                        active_job_tasks.add(job_task)
+                        job_task.add_done_callback(active_job_tasks.discard)
                 else:
+                    job_semaphore.release()
+                    slot_acquired = False
                     await asyncio.sleep(0.5)
 
             except asyncio.CancelledError:
+                if slot_acquired:
+                    job_semaphore.release()
                 logger.info("sync_worker_loop_cancelled", extra={"worker_id": assigned_worker})
                 break
             except Exception as exc:
+                if slot_acquired:
+                    job_semaphore.release()
                 logger.warning(
                     "sync_worker_loop_error: %s",
                     exc,
@@ -1937,6 +2071,15 @@ async def sync_worker_loop(
                 )
                 await asyncio.sleep(2.0)
     finally:
+        # Drain or cancel in-flight concurrent job tasks cleanly on shutdown
+        if active_job_tasks:
+            if stop_event is not None and stop_event.is_set():
+                await asyncio.gather(*list(active_job_tasks), return_exceptions=True)
+            else:
+                for task in list(active_job_tasks):
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(*list(active_job_tasks), return_exceptions=True)
         # Teardown embedded worker heartbeat and sweep tasks on loop exit
         hb_stop_event.set()
         for bg_task in (sweep_task, hb_task):
