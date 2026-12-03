@@ -10,6 +10,7 @@ from uuid import UUID
 logger = logging.getLogger(__name__)
 
 from fastapi import APIRouter, Depends, Query, Request, Response, status
+from redis.exceptions import RedisError
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
@@ -679,10 +680,27 @@ def get_sync_job(
 def get_repository_metrics(
     repository_id: UUID,
     request: Request,
+    response: Response,
     top: int = Query(default=10, ge=0, le=50),
     db: Session = Depends(get_db),
-) -> RepositoryMetricsResponse:
+) -> RepositoryMetricsResponse | Response:
     repo = _owned_repository(repository_id, request, db)
+    token = repository_index_token(repo)
+    cache_key = None
+    redis = None
+    if token is not None and repo.sync_status != SyncStatus.SYNCING:
+        etag = compute_etag("metrics", repository_id, token, top)
+        if etag_matches(request, etag):
+            return not_modified(etag)
+        apply_cache_headers(response, etag)
+        cache_key = f"repo:metrics:{repository_id}:{etag}"
+        try:
+            redis = get_redis()
+            cached = redis.get(cache_key)
+            if cached is not None:
+                return RepositoryMetricsResponse.model_validate_json(cached)
+        except (RedisError, ValueError) as exc:
+            logger.debug("repository_metrics_cache_read_failed: %s", type(exc).__name__)
 
     lang_rows = (
         db.query(
@@ -722,7 +740,7 @@ def get_repository_metrics(
             .limit(top)
             .all()
         )
-    return RepositoryMetricsResponse(
+    metrics = RepositoryMetricsResponse(
         repository_id=str(repository_id),
         file_count=sum(m.files for m in languages),
         total_lines=sum(m.lines for m in languages),
@@ -736,6 +754,12 @@ def get_repository_metrics(
         last_synced_at=getattr(repo, "last_synced_at", None),
         last_indexed_commit_sha=getattr(repo, "last_indexed_commit_sha", None),
     )
+    if redis is not None and cache_key is not None:
+        try:
+            redis.setex(cache_key, 300, metrics.model_dump_json())
+        except RedisError as exc:
+            logger.debug("repository_metrics_cache_write_failed: %s", type(exc).__name__)
+    return metrics
 
 
 # ---------------------------------------------------------------------------

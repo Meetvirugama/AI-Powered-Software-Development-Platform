@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any, List, Optional
 
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, load_only
 
 from app.models.repository import Repository, SyncStatus
 from app.models.repository_file import RepositoryFile
@@ -249,9 +249,13 @@ class RepositoryRepository:
                 statement = statement.where(
                     RepositoryFile.path.ilike(f"%{_escape_like(clean_path)}%", escape="\\")
                 )
-        statement = statement.order_by(RepositoryFile.path)
         total = self.session.scalar(select(func.count()).select_from(statement.subquery())) or 0
-        return list(self.session.scalars(statement.offset(offset).limit(limit)).all()), total
+        statement = statement.order_by(RepositoryFile.path).offset(offset).limit(limit).options(load_only(
+            RepositoryFile.id, RepositoryFile.path, RepositoryFile.language,
+            RepositoryFile.size_bytes, RepositoryFile.line_count, RepositoryFile.content_hash,
+            RepositoryFile.last_indexed_at,
+        ))
+        return list(self.session.scalars(statement).all()), total
 
     def get_file_by_path(self, repo_id: uuid.UUID, path: str) -> Optional[RepositoryFile]:
         clean_path = normalize_repo_path(path)
@@ -284,9 +288,14 @@ class RepositoryRepository:
             statement = statement.where(
                 CodeSymbol.name.ilike(f"%{_escape_like(query.strip())}%", escape="\\")
             )
-        statement = statement.order_by(CodeSymbol.name, CodeSymbol.start_line)
         total = self.session.scalar(select(func.count()).select_from(statement.subquery())) or 0
-        return list(self.session.scalars(statement.offset(offset).limit(limit)).all()), total
+        statement = statement.order_by(CodeSymbol.name, CodeSymbol.start_line).offset(offset).limit(limit).options(
+            load_only(
+                CodeSymbol.id, CodeSymbol.file_id, CodeSymbol.name, CodeSymbol.kind, CodeSymbol.start_line,
+                CodeSymbol.end_line, CodeSymbol.signature, CodeSymbol.parent_id, CodeSymbol.importance_score,
+            )
+        )
+        return list(self.session.scalars(statement).all()), total
 
     def create_sync_job(self, repository_id: uuid.UUID, user_id: uuid.UUID) -> SyncJob:
         job = SyncJob(repository_id=repository_id, user_id=user_id, status=SyncJobStatus.QUEUED)
