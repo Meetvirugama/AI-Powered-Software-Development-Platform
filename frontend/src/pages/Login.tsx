@@ -1,11 +1,76 @@
 import { useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { Cpu, ShieldCheck, AlertCircle, Wrench, Loader2 } from 'lucide-react';
+import { AlertCircle, Wrench } from 'lucide-react';
 import { API_BASE_URL } from '../services/api';
 import { devLogin } from '../services/auth';
 import { useAuthStore } from '../stores/useAuthStore';
 import { getSafeRedirectPath } from '../lib/authRedirect';
+import { BrandMark } from '../components/shared/BrandMark';
 import { ThemeToggle } from '../components/shared/ThemeToggle';
+import { Button } from '../components/ui/Button';
+import { CodeFrame, type CodeFrameLine } from '../components/ui/CodeFrame';
+import { cn } from '../lib/utils';
+
+type ProofTabId = 'diff' | 'ast' | 'pr';
+
+interface ProofItem {
+  id: ProofTabId;
+  label: string;
+  file: string;
+  lineRange: string;
+  symbol: string;
+  footerNote: string;
+  lines: readonly CodeFrameLine[];
+}
+
+const PROOF_TABS: readonly ProofItem[] = [
+  {
+    id: 'diff',
+    label: 'Diff Gate',
+    file: 'backend/app/services/task_executor.py',
+    lineRange: 'L142–L147',
+    symbol: 'run_worktree_step()',
+    footerNote: 'Isolated git worktree · Human approval boundary · Pass <= 3',
+    lines: [
+      { num: '142', kind: 'ctx', code: 'async def run_worktree_step(self, step: PlanStep) -> StepResult:' },
+      { num: '143', kind: 'del', code: '-   if step.tool_name in {"write_file", "apply_patch"}:' },
+      { num: '144', kind: 'add', code: '+   if step.tool_name in APPROVAL_GATED_TOOLS:' },
+      { num: '145', kind: 'add', code: '+       decision = await self.gate.wait_for_human(step.task_id, step.id)' },
+      { num: '146', kind: 'add', code: '+       if not decision.approved: raise ToolApprovalRejected(step.tool_name)' },
+      { num: '147', kind: 'ctx', code: '    return await self.sandbox.run_with_bounded_repair(step, max_repairs=3)' },
+    ],
+  },
+  {
+    id: 'ast',
+    label: 'AST Query',
+    file: 'backend/app/services/retrieval_service.py',
+    lineRange: 'L88–L92',
+    symbol: 'hybrid_rrf_search()',
+    footerNote: '7 Tree-sitter parsers · pgvector HNSW + FTS + 1-hop graph',
+    lines: [
+      { num: '88', kind: 'ctx', code: 'async def hybrid_rrf_search(repo_id: UUID, query: str, top_k: int = 8):' },
+      { num: '89', kind: 'focus', code: '    vec = await pgvector_hnsw_search(repo_id, embed_jina_768(query))' },
+      { num: '90', kind: 'focus', code: '    fts = await postgres_tsvector_rank(repo_id, query)' },
+      { num: '91', kind: 'ctx', code: '    fused = reciprocal_rank_fusion(vec, fts, k=60)' },
+      { num: '92', kind: 'ctx', code: '    return await expand_1hop_callers_and_rerank(fused, limit=top_k)' },
+    ],
+  },
+  {
+    id: 'pr',
+    label: 'Draft PR',
+    file: 'backend/app/api/v1/endpoints/tasks.py',
+    lineRange: 'L312–L316',
+    symbol: 'publish_draft_pr()',
+    footerNote: 'Verification checks required · Pushes branch with draft=True',
+    lines: [
+      { num: '312', kind: 'ctx', code: '@router.post("/tasks/{task_id}/publish-pr", response_model=DraftPRResponse)' },
+      { num: '313', kind: 'ctx', code: 'async def publish_draft_pr(task_id: UUID, user: CurrentUser):' },
+      { num: '314', kind: 'focus', code: '    task = await task_service.require_verified_completion(task_id, user.id)' },
+      { num: '315', kind: 'add', code: '+   pr = await github_app.create_pull_request(branch=task.branch, draft=True)' },
+      { num: '316', kind: 'ctx', code: '    return DraftPRResponse(url=pr.html_url, checks=task.verification_summary)' },
+    ],
+  },
+] as const;
 
 function getAuthErrorMessage(err: unknown, fallback: string): string {
   if (err && typeof err === 'object' && 'message' in err) {
@@ -20,10 +85,12 @@ function getAuthErrorMessage(err: unknown, fallback: string): string {
 export function Login() {
   const [isRedirecting, setIsRedirecting] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [activeTab, setActiveTab] = useState<ProofTabId>('diff');
   const [searchParams] = useSearchParams();
   const errorParam = searchParams.get('error');
   const redirectParam = searchParams.get('redirect');
   const displayError = authError ?? errorParam;
+  const currentProof = PROOF_TABS.find((t) => t.id === activeTab) ?? PROOF_TABS[0];
 
   function handleGitHubLogin() {
     setAuthError(null);
@@ -65,78 +132,111 @@ export function Login() {
   }
 
   return (
-    <div className="flex min-h-screen flex-col bg-background px-4 py-4 sm:px-6 sm:py-5 text-foreground">
-      <div className="flex justify-end">
+    <div className="flex min-h-svh flex-col bg-background text-foreground">
+      {/* Top bar */}
+      <header className="mx-auto flex h-14 w-full max-w-6xl items-center justify-between px-6 lg:px-10">
+        <div className="flex items-center gap-2.5">
+          <BrandMark />
+          <span className="text-sm font-semibold tracking-tight text-foreground">
+            Code Intelligence
+          </span>
+        </div>
         <ThemeToggle showLabel />
-      </div>
+      </header>
 
-      <div className="flex flex-1 items-center justify-center py-6">
-        <div className="w-full max-w-sm space-y-6">
-          {/* Brand header */}
-          <div className="flex flex-col items-center text-center space-y-2.5">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-primary text-primary-foreground shadow-xs">
-              <Cpu className="h-5 w-5" />
-            </div>
-            <div className="space-y-1">
-              <h1 className="text-xl font-semibold tracking-tight text-foreground">
-                Code Intelligence
+      {/* Asymmetric Precision Split Hero */}
+      <main className="mx-auto flex w-full max-w-6xl flex-1 items-center px-6 py-8 lg:px-10">
+        <div className="grid w-full items-center gap-10 lg:grid-cols-12 lg:gap-12">
+          <section className="space-y-6 lg:col-span-5">
+            <div className="space-y-3">
+              <h1 className="text-[2rem] sm:text-[2.5rem] font-semibold tracking-[-0.025em] leading-[1.08] text-foreground">
+                Search symbols. Review diffs. Ship PRs.
               </h1>
-              <p className="text-sm text-muted-foreground">
-                Sign in to explore repositories, review code, and manage tasks.
+              <p className="max-w-[44ch] text-sm sm:text-[15px] leading-relaxed text-muted-foreground">
+                Tree-sitter indexing across 7 languages, static bug scanning, unit test synthesis, and human-approved coding tasks.
               </p>
             </div>
-          </div>
 
-          {/* Error notification from failed OAuth or dev/mock sign-in */}
-          {displayError && (
-            <div
-              role="alert"
-              className="rounded-lg border border-destructive/30 bg-destructive/10 p-3.5 text-xs text-destructive flex items-start gap-2.5"
-            >
-              <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
-              <div className="min-w-0">
-                <p className="font-semibold">Authentication failed</p>
-                <p className="text-muted-foreground mt-0.5 break-words">{displayError}</p>
-              </div>
-            </div>
-          )}
-
-          {/* Main login card */}
-          <div className="rounded-xl border border-border bg-card p-6 shadow-xs space-y-4">
-            <button
-              type="button"
-              onClick={handleGitHubLogin}
-              disabled={isRedirecting}
-              aria-busy={isRedirecting}
-              className="w-full flex items-center justify-center gap-2.5 py-2.5 px-4 text-sm font-medium rounded-lg bg-primary text-primary-foreground hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60 disabled:cursor-not-allowed transition-colors cursor-pointer"
-            >
-              {isRedirecting ? (
-                <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-              ) : (
-                <GitHubIcon />
-              )}
-              {isRedirecting ? 'Connecting to GitHub…' : 'Continue with GitHub'}
-            </button>
-
-            {import.meta.env.DEV && Boolean(devLoginTarget) && (
-              <button
-                type="button"
-                onClick={handleDevLogin}
-                disabled={isRedirecting}
-                className="w-full flex items-center justify-center gap-2 py-2 px-3 text-xs font-medium rounded-lg border border-border bg-background text-foreground hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60 disabled:cursor-not-allowed transition-colors cursor-pointer"
+            {displayError && (
+              <div
+                role="alert"
+                className="flex items-start gap-2.5 rounded-md border border-destructive/30 border-l-2 border-l-destructive bg-destructive/8 p-3 text-xs"
               >
-                <Wrench className="h-3.5 w-3.5 text-muted-foreground" />
-                Quick Dev Sign-In (Local Workspace)
-              </button>
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-destructive" aria-hidden="true" />
+                <div className="min-w-0">
+                  <p className="font-semibold text-destructive">Authentication failed</p>
+                  <p className="mt-0.5 break-words text-muted-foreground">{displayError}</p>
+                </div>
+              </div>
             )}
 
-            <div className="pt-3 border-t border-border/70 flex items-center justify-center gap-1.5 text-xs text-muted-foreground">
-              <ShieldCheck className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-              <span>HTTP-only cookie session · Read-only indexing</span>
+            <div className="space-y-3 pt-1">
+              <div className="flex flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:items-center">
+                <Button
+                  variant="cta"
+                  size="lg"
+                  onClick={handleGitHubLogin}
+                  isLoading={isRedirecting}
+                  className="w-full sm:w-auto font-semibold"
+                >
+                  {!isRedirecting && <GitHubIcon />}
+                  <span>{isRedirecting ? 'Connecting to GitHub…' : 'Continue with GitHub'}</span>
+                </Button>
+
+                {import.meta.env.DEV && Boolean(devLoginTarget) && (
+                  <Button
+                    variant="secondary"
+                    size="lg"
+                    onClick={handleDevLogin}
+                    disabled={isRedirecting}
+                    className="w-full sm:w-auto"
+                  >
+                    <Wrench className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
+                    <span>Quick Dev Sign-In (Local Workspace)</span>
+                  </Button>
+                )}
+              </div>
+
+              <p className="text-xs text-muted-foreground">
+                HTTP-only cookie session · Read-only repository metadata until approved
+              </p>
             </div>
-          </div>
+          </section>
+
+          <section className="ci-proof-reveal lg:col-span-7" aria-label="Product workflow preview">
+            <div className="mb-2.5 flex items-center gap-4 border-b border-border" role="tablist" aria-label="Workflow preview">
+              {PROOF_TABS.map((tab) => {
+                const selected = tab.id === activeTab;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={selected}
+                    onClick={() => setActiveTab(tab.id)}
+                    className={cn(
+                      '-mb-px border-b-2 pb-2 text-xs font-medium transition-colors cursor-pointer',
+                      selected
+                        ? 'border-foreground text-foreground'
+                        : 'border-transparent text-muted-foreground hover:text-foreground'
+                    )}
+                  >
+                    {tab.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            <CodeFrame
+              file={currentProof.file}
+              lineRange={currentProof.lineRange}
+              symbol={currentProof.symbol}
+              lines={currentProof.lines}
+              footerNote={currentProof.footerNote}
+            />
+          </section>
         </div>
-      </div>
+      </main>
     </div>
   );
 }
