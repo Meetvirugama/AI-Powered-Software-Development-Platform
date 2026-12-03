@@ -48,6 +48,10 @@ export default {
           DEFAULT: "hsl(var(--cta))",
           foreground: "hsl(var(--cta-foreground))",
         },
+        signal: {
+          DEFAULT: "hsl(var(--signal))",
+          secondary: "hsl(var(--signal-secondary))",
+        },
         secondary: {
           DEFAULT: "hsl(var(--secondary))",
           foreground: "hsl(var(--secondary-foreground))",

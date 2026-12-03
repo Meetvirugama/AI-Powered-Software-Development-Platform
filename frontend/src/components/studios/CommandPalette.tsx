@@ -239,7 +239,7 @@ function CommandPaletteModal({ repoId, onClose }: { repoId?: string; onClose: ()
       onClick={onClose}
     >
       <div
-        className="w-full max-w-xl rounded-lg border border-border bg-popover text-popover-foreground shadow-lg overflow-hidden flex flex-col max-h-[82dvh] sm:max-h-[75dvh]"
+        className="ci-stage-enter w-full max-w-xl rounded-lg border border-border bg-popover text-popover-foreground shadow-lg overflow-hidden flex flex-col max-h-[82dvh] sm:max-h-[75dvh]"
         onClick={(e) => e.stopPropagation()}
         onKeyDown={handleKeyDown}
       >

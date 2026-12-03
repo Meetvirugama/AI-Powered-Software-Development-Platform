@@ -96,8 +96,8 @@ function getCheckStatusBadge(status: VerificationCheckStatus | string) {
     case 'RUNNING':
       return {
         label: 'Running',
-        bg: 'bg-muted border-border text-[var(--signal)]',
-        icon: <RefreshCw className="h-3.5 w-3.5 text-[var(--signal)] animate-spin" />,
+        bg: 'bg-signal-secondary/70 dark:bg-muted border-signal/30 text-orange-800 dark:text-signal-secondary',
+        icon: <RefreshCw className="h-3.5 w-3.5 text-signal dark:text-signal-secondary animate-spin" />,
       };
     case 'SKIPPED':
       return {
@@ -120,8 +120,8 @@ function getCheckStatusBadge(status: VerificationCheckStatus | string) {
     case 'COMPLETED':
       return {
         label: 'Completed',
-        bg: 'bg-muted border-border text-[var(--signal)]',
-        icon: <CheckCircle2 className="h-3.5 w-3.5 text-[var(--signal)]" />,
+        bg: 'bg-signal-secondary/70 dark:bg-muted border-signal/30 text-orange-800 dark:text-signal-secondary',
+        icon: <CheckCircle2 className="h-3.5 w-3.5 text-signal dark:text-signal-secondary" />,
       };
     default:
       return {
@@ -141,7 +141,7 @@ function getSeverityBadge(severity: FindingSeverity | string) {
     case 'MEDIUM':
       return 'bg-amber-500/20 text-amber-800 dark:text-amber-300 border-amber-500/30';
     case 'LOW':
-      return 'bg-muted text-[var(--signal)] border-border';
+      return 'bg-signal-secondary/70 dark:bg-muted text-orange-800 dark:text-signal-secondary border-signal/30';
     case 'INFO':
     default:
       return 'bg-muted text-muted-foreground border-border';
@@ -431,7 +431,7 @@ export function VerificationPanel({
                             type="button"
                             aria-expanded={isExpanded}
                             onClick={() => toggleExpand(check.name)}
-                            className="inline-flex items-center gap-0.5 text-xs text-[var(--signal)] hover:underline cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded"
+                            className="inline-flex items-center gap-0.5 text-xs text-orange-700 dark:text-signal-secondary hover:underline cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded"
                           >
                             <span>Details</span>
                             {isExpanded ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}

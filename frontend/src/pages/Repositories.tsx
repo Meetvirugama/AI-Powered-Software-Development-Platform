@@ -571,7 +571,7 @@ function EmptyNoRepositories({ onRefresh }: { onRefresh?: () => void }) {
       <div className="max-w-md">
         <p className="font-semibold text-lg text-foreground">No repositories found</p>
         <p className="mt-1 text-sm text-muted-foreground">
-          No repositories are available because the <strong>Code Intelligence</strong> GitHub App is not yet installed on your GitHub account or organizations.
+          No repositories are available because the <strong>MoonLit</strong> GitHub App is not yet installed on your GitHub account or organizations.
         </p>
       </div>
       <div className="flex flex-wrap items-center justify-center gap-3">

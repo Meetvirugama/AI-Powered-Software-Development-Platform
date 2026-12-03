@@ -85,7 +85,7 @@ export function RepositoryMetricsSidebar({
               {metrics.languages.slice(0, 6).map((lang, i) => (
                 <div
                   key={lang.language}
-                  className={['bg-foreground/85', 'bg-emerald-600', 'bg-amber-500', 'bg-[var(--signal)]', 'bg-foreground/45', 'bg-muted-foreground/50'][i]}
+                  className={['bg-foreground/85', 'bg-emerald-600', 'bg-amber-500', 'bg-signal', 'bg-foreground/45', 'bg-muted-foreground/50'][i]}
                   style={{ width: `${metrics.total_lines ? (lang.lines / metrics.total_lines) * 100 : 0}%` }}
                   title={`${lang.language}: ${lang.lines.toLocaleString()} lines`}
                 />

@@ -8,6 +8,8 @@ from typing import Any, Literal
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app.core.db_tls import INSECURE_SSLMODES, is_managed_cloud_postgres, sslmode_of
+
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 
 # Frozen at module load time — avoids allocating a new set on every validator call.
@@ -591,6 +593,12 @@ class Settings(BaseSettings):
                         raise ValueError(
                             "Production configuration error: Remote production Redis connection must use TLS (rediss://)."
                         )
+            if self.database_url and is_managed_cloud_postgres(self.database_url):
+                if sslmode_of(self.database_url) in INSECURE_SSLMODES:
+                    raise ValueError(
+                        "Production configuration error: DATABASE_URL for a managed cloud Postgres host must not use "
+                        "sslmode=disable or sslmode=allow. Use sslmode=require or sslmode=verify-full."
+                    )
 
             # Validate sandbox backend in production: never permit local host subprocess or gVisor bypass (F20)
             if not self.sandbox_use_gvisor:

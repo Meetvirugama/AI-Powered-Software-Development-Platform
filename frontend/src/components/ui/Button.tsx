@@ -49,9 +49,9 @@ export function Button({
       aria-busy={isLoading || undefined}
       className={cn(
         'inline-flex items-center justify-center font-medium whitespace-nowrap select-none cursor-pointer',
-        'transition-[background-color,border-color,color,opacity,transform] duration-150 ease-[cubic-bezier(.2,.8,.2,1)]',
-        'hover:-translate-y-px active:translate-y-px active:scale-[0.985]',
-        'disabled:opacity-45 disabled:pointer-events-none disabled:hover:translate-y-0 disabled:active:translate-y-0 disabled:active:scale-100',
+        'transition-[background-color,border-color,color,opacity,transform,scale] duration-150 ease-[cubic-bezier(.2,.8,.2,1)]',
+        'hover:-translate-y-px active:scale-[0.97]',
+        'disabled:opacity-45 disabled:pointer-events-none disabled:hover:translate-y-0 disabled:active:scale-100',
         'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring',
         VARIANT_CLASSES[variant],
         SIZE_CLASSES[size],

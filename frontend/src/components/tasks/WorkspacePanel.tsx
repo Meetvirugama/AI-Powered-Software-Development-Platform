@@ -187,7 +187,7 @@ export function WorkspacePanel({
             {/* Task Branch */}
             <div className="rounded-md border border-border bg-muted/20 p-3 space-y-1">
               <span className="text-[11px] text-muted-foreground font-medium flex items-center gap-1">
-                <GitBranch className="h-3 w-3 text-[var(--signal)]" aria-hidden="true" /> Task Branch
+                <GitBranch className="h-3 w-3 text-signal dark:text-signal-secondary" aria-hidden="true" /> Task Branch
               </span>
               <p className="font-mono text-xs text-foreground font-semibold truncate" title={workspace.branch_name}>
                 {workspace.branch_name || 'Not assigned'}

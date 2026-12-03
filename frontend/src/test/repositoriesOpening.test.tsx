@@ -226,7 +226,7 @@ describe('R1 Repository Opening & R3 Parity (Repositories & Dashboard)', () => {
     expect(await screen.findByTestId('opened-repo-id')).toHaveTextContent('uuid-newly-connected');
   });
 
-  it('renders Code Intelligence copy in empty installations state and pagination when total_pages > 1', async () => {
+  it('renders MoonLit copy in empty installations state and pagination when total_pages > 1', async () => {
     server.use(
       http.get('*/api/v1/repositories', () =>
         HttpResponse.json([], { headers: { 'x-total-count': '0' } })
@@ -252,7 +252,7 @@ describe('R1 Repository Opening & R3 Parity (Repositories & Dashboard)', () => {
       </QueryClientProvider>,
     );
 
-    expect(await screen.findByText('Code Intelligence')).toBeInTheDocument();
+    expect(await screen.findByText('MoonLit')).toBeInTheDocument();
     expect(screen.queryByText(/AI Dev Platform/i)).toBeNull();
     unmount();
 

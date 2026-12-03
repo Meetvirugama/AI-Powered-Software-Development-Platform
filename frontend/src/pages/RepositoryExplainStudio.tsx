@@ -33,7 +33,7 @@ import type {
 } from '../types/analysis';
 
 const BADGE_COLOR_MAP: Record<string, string> = {
-  imported_dependency: 'bg-muted text-[var(--signal)] border-border',
+  imported_dependency: 'bg-signal-secondary/70 dark:bg-muted text-orange-800 dark:text-signal-secondary border-signal/30',
   called_dependency: 'bg-accent text-foreground border-border',
   caller: 'bg-muted text-foreground border-border',
   type_definition: 'bg-amber-500/10 text-amber-700 dark:text-amber-400 border-amber-500/25',
@@ -41,7 +41,7 @@ const BADGE_COLOR_MAP: Record<string, string> = {
   associated_test: 'bg-muted text-foreground border-border',
   co_change_coupled: 'bg-rose-500/10 text-rose-700 dark:text-rose-400 border-rose-500/25',
   indirect_dependency: 'bg-muted text-muted-foreground border-border',
-  semantic_match: 'bg-accent text-[var(--signal)] border-border',
+  semantic_match: 'bg-accent text-orange-800 dark:text-signal-secondary border-signal/30',
 };
 
 export function RepositoryExplainStudio() {
@@ -256,7 +256,7 @@ export function RepositoryExplainStudio() {
               type="checkbox"
               checked={explainAtDepth || explanationLevel === 'deep_technical'}
               onChange={(e) => setExplainAtDepth(e.target.checked)}
-              className="rounded border-border text-[var(--signal)] focus:ring-ring h-3 w-3"
+              className="rounded border-border accent-cta text-signal focus:ring-ring h-3 w-3"
             />
             <span>Explain at Depth (1-Hop)</span>
           </label>
@@ -544,7 +544,7 @@ export function RepositoryExplainStudio() {
                   size="sm"
                   onClick={() => handleAskFollowUp()}
                 >
-                  <MessageSquare className="h-3.5 w-3.5 text-[var(--signal)]" aria-hidden="true" />
+                  <MessageSquare className="h-3.5 w-3.5 text-signal dark:text-signal-secondary" aria-hidden="true" />
                   <span>Ask Follow-up in Chat</span>
                   <ArrowRight className="h-3 w-3" aria-hidden="true" />
                 </Button>

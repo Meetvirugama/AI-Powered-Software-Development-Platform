@@ -9,6 +9,7 @@ import { ErrorBoundary } from '../components/shared/ErrorBoundary';
 import { BrandMark } from '../components/shared/BrandMark';
 import { LoadingSpinner } from '../components/shared/LoadingSpinner';
 import { ThemeToggle } from '../components/shared/ThemeToggle';
+import { Tooltip } from '../components/ui/Tooltip';
 import { CommandPalette } from '../components/studios/CommandPalette';
 import {
   PanelLeft,
@@ -43,6 +44,8 @@ export function AppLayout() {
   const setCommandPaletteOpen = useAppStore((state) => state.setCommandPaletteOpen);
   const toggleCommandPalette = useAppStore((state) => state.toggleCommandPalette);
   const { user, logout } = useAuth();
+  // The MCP tool catalog requires at least DEVELOPER on the backend; viewers would only get 403s there.
+  const canSeeTools = user?.role !== 'viewer';
   const navigate = useNavigate();
   const location = useLocation();
   const [repoHeaderEl, setRepoHeaderEl] = useState<HTMLDivElement | null>(null);
@@ -133,7 +136,7 @@ export function AppLayout() {
                 !sidebarOpen && 'md:hidden'
               )}
             >
-              Code Intelligence
+              MoonLit
             </span>
           </div>
           <button
@@ -168,13 +171,15 @@ export function AppLayout() {
             collapsed={!sidebarOpen}
             onNavigate={() => setMobileNavOpen(false)}
           />
-          <SidebarLink
-            to="/app/tools"
-            icon={<Wrench className="h-4 w-4 flex-shrink-0" />}
-            label="Tools & MCP"
-            collapsed={!sidebarOpen}
-            onNavigate={() => setMobileNavOpen(false)}
-          />
+          {canSeeTools && (
+            <SidebarLink
+              to="/app/tools"
+              icon={<Wrench className="h-4 w-4 flex-shrink-0" />}
+              label="Tools & MCP"
+              collapsed={!sidebarOpen}
+              onNavigate={() => setMobileNavOpen(false)}
+            />
+          )}
         </nav>
 
         <div
@@ -315,23 +320,24 @@ interface SidebarLinkProps {
 
 function SidebarLink({ to, icon, label, collapsed, onNavigate }: SidebarLinkProps) {
   return (
-    <NavLink
-      to={to}
-      title={collapsed ? label : undefined}
-      aria-label={label}
-      onClick={onNavigate}
-      className={({ isActive }) =>
-        cn(
-          'relative flex items-center gap-2.5 rounded-md px-2.5 py-2 text-[13px] font-medium transition-colors cursor-pointer',
-          collapsed && 'md:justify-center md:px-0',
-          isActive
-            ? 'bg-accent text-foreground'
-            : 'text-muted-foreground hover:text-foreground hover:bg-accent/55'
-        )
-      }
-    >
-      {icon}
-      <span className={cn('truncate', collapsed && 'md:hidden')}>{label}</span>
-    </NavLink>
+    <Tooltip content={label} side="right" disabled={!collapsed} className="w-full">
+      <NavLink
+        to={to}
+        aria-label={label}
+        onClick={onNavigate}
+        className={({ isActive }) =>
+          cn(
+            'relative flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-[13px] font-medium transition-colors cursor-pointer',
+            collapsed && 'md:justify-center md:px-0',
+            isActive
+              ? 'bg-accent text-foreground'
+              : 'text-muted-foreground hover:text-foreground hover:bg-accent/55'
+          )
+        }
+      >
+        {icon}
+        <span className={cn('truncate', collapsed && 'md:hidden')}>{label}</span>
+      </NavLink>
+    </Tooltip>
   );
 }

@@ -158,7 +158,7 @@ function ToolApprovalModalBody({
       data-testid="tool-approval-modal"
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
     >
-      <div className="w-full max-w-lg rounded-lg border border-amber-500/40 border-l-[3px] border-l-amber-500 bg-card shadow-lg p-5 space-y-4">
+      <div className="ci-stage-enter w-full max-w-lg rounded-lg border border-amber-500/40 border-l-[3px] border-l-amber-500 bg-card shadow-lg p-5 space-y-4">
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="h-9 w-9 rounded-lg bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-600 dark:text-amber-400 shrink-0">
@@ -287,7 +287,7 @@ function ToolApprovalModalBody({
             type="button"
             disabled={isBusy}
             onClick={handleApprove}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md bg-[var(--cta)] hover:brightness-95 text-[var(--cta-ink)] text-xs font-semibold cursor-pointer disabled:opacity-50 min-h-[38px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md bg-cta hover:brightness-95 text-cta-foreground text-xs font-semibold cursor-pointer disabled:opacity-50 min-h-[38px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             {approveMutation.isPending || elicitationMutation.isPending ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />

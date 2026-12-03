@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 from app.core.config import get_settings
+from app.core.db_tls import is_managed_cloud_postgres, sslmode_of
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
@@ -33,7 +34,8 @@ def normalize_sync_database_url(url: str) -> str:
 
     Handles Supabase, Azure, Heroku, and cloud Postgres URLs starting with
     'postgres://' or 'postgresql://' (without explicit driver specification),
-    and enforces sslmode=require on Supabase hosts when omitted.
+    and enforces sslmode=require on managed cloud Postgres hosts (Supabase, Azure
+    Database for PostgreSQL, AWS RDS, Neon) when no sslmode is given.
     """
     if not url:
         return ""
@@ -42,8 +44,7 @@ def normalize_sync_database_url(url: str) -> str:
         clean = "postgresql+psycopg://" + clean[len("postgres://"):]
     elif clean.startswith("postgresql://") and not clean.startswith("postgresql+"):
         clean = "postgresql+psycopg://" + clean[len("postgresql://"):]
-    lower = clean.lower()
-    if ("supabase.co" in lower or "supabase.com" in lower) and "sslmode=" not in lower:
+    if is_managed_cloud_postgres(clean) and sslmode_of(clean) is None:
         sep = "&" if "?" in clean else "?"
         clean = f"{clean}{sep}sslmode=require"
     return clean

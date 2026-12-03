@@ -3,10 +3,23 @@ import { Link } from 'react-router-dom';
 import { ChevronLeft, PenTool, GitPullRequest } from 'lucide-react';
 import { CreateTaskForm } from '../components/tasks/CreateTaskForm';
 import { ImportIssueForm } from '../components/tasks/ImportIssueForm';
+import { DirectionalStepContent } from '../components/ui/DirectionalStepContent';
 import { cn } from '../lib/utils';
 
 export function CreateTask() {
-  const [activeTab, setActiveTab] = useState<'manual' | 'github'>('manual');
+  const [stepState, setStepState] = useState<{ tab: 'manual' | 'github'; direction: number }>({
+    tab: 'manual',
+    direction: 1,
+  });
+
+  const activeTab = stepState.tab;
+
+  function selectTab(nextTab: 'manual' | 'github') {
+    if (nextTab === activeTab) return;
+    const nextIdx = nextTab === 'manual' ? 0 : 1;
+    const prevIdx = activeTab === 'manual' ? 0 : 1;
+    setStepState({ tab: nextTab, direction: nextIdx >= prevIdx ? 1 : -1 });
+  }
 
   return (
     <div className="flex flex-col h-full min-h-0 min-w-0 overflow-y-auto space-y-6 max-w-5xl mx-auto w-full pb-8">
@@ -32,7 +45,7 @@ export function CreateTask() {
         <button
           type="button"
           aria-pressed={activeTab === 'manual'}
-          onClick={() => setActiveTab('manual')}
+          onClick={() => selectTab('manual')}
           className={cn(
             'inline-flex items-center gap-2 py-2.5 text-[13px] font-medium border-b-2 -mb-px transition-colors shrink-0 cursor-pointer',
             activeTab === 'manual'
@@ -47,7 +60,7 @@ export function CreateTask() {
         <button
           type="button"
           aria-pressed={activeTab === 'github'}
-          onClick={() => setActiveTab('github')}
+          onClick={() => selectTab('github')}
           className={cn(
             'inline-flex items-center gap-2 py-2.5 text-[13px] font-medium border-b-2 -mb-px transition-colors shrink-0 cursor-pointer',
             activeTab === 'github'
@@ -60,9 +73,9 @@ export function CreateTask() {
         </button>
       </div>
 
-      <div className="pt-1">
+      <DirectionalStepContent stepKey={activeTab} direction={stepState.direction} className="pt-1">
         {activeTab === 'manual' ? <CreateTaskForm /> : <ImportIssueForm />}
-      </div>
+      </DirectionalStepContent>
     </div>
   );
 }

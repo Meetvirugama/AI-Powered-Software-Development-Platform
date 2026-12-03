@@ -1,4 +1,6 @@
+import { useEffect, useState } from 'react';
 import { History, X } from 'lucide-react';
+import { animate, motion, useMotionValue } from 'motion/react';
 import type { TaskEvent } from '../../types/task';
 import { ExecutionTimeline } from '../tasks/ExecutionTimeline';
 
@@ -15,6 +17,21 @@ export function TaskStudioActivityDrawer({
   activeTaskId,
   events,
 }: TaskStudioActivityDrawerProps) {
+  const x = useMotionValue(0);
+  const [isCompact, setIsCompact] = useState(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(max-width: 1023px)').matches
+      : false
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mql = window.matchMedia('(max-width: 1023px)');
+    const onChange = (e: MediaQueryListEvent) => setIsCompact(e.matches);
+    mql.addEventListener?.('change', onChange);
+    return () => mql.removeEventListener?.('change', onChange);
+  }, []);
+
   if (!open) return null;
 
   return (
@@ -24,8 +41,28 @@ export function TaskStudioActivityDrawer({
         aria-hidden="true"
         onClick={onClose}
       />
-      <aside
+      <motion.aside
         aria-label="Activity Feed"
+        initial={isCompact ? { opacity: 0, x: 24, scale: 0.97 } : { opacity: 0, scale: 0.97 }}
+        animate={{ opacity: 1, x: 0, scale: 1 }}
+        transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+        drag={isCompact ? 'x' : false}
+        dragConstraints={{ left: 0 }}
+        dragElastic={{ left: 0.05, right: 0.35 }}
+        dragMomentum={false}
+        style={{ x }}
+        onDragEnd={(_, info) => {
+          if (info.offset.x > 80 || info.velocity.x > 450) {
+            onClose();
+            return;
+          }
+          animate(x, 0, {
+            type: 'spring',
+            duration: 0.5,
+            bounce: 0,
+            velocity: info.velocity.x,
+          });
+        }}
         className="absolute inset-y-0 right-0 z-40 w-full max-w-xs sm:w-80 shrink-0 border-l border-border bg-card flex flex-col min-h-0 lg:static lg:z-auto lg:bg-card/50"
       >
         <div className="p-3 border-b border-border flex items-center justify-between">
@@ -52,7 +89,7 @@ export function TaskStudioActivityDrawer({
             </div>
           )}
         </div>
-      </aside>
+      </motion.aside>
     </>
   );
 }

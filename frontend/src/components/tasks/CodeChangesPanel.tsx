@@ -57,7 +57,7 @@ function getFileStatusBadge(status: string) {
     default:
       return {
         label: 'MODIFIED',
-        className: 'bg-muted text-[var(--signal)] border-border',
+        className: 'bg-signal-secondary/70 dark:bg-muted text-orange-800 dark:text-signal-secondary border-signal/30',
       };
   }
 }

@@ -62,11 +62,13 @@ jobs:
         run: |
           ruff check backend/app backend/ai backend/agent backend/indexer backend/review backend/runner backend/sandbox backend/scanner --select E9,F63,F7,F82
           ruff check backend/app --statistics || true
+          # Security rules (flake8-bandit S) are report-only until existing findings are triaged (SEC-08).
+          ruff check backend/app backend/ai backend/agent backend/runner backend/sandbox backend/scanner --select S --statistics || true
 
       - name: Run Bandit security linter (fail on HIGH severity)
         run: |
-          bandit -r backend/app --severity-level high -q
-          bandit -r backend/app -ll -f json -o bandit-report.json || true
+          bandit -r backend/app backend/ai backend/agent backend/runner backend/sandbox backend/scanner --severity-level high -q
+          bandit -r backend/app backend/ai backend/agent backend/runner backend/sandbox backend/scanner -ll -f json -o bandit-report.json || true
 
       - name: Upload Bandit static analysis report
         if: always()
@@ -746,11 +748,12 @@ jobs:
     env:
       DEPLOYED_URL: ${{ needs.deploy.outputs.webapp-url || vars.AZURE_WEBAPP_URL || 'https://ai-powered-dev-platform-api-ehgdcmdfbseufsc6.indiasouthcentral-01.azurewebsites.net' }}
     steps:
-      - name: Verify API Health, Readiness & Docs Endpoints
+      - name: Verify API Health, Readiness & Docs Disabled
         run: |
           BASE_URL="${DEPLOYED_URL%/}"
           HEALTH_URL="${BASE_URL}/api/v1/health"
           READY_URL="${BASE_URL}/api/v1/health/ready"
+          # Interactive API docs are disabled in production (SEC-03), so /docs must answer 404.
           DOCS_URL="${BASE_URL}/docs"
           echo "Verifying Azure API production health at ${HEALTH_URL}..."
           for i in {1..30}; do
@@ -759,8 +762,8 @@ jobs:
             D_CODE=$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' "$DOCS_URL" || echo "000")
             if [ "$H_CODE" = "200" ] && jq -e '.status == "ok"' /tmp/h.out >/dev/null 2>&1 &&
                [ "$R_CODE" = "200" ] && jq -e '.database.status == "healthy"' /tmp/r.out >/dev/null 2>&1 &&
-               [ "$D_CODE" = "200" ]; then
-              echo "Health, database readiness, and API docs passed on attempt $i."
+               [ "$D_CODE" = "404" ]; then
+              echo "Health and database readiness passed, and API docs are disabled, on attempt $i."
               exit 0
             fi
             echo "Attempt $i: health=$H_CODE ready=$R_CODE docs=$D_CODE"

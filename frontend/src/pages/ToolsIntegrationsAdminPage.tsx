@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useEffect, useCallback } from 'react';
 import { Loader2 } from 'lucide-react';
 import { listMCPServers, pingMCPServer } from '../services/mcp';
+import { useAuthStore } from '../stores/useAuthStore';
 import type {
   MCPServerRegistration,
   MCPToolSchemaItem,
@@ -19,6 +20,8 @@ export const ToolsIntegrationsAdminPage: React.FC = () => {
   const [pingingId, setPingingId] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [pingError, setPingError] = useState<string | null>(null);
+  // The backend only lets ADMIN ping the dispatcher (POST /mcp/servers/{id}/ping).
+  const isAdmin = useAuthStore((state) => state.user?.role === 'admin');
 
   const loadServers = useCallback((isMounted?: () => boolean) => {
     return listMCPServers()
@@ -216,13 +219,21 @@ export const ToolsIntegrationsAdminPage: React.FC = () => {
                 </div>
                 <div className="flex flex-wrap gap-2 shrink-0">
                   <Button
+                    type="button"
                     size="sm"
                     variant="secondary"
-                    disabled={pingingId === server.id}
+                    disabled={!isAdmin || pingingId === server.id}
+                    title={isAdmin ? undefined : 'Only admins can ping the dispatcher'}
+                    aria-describedby={isAdmin ? undefined : `ping-admin-only-${server.id}`}
                     onClick={() => void pingServer(server.id)}
                   >
                     {pingingId === server.id ? 'Pinging…' : 'Ping dispatcher'}
                   </Button>
+                  {!isAdmin && (
+                    <span id={`ping-admin-only-${server.id}`} className="self-center text-xs text-muted-foreground">
+                      Admin only
+                    </span>
+                  )}
                 </div>
               </div>
 
