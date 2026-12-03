@@ -33,13 +33,7 @@ describe('Release A Shell, Precision Split Login & Primitives', () => {
     });
   });
 
-  it('renders Precision Split Login with interactive workflow preview tabs and copy action', async () => {
-    const writeText = vi.fn().mockResolvedValue(undefined);
-    Object.defineProperty(navigator, 'clipboard', {
-      configurable: true,
-      value: { writeText },
-    });
-
+  it('renders Precision Split Login with cropped interactive diff preview', () => {
     render(
       <MemoryRouter initialEntries={['/login']}>
         <Routes>
@@ -48,19 +42,17 @@ describe('Release A Shell, Precision Split Login & Primitives', () => {
       </MemoryRouter>
     );
 
-    expect(screen.getByRole('heading', { name: /Search symbols\. Review diffs\. Ship PRs\./i })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: /Code intelligence for GitHub repositories/i })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Continue with GitHub/i })).toBeInTheDocument();
-    expect(screen.getByText('backend/app/services/task_executor.py')).toBeInTheDocument();
+    expect(screen.getByText('task_executor.py')).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('tab', { name: 'AST Query' }));
-    expect(screen.getByText('backend/app/services/retrieval_service.py')).toBeInTheDocument();
+    const applyBtn = screen.getByRole('button', { name: /Apply guard/i });
+    expect(applyBtn).toHaveAttribute('aria-pressed', 'false');
+    fireEvent.click(applyBtn);
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Draft PR' }));
-    expect(screen.getByText('backend/app/api/v1/endpoints/tasks.py')).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole('button', { name: /Copy publish_draft_pr/i }));
-    expect(await screen.findByText('Copied')).toBeInTheDocument();
-    expect(writeText).toHaveBeenCalledOnce();
+    const appliedBtn = screen.getByRole('button', { name: /Applied/i });
+    expect(appliedBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByText(/approval_gate\.wait_for_human\(step\.id\)/)).toBeInTheDocument();
   });
 
   it('consolidates AppLayout and RepositoryStudioLayout into a single header with portal and IDE Activity Rail', async () => {
