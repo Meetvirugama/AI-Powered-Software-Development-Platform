@@ -76,15 +76,19 @@ def test_list_repositories_reports_true_total_in_header(client: TestClient, db_s
 
 
 def test_default_repository_list_is_bounded(client: TestClient, db_session) -> None:
-    _, _, headers = _seed_user_with_repos(db_session, count=105)
+    _, repos, headers = _seed_user_with_repos(db_session, count=105)
+    created_at = datetime.now(timezone.utc)
+    for repo in repos:
+        repo.created_at = created_at
+    db_session.commit()
     first = client.get("/api/v1/repositories", headers=headers)
     second = client.get("/api/v1/repositories?page=2", headers=headers)
     assert first.status_code == second.status_code == 200
     assert first.headers["x-total-count"] == second.headers["x-total-count"] == "105"
-    first_ids = {item["id"] for item in first.json()}
-    second_ids = {item["id"] for item in second.json()}
+    first_ids = [item["id"] for item in first.json()]
+    second_ids = [item["id"] for item in second.json()]
     assert len(first_ids) == 100 and len(second_ids) == 5
-    assert first_ids.isdisjoint(second_ids)
+    assert first_ids + second_ids == sorted((str(repo.id) for repo in repos), reverse=True)
 
 
 def test_repository_issues_paginate_after_filtering(client: TestClient, db_session) -> None:
