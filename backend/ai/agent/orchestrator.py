@@ -129,8 +129,27 @@ class AgentOrchestrator:
             max_tool_calls=getattr(settings, "agent_max_tool_calls", 6),
             max_model_calls=getattr(settings, "agent_max_model_calls", 4),
             max_parallel_tool_calls=getattr(settings, "agent_max_parallel_tool_calls", 2),
-            max_input_tokens=getattr(settings, "agent_max_input_tokens", 12000),
-            max_output_tokens=getattr(settings, "agent_max_output_tokens", 2000),
+            max_input_tokens=min(
+                int(getattr(settings, "agent_max_input_tokens", 12000)),
+                max(
+                    512,
+                    int(settings.groq_tpm_budget)
+                    - min(
+                        int(getattr(settings, "agent_max_output_tokens", 2000)),
+                        int(getattr(settings, "ai_max_output_tokens", 2048)),
+                    ),
+                ),
+            )
+            if getattr(settings, "groq_tpm_budget", None)
+            and (getattr(settings, "agent_primary_provider", "groq") or "groq").lower() == "groq"
+            else getattr(settings, "agent_max_input_tokens", 12000),
+            max_output_tokens=min(
+                int(getattr(settings, "agent_max_output_tokens", 2000)),
+                int(getattr(settings, "ai_max_output_tokens", 2048)),
+            )
+            if getattr(settings, "groq_tpm_budget", None)
+            and (getattr(settings, "agent_primary_provider", "groq") or "groq").lower() == "groq"
+            else getattr(settings, "agent_max_output_tokens", 2000),
             max_request_seconds=getattr(settings, "agent_max_request_seconds", 35.0),
         )
 

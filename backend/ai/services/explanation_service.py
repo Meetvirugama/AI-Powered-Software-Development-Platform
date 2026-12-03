@@ -270,11 +270,15 @@ class CodeExplanationService(CodeExplanationServiceProtocol):
             Message(role="user", content=user_content),
         ]
 
+        from ai.context.token_budget import resolve_service_max_output_tokens
+
         req = LLMRequest(
             model=self._model,
             messages=messages,
             temperature=0.1,
-            max_tokens=_LEVEL_MAX_TOKENS[level_key],
+            max_tokens=resolve_service_max_output_tokens(
+                _LEVEL_MAX_TOKENS[level_key], llm_gateway=self._llm
+            ),
             response_schema=CodeExplanation,
         )
 

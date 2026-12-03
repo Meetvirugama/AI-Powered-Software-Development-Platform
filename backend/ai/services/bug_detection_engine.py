@@ -214,19 +214,9 @@ class BugDetectionEngine(BugDetectionServiceProtocol):
                 Message(role="user", content=user_prompt),
             ]
 
-            prov = getattr(self._llm, "provider", None)
-            prov_name = str(
-                getattr(prov, "provider_name", None) or getattr(prov, "name", "") or ""
-            ).lower()
-            is_groq = prov_name == "groq"
-            tpm_budget = None
-            try:
-                from app.core.config import get_settings
+            from ai.context.token_budget import resolve_service_max_output_tokens
 
-                tpm_budget = getattr(get_settings(), "groq_tpm_budget", None)
-            except Exception:  # noqa: BLE001
-                tpm_budget = None
-            max_tokens = 1800 if (is_groq and tpm_budget is not None) else 2048
+            max_tokens = resolve_service_max_output_tokens(2048, llm_gateway=self._llm)
 
             req = LLMRequest(
                 model=self._model,

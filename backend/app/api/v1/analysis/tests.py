@@ -142,6 +142,21 @@ async def _execute_generate_tests_pipeline(
             preloaded_repo=repo,
             github_source_service=github_source_service,
         )
+        from ai.context.token_budget import resolve_constrained_context_budget
+        from ai.prompts import load_prompt
+        from app.core.config import get_settings
+        from app.schemas.analysis import TestGenerationResult
+
+        settings = get_settings()
+        effective_test_budget = resolve_constrained_context_budget(
+            requested_context_budget=payload.options.max_context_tokens,
+            system_prompt=load_prompt("test_generation_system"),
+            response_schema=TestGenerationResult,
+            tpm_budget=getattr(settings, "groq_tpm_budget", None),
+            max_output_tokens=getattr(settings, "ai_max_output_tokens", 2048),
+            provider=getattr(settings, "ai_primary_provider", None),
+            model=getattr(settings, "groq_chat_model", None),
+        )
         test_context, proposed_test_path = await run_db(
             db,
             build_repository_test_context,
@@ -150,7 +165,7 @@ async def _execute_generate_tests_pipeline(
             detection=detection,
             manifest_contents=manifest_contents,
             all_repo_files=all_repo_files,
-            token_budget=payload.options.max_context_tokens,
+            token_budget=effective_test_budget,
         )
 
     req_result = None
