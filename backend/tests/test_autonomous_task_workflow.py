@@ -288,3 +288,43 @@ def test_redis_worker_cross_process_workflow_status_sync(monkeypatch, fake_redis
         assert captured_timeouts and captured_timeouts[0] >= 130.0
     finally:
         client_inst.close()
+
+
+@patch("ai.workflows.autonomous_task_workflow.step_validate_approval")
+@patch("ai.workflows.autonomous_task_workflow.step_initialize_workspace")
+@patch("ai.workflows.autonomous_task_workflow.step_execute_plan_and_synthesize")
+def test_workflow_halts_cleanly_when_cancelled_mid_execution(
+    mock_plan,
+    mock_ws,
+    mock_appr,
+    monkeypatch,
+    fake_redis,
+) -> None:
+    """Mid-workflow cancellation halts before subsequent steps and marks status CANCELLED."""
+    from ai.workflows import autonomous_task_workflow as wf_mod
+
+    task_id = str(uuid.uuid4())
+    monkeypatch.setattr(wf_mod, "get_redis", lambda: fake_redis)
+
+    mock_appr.return_value = {"task_id": task_id, "plan_version": 1}
+
+    def cancel_during_ws(_tid: str):
+        wf_mod.request_workflow_cancellation(task_id)
+        return {"workspace_path": "/tmp/ws"}
+
+    mock_ws.side_effect = cancel_during_ws
+
+    res = run_autonomous_task_workflow(
+        AutonomousWorkflowInput(
+            task_id=task_id,
+            approved_plan_version=1,
+            run_tests=True,
+            auto_repair=True,
+        )
+    )
+
+    assert res.status == AutonomousWorkflowStatus.CANCELLED
+    assert "VALIDATE_APPROVAL" in res.completed_steps
+    assert "INITIALIZE_WORKSPACE" in res.completed_steps
+    mock_plan.assert_not_called()
+
