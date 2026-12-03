@@ -14,6 +14,11 @@
 > - **Upstash Redis**: `ap-south-1` (Mumbai)
 > - **Vercel Frontend Functions / Edge**: `bom1` (Mumbai)
 
+The runtime preloads a local PyTorch cross-encoder into each API worker. Before increasing
+`UVICORN_WORKERS`, measure warmed worker RSS and retrieval p95 under expected concurrent load.
+The experimental ONNX path requires an exported model and `onnxruntime`. Use retrieval
+quality and latency checks on the same corpus and host before changing the production backend.
+
 - [ ] **Resource Group:** `ai-platform-rg` (region: **Central India** — matches existing deployment)
 - [ ] **Azure Database for PostgreSQL Flexible Server**
   - Enable the `pgvector` extension: `CREATE EXTENSION IF NOT EXISTS vector;`
