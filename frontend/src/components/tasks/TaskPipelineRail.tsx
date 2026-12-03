@@ -157,7 +157,7 @@ function StageIcon({ state }: { state: PipelineStageState }) {
     return <CheckCircle2 className="h-3.5 w-3.5 text-emerald-700 dark:text-emerald-400 shrink-0" aria-hidden="true" />;
   }
   if (state === 'active') {
-    return <Loader2 className="h-3.5 w-3.5 text-signal dark:text-signal-secondary animate-spin shrink-0" aria-hidden="true" />;
+    return <Loader2 className="h-3.5 w-3.5 text-signal dark:text-orange-300 animate-spin shrink-0" aria-hidden="true" />;
   }
   if (state === 'error') {
     return <AlertTriangle className="h-3.5 w-3.5 text-rose-700 dark:text-rose-400 shrink-0" aria-hidden="true" />;

@@ -148,8 +148,8 @@ export function Dashboard() {
               className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3"
               aria-label="Repository list"
             >
-              {data.items.map((repo) => (
-                <RepositoryCard key={repo.id} repo={repo} />
+              {data.items.map((repo, i) => (
+                <RepositoryCard key={repo.id} repo={repo} index={i} />
               ))}
             </div>
           )}

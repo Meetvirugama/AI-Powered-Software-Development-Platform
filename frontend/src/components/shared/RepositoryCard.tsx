@@ -96,9 +96,11 @@ function formatLastSynced(isoString: string | null): string {
 
 interface RepositoryCardProps {
   repo: Repository;
+  /** Position in the grid, used to stagger the entrance animation. */
+  index?: number;
 }
 
-export const RepositoryCard = memo(function RepositoryCard({ repo }: RepositoryCardProps) {
+export const RepositoryCard = memo(function RepositoryCard({ repo, index = 0 }: RepositoryCardProps) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [showConfirmDelete, setShowConfirmDelete] = useState(false);
@@ -143,7 +145,8 @@ export const RepositoryCard = memo(function RepositoryCard({ repo }: RepositoryC
     <article
       onMouseEnter={handlePrefetch}
       onFocus={handlePrefetch}
-      className="group relative flex flex-col gap-3 min-w-0 rounded-lg border border-border bg-card ci-card-surface p-4 transition-colors hover:border-foreground/20"
+      style={{ animationDelay: `${Math.min(index, 8) * 40}ms` }}
+      className="ci-rise group relative flex flex-col gap-3 min-w-0 rounded-lg border border-border bg-card p-4 transition-[border-color,box-shadow] duration-200 hover:border-foreground/20 hover:shadow-[0_10px_24px_-16px_rgb(0_0_0/0.45)]"
       aria-label={`Repository ${repo.full_name}`}
     >
       {/* Header row */}

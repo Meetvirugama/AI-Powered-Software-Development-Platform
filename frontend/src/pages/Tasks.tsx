@@ -257,8 +257,8 @@ export function Tasks() {
         ) : (
           <div className="space-y-6 pb-4">
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-              {tasks.map((task) => (
-                <TaskCard key={task.task_id} task={task} />
+              {tasks.map((task, i) => (
+                <TaskCard key={task.task_id} task={task} index={i} />
               ))}
             </div>
 

@@ -17,7 +17,7 @@ import {
   Terminal,
   Wrench,
 } from 'lucide-react';
-import { cn } from '../../lib/utils';
+import { cn, humanizeEnum } from '../../lib/utils';
 import { Button } from '../ui/Button';
 import { Badge } from '../ui/Badge';
 import type { PlanStep, TaskPlan } from '../../types/task';
@@ -424,7 +424,7 @@ export const RepositoryTaskWorkspaceTab: React.FC<RepositoryTaskWorkspaceTabProp
                 <h3 className="text-xs font-semibold text-muted-foreground">
                   Isolated Sandbox Status
                 </h3>
-                <Badge tone="neutral">{workspaceMeta.status}</Badge>
+                <Badge tone="neutral">{humanizeEnum(workspaceMeta.status)}</Badge>
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
@@ -486,7 +486,7 @@ export const RepositoryTaskWorkspaceTab: React.FC<RepositoryTaskWorkspaceTabProp
               <div className="p-2.5 rounded-md bg-muted/20 border border-border space-y-1 min-w-0">
                 <span className="text-xs text-muted-foreground">Isolated Branch</span>
                 <div className="font-mono text-xs text-foreground font-semibold flex items-center gap-1.5 min-w-0">
-                  <GitBranch className="h-3.5 w-3.5 text-signal dark:text-signal-secondary shrink-0" aria-hidden="true" />
+                  <GitBranch className="h-3.5 w-3.5 text-signal dark:text-orange-300 shrink-0" aria-hidden="true" />
                   <span className="truncate">{workspaceMeta.branch_name}</span>
                 </div>
               </div>
@@ -520,7 +520,7 @@ export const RepositoryTaskWorkspaceTab: React.FC<RepositoryTaskWorkspaceTabProp
                           <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" aria-hidden="true" />
                         )}
                         {stepStatus === 'IN_PROGRESS' && (
-                          <Loader2 className="h-3.5 w-3.5 text-signal dark:text-signal-secondary animate-spin shrink-0" aria-hidden="true" />
+                          <Loader2 className="h-3.5 w-3.5 text-signal dark:text-orange-300 animate-spin shrink-0" aria-hidden="true" />
                         )}
                         {stepStatus === 'FAILED' && (
                           <AlertCircle className="h-3.5 w-3.5 text-rose-600 dark:text-rose-400 shrink-0" aria-hidden="true" />
@@ -540,7 +540,7 @@ export const RepositoryTaskWorkspaceTab: React.FC<RepositoryTaskWorkspaceTabProp
                             : stepStatus === 'FAILED'
                             ? 'text-rose-700 dark:text-rose-400'
                             : stepStatus === 'IN_PROGRESS'
-                            ? 'text-orange-700 dark:text-signal-secondary'
+                            ? 'text-orange-700 dark:text-orange-300'
                             : 'text-muted-foreground'
                         )}
                       >

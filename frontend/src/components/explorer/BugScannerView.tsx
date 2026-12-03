@@ -77,9 +77,9 @@ const SEVERITY_CONFIG: Record<
   LOW: {
     label: 'Low',
     icon: Info,
-    badgeClass: 'bg-signal-secondary/70 dark:bg-muted text-orange-800 dark:text-signal-secondary border-signal/30',
-    pillClass: 'hover:bg-accent data-[active=true]:bg-accent data-[active=true]:text-orange-800 dark:data-[active=true]:text-signal-secondary data-[active=true]:border-foreground/30',
-    textClass: 'text-orange-700 dark:text-signal-secondary',
+    badgeClass: 'bg-signal-secondary/70 dark:bg-muted text-orange-800 dark:text-orange-300 border-signal/30',
+    pillClass: 'hover:bg-accent data-[active=true]:bg-accent data-[active=true]:text-orange-800 dark:data-[active=true]:text-orange-300 data-[active=true]:border-foreground/30',
+    textClass: 'text-orange-700 dark:text-orange-300',
     borderClass: 'border-l-signal',
   },
   INFO: {
@@ -453,7 +453,7 @@ export function BugScannerView({
         {/* Engine Origin Counts */}
         <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs">
           <div className="rounded-md bg-muted/20 border border-border p-2 flex items-center gap-2">
-            <Cpu className="h-3.5 w-3.5 text-signal dark:text-signal-secondary shrink-0" aria-hidden="true" />
+            <Cpu className="h-3.5 w-3.5 text-signal dark:text-orange-300 shrink-0" aria-hidden="true" />
             <div className="min-w-0">
               <div className="text-xs text-muted-foreground">Static Rules</div>
               <div className="font-bold text-foreground text-xs mt-0.5 tabular-nums">
@@ -886,7 +886,7 @@ const BugFindingCard = memo(function BugFindingCard({
                     ? 'bg-rose-500/15 text-rose-300 border-rose-500/30'
                     : finding.priority_score >= 60
                     ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
-                    : 'bg-signal-secondary/70 dark:bg-muted text-orange-800 dark:text-signal-secondary border-signal/30'
+                    : 'bg-signal-secondary/70 dark:bg-muted text-orange-800 dark:text-orange-300 border-signal/30'
                 )}
                 title={`Calculated Priority Score: ${finding.priority_score}/100 (Formula: 0.35S + 0.25R + 0.20E + 0.10B + 0.10C)`}
               >

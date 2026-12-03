@@ -38,7 +38,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { cn } from '../lib/utils';
+import { cn, humanizeEnum } from '../lib/utils';
 import { useRepository } from '../hooks/useRepositories';
 import { apiClient } from '../services/api';
 import {
@@ -108,7 +108,7 @@ const STATUS_BADGE_MAP: Record<
   },
   PLANNING: {
     label: 'Planning…',
-    className: 'bg-signal-secondary/70 dark:bg-muted text-orange-800 dark:text-signal-secondary border-signal/30',
+    className: 'bg-signal-secondary/70 dark:bg-muted text-orange-800 dark:text-orange-300 border-signal/30',
     icon: Bot,
   },
   PENDING_APPROVAL: {
@@ -128,17 +128,17 @@ const STATUS_BADGE_MAP: Record<
   },
   WORKSPACE_SETUP: {
     label: 'Setting Up Sandbox',
-    className: 'bg-signal-secondary/70 dark:bg-muted text-orange-800 dark:text-signal-secondary border-signal/30',
+    className: 'bg-signal-secondary/70 dark:bg-muted text-orange-800 dark:text-orange-300 border-signal/30',
     icon: Terminal,
   },
   EXECUTING: {
     label: 'Agent Executing',
-    className: 'bg-signal-secondary/70 dark:bg-muted text-orange-800 dark:text-signal-secondary border-signal/30',
+    className: 'bg-signal-secondary/70 dark:bg-muted text-orange-800 dark:text-orange-300 border-signal/30',
     icon: Zap,
   },
   TESTING: {
     label: 'Running Tests',
-    className: 'bg-signal-secondary/70 dark:bg-muted text-orange-800 dark:text-signal-secondary border-signal/30',
+    className: 'bg-signal-secondary/70 dark:bg-muted text-orange-800 dark:text-orange-300 border-signal/30',
     icon: FlaskConical,
   },
   REPAIRING: {
@@ -148,7 +148,7 @@ const STATUS_BADGE_MAP: Record<
   },
   VERIFYING: {
     label: 'Verifying Quality',
-    className: 'bg-signal-secondary/70 dark:bg-muted text-orange-800 dark:text-signal-secondary border-signal/30',
+    className: 'bg-signal-secondary/70 dark:bg-muted text-orange-800 dark:text-orange-300 border-signal/30',
     icon: ShieldCheck,
   },
   READY_FOR_PUBLICATION: {
@@ -158,7 +158,7 @@ const STATUS_BADGE_MAP: Record<
   },
   PUBLISHING: {
     label: 'Publishing PR…',
-    className: 'bg-signal-secondary/70 dark:bg-muted text-orange-800 dark:text-signal-secondary border-signal/30',
+    className: 'bg-signal-secondary/70 dark:bg-muted text-orange-800 dark:text-orange-300 border-signal/30',
     icon: GitPullRequest,
   },
   DRAFT_PR_CREATED: {
@@ -1157,7 +1157,7 @@ export function RepositoryTaskStudio() {
           <div className="flex-1 min-h-0 overflow-y-auto p-2 space-y-1.5">
             {loadingTasks && tasks.length === 0 ? (
               <div className="p-8 text-center text-xs text-muted-foreground space-y-2">
-                <Loader2 className="h-5 w-5 animate-spin mx-auto text-signal dark:text-signal-secondary" aria-hidden="true" />
+                <Loader2 className="h-5 w-5 animate-spin mx-auto text-signal dark:text-orange-300" aria-hidden="true" />
                 <p>Loading agent tasks…</p>
               </div>
             ) : filteredTasks.length === 0 ? (
@@ -1337,7 +1337,7 @@ export function RepositoryTaskStudio() {
                         Next: {nextStepInfo.stage}
                       </span>
                       {nextStepInfo.inProgress && (
-                        <span className="inline-flex items-center gap-1 text-[11px] font-medium text-orange-700 dark:text-signal-secondary">
+                        <span className="inline-flex items-center gap-1 text-[11px] font-medium text-orange-700 dark:text-orange-300">
                           <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
                           <span>In progress</span>
                         </span>
@@ -1510,7 +1510,7 @@ export function RepositoryTaskStudio() {
                     className="rounded-lg border border-border bg-card p-3 space-y-1 text-xs text-muted-foreground"
                   >
                     <p className="font-medium text-foreground">
-                      {(workflow.current_step || workflow.status).replaceAll('_', ' ')}
+                      {humanizeEnum(workflow.current_step || workflow.status)}
                     </p>
                     <p>
                       {workflow.durability_mode === 'DBOS_DURABLE'

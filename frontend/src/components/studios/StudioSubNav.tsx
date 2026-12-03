@@ -135,20 +135,20 @@ export function RepoHeaderControls({
           <ArrowLeft className="h-3.5 w-3.5" />
         </Link>
 
-        <div className="flex items-center gap-1 min-w-0 shrink-0 text-[13px] font-medium">
+        <div className="flex items-center gap-1 min-w-0 text-[13px] font-medium">
           {repoOrg && (
             <>
               <span className="hidden sm:inline text-muted-foreground truncate">{repoOrg}</span>
               <span className="hidden sm:inline text-muted-foreground/60">/</span>
             </>
           )}
-          <span className="text-foreground font-semibold truncate max-w-[38vw] sm:max-w-[200px]">
+          <span className="text-foreground font-semibold truncate sm:max-w-[200px]">
             {repoName}
           </span>
         </div>
 
         {repository?.default_branch && (
-          <div ref={branchMenuRef} className="relative min-w-0">
+          <div ref={branchMenuRef} className="relative shrink-0">
             <button
               type="button"
               onClick={() => setIsBranchMenuOpen((prev) => !prev)}
@@ -164,7 +164,7 @@ export function RepoHeaderControls({
               ) : (
                 <GitBranch className="h-3 w-3" />
               )}
-              <span className="max-w-[56px] sm:max-w-[140px] truncate">{repository.default_branch}</span>
+              <span className="hidden sm:inline max-w-[140px] truncate">{repository.default_branch}</span>
               <ChevronDown className="h-3 w-3 opacity-70" />
             </button>
 
@@ -270,7 +270,7 @@ export function RepoHeaderControls({
           <button
             type="button"
             onClick={onOpenCommandPalette}
-            className="hidden sm:inline-flex h-7 items-center gap-2 px-2.5 text-xs text-muted-foreground bg-background hover:bg-accent hover:text-foreground border border-border rounded-md transition-colors cursor-pointer"
+            className="hidden xl:inline-flex h-7 items-center gap-2 px-2.5 text-xs text-muted-foreground bg-background hover:bg-accent hover:text-foreground border border-border rounded-md transition-colors cursor-pointer"
             title="Open Command Palette (Cmd/Ctrl + K)"
           >
             <Search className="h-3.5 w-3.5" />

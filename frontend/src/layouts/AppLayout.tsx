@@ -1,6 +1,6 @@
 import { Suspense, useEffect, useState, type ReactNode } from 'react';
 import { Outlet, NavLink, useNavigate, useLocation, matchPath } from 'react-router-dom';
-import { MotionConfig } from 'motion/react';
+import { MotionConfig, motion } from 'motion/react';
 import { useAppStore } from '../stores/useAppStore';
 import { useAuth } from '../hooks/useAuth';
 import { useRealtimeRepositories } from '../hooks/useRealtimeRepositories';
@@ -117,26 +117,27 @@ export function AppLayout() {
           'fixed inset-y-0 left-0 z-40 flex flex-col flex-shrink-0 w-56 bg-card border-r border-border transition-[transform,width] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]',
           'md:relative md:inset-auto md:z-20 md:translate-x-0',
           mobileNavOpen ? 'translate-x-0 shadow-xl md:shadow-none' : '-translate-x-full',
-          sidebarOpen ? 'md:w-56' : 'md:w-14'
+          sidebarOpen ? 'md:w-14 lg:w-56' : 'md:w-14'
         )}
       >
         <div
           className={cn(
             'h-12 flex items-center justify-between px-3 border-b border-border gap-2',
-            !sidebarOpen && 'md:justify-center md:px-2'
+            sidebarOpen ? 'md:max-lg:justify-center md:max-lg:px-2' : 'md:justify-center md:px-2'
           )}
         >
-          <div className="flex items-center gap-2.5 min-w-0">
-            <BrandMark />
-            <span
-              className={cn(
-                'font-semibold text-[13px] text-foreground tracking-tight truncate',
-                !sidebarOpen && 'md:hidden'
-              )}
-            >
-              MoonLit
+          <NavLink
+            to="/app/dashboard"
+            onClick={() => setMobileNavOpen(false)}
+            aria-label="MoonLit home"
+            className="group/brand flex items-center gap-2.5 min-w-0 rounded-md"
+          >
+            <BrandMark size={26} className="transition-transform duration-300 ease-out group-hover/brand:-rotate-12" />
+            <span className={cn('min-w-0 leading-none', sidebarOpen ? 'md:max-lg:hidden' : 'md:hidden')}>
+              <span className="block text-[15px] font-semibold tracking-[-0.01em] text-foreground">MoonLit</span>
+              <span className="mt-0.5 block text-[11px] text-muted-foreground">Code workspace</span>
             </span>
-          </div>
+          </NavLink>
           <button
             type="button"
             onClick={() => setMobileNavOpen(false)}
@@ -178,21 +179,37 @@ export function AppLayout() {
           />
         </nav>
 
-        <div
-          className={cn(
-            'p-2.5 border-t border-border flex items-center gap-2.5',
-            !sidebarOpen && 'md:justify-center md:px-2'
-          )}
-        >
+        <div className="p-2 border-t border-border">
           <div
             title={!sidebarOpen ? (user?.login ?? 'Developer') : undefined}
-            className="h-7 w-7 rounded-md bg-muted border border-border text-foreground flex items-center justify-center text-xs font-mono font-medium shrink-0"
+            className={cn(
+              'flex items-center gap-2.5 rounded-md p-1.5 transition-colors hover:bg-accent/60',
+              sidebarOpen ? 'md:max-lg:justify-center' : 'md:justify-center'
+            )}
           >
-            {user?.login ? user.login[0].toUpperCase() : 'U'}
-          </div>
-          <div className={cn('min-w-0 flex-1', !sidebarOpen && 'md:hidden')}>
-            <p className="text-xs font-medium text-foreground truncate">{user?.login ?? 'Developer'}</p>
-            <p className="text-[11px] text-muted-foreground truncate">GitHub</p>
+            {user?.avatar_url ? (
+              <img
+                src={user.avatar_url}
+                alt=""
+                className="h-8 w-8 shrink-0 rounded-full border border-border object-cover"
+              />
+            ) : (
+              <span
+                aria-hidden="true"
+                className="h-8 w-8 shrink-0 rounded-full bg-signal-secondary text-orange-700 dark:text-orange-300 flex items-center justify-center text-[13px] font-semibold"
+              >
+                {user?.login ? user.login[0].toUpperCase() : 'U'}
+              </span>
+            )}
+            <div className={cn('min-w-0 flex-1', sidebarOpen ? 'md:max-lg:hidden' : 'md:hidden')}>
+              <p className="text-[13px] font-medium leading-tight text-foreground truncate">
+                {user?.name || user?.login || 'Developer'}
+              </p>
+              <p className="mt-0.5 flex items-center gap-1 text-xs text-muted-foreground truncate">
+                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500" aria-hidden="true" />
+                {user?.login ? `@${user.login}` : 'GitHub'}
+              </p>
+            </div>
           </div>
         </div>
       </aside>
@@ -286,7 +303,10 @@ export function AppLayout() {
                     <Outlet />
                   </div>
                 ) : (
-                  <div className="h-full flex flex-col min-h-0 max-w-6xl w-full mx-auto px-4 py-5 sm:px-8 sm:py-6 overflow-hidden">
+                  <div
+                    key={location.pathname}
+                    className="ci-page-enter h-full flex flex-col min-h-0 max-w-6xl w-full mx-auto px-4 py-5 sm:px-8 sm:py-6 overflow-hidden"
+                  >
                     <Outlet />
                   </div>
                 )}
@@ -324,15 +344,27 @@ function SidebarLink({ to, icon, label, collapsed, onNavigate }: SidebarLinkProp
         className={({ isActive }) =>
           cn(
             'relative flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-[13px] font-medium transition-colors cursor-pointer',
-            collapsed && 'md:justify-center md:px-0',
+            collapsed ? 'md:justify-center md:px-0' : 'md:max-lg:justify-center md:max-lg:px-0',
             isActive
               ? 'bg-accent text-foreground'
               : 'text-muted-foreground hover:text-foreground hover:bg-accent/55'
           )
         }
       >
-        {icon}
-        <span className={cn('truncate', collapsed && 'md:hidden')}>{label}</span>
+        {({ isActive }) => (
+          <>
+            {isActive && (
+              <motion.span
+                layoutId="sidebar-active-marker"
+                className="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-full bg-cta"
+                transition={{ type: 'spring', stiffness: 520, damping: 40 }}
+                aria-hidden="true"
+              />
+            )}
+            {icon}
+            <span className={cn('truncate', collapsed ? 'md:hidden' : 'md:max-lg:hidden')}>{label}</span>
+          </>
+        )}
       </NavLink>
     </Tooltip>
   );

@@ -386,6 +386,38 @@ details.ci-accordion[open]::details-content {
   animation: ciStageEnter 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
+/* Cards rise in with a short stagger (delay set inline per card) */
+@keyframes ciRise {
+  0% {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.ci-rise {
+  animation: ciRise 360ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* Route content fades up on navigation */
+@keyframes ciPageEnter {
+  0% {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.ci-page-enter {
+  animation: ciPageEnter 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
 /* Validation / auth error horizontal shake (360ms) using GPU transform only */
 @keyframes ciShake {
   0% { transform: translateX(0); }

@@ -41,3 +41,10 @@ export function getDecisionPlanVersion(evt: TaskEvent, task: TaskDetailResponse)
   }
   return task.plan_version
 }
+
+/** Turn an API enum like "IN_USE" or "RUNNING" into readable sentence case ("In use", "Running"). */
+export function humanizeEnum(value: string | null | undefined): string {
+  if (!value) return '';
+  const words = value.replace(/[_-]+/g, ' ').trim().toLowerCase();
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}

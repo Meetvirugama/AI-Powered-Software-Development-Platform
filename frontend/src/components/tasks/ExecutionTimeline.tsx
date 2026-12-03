@@ -61,13 +61,13 @@ function getEventIcon(eventType: string): { icon: ReactNode; bgClass: string; te
       return {
         icon: <Brain className="h-3.5 w-3.5" />,
         bgClass: 'bg-muted border-border',
-        textClass: 'text-orange-700 dark:text-signal-secondary',
+        textClass: 'text-orange-700 dark:text-orange-300',
       };
     case 'PLAN_REVISED':
       return {
         icon: <RefreshCw className="h-3.5 w-3.5" />,
         bgClass: 'bg-muted border-border',
-        textClass: 'text-orange-700 dark:text-signal-secondary',
+        textClass: 'text-orange-700 dark:text-orange-300',
       };
     case 'PLAN_APPROVED':
       return {
@@ -87,7 +87,7 @@ function getEventIcon(eventType: string): { icon: ReactNode; bgClass: string; te
       return {
         icon: <FolderGit2 className="h-3.5 w-3.5" />,
         bgClass: 'bg-muted border-border',
-        textClass: 'text-orange-700 dark:text-signal-secondary',
+        textClass: 'text-orange-700 dark:text-orange-300',
       };
     case 'WORKSPACE_CREATION_FAILED':
       return {
@@ -99,13 +99,13 @@ function getEventIcon(eventType: string): { icon: ReactNode; bgClass: string; te
       return {
         icon: <GitCommit className="h-3.5 w-3.5" />,
         bgClass: 'bg-muted border-border',
-        textClass: 'text-orange-700 dark:text-signal-secondary',
+        textClass: 'text-orange-700 dark:text-orange-300',
       };
     case 'BRANCH_SETUP':
       return {
         icon: <GitBranch className="h-3.5 w-3.5" />,
         bgClass: 'bg-muted border-border',
-        textClass: 'text-orange-700 dark:text-signal-secondary',
+        textClass: 'text-orange-700 dark:text-orange-300',
       };
     case 'EXECUTION_STARTED':
     case 'EXECUTING':
@@ -113,7 +113,7 @@ function getEventIcon(eventType: string): { icon: ReactNode; bgClass: string; te
       return {
         icon: <Play className="h-3.5 w-3.5" />,
         bgClass: 'bg-muted border-border',
-        textClass: 'text-orange-700 dark:text-signal-secondary',
+        textClass: 'text-orange-700 dark:text-orange-300',
       };
     case 'EXECUTION_PAUSED':
       return {
@@ -125,7 +125,7 @@ function getEventIcon(eventType: string): { icon: ReactNode; bgClass: string; te
       return {
         icon: <Play className="h-3.5 w-3.5" />,
         bgClass: 'bg-muted border-border',
-        textClass: 'text-orange-700 dark:text-signal-secondary',
+        textClass: 'text-orange-700 dark:text-orange-300',
       };
     case 'EXECUTION_STOPPED':
       return {
@@ -205,7 +205,7 @@ function getEventIcon(eventType: string): { icon: ReactNode; bgClass: string; te
       return {
         icon: <GitCommit className="h-3.5 w-3.5" />,
         bgClass: 'bg-muted border-border',
-        textClass: 'text-orange-700 dark:text-signal-secondary',
+        textClass: 'text-orange-700 dark:text-orange-300',
       };
     case 'DIFF_VALIDATION_FAILED':
       return {
@@ -223,14 +223,14 @@ function getEventIcon(eventType: string): { icon: ReactNode; bgClass: string; te
       return {
         icon: <GitBranch className="h-3.5 w-3.5" />,
         bgClass: 'bg-muted border-border',
-        textClass: 'text-orange-700 dark:text-signal-secondary',
+        textClass: 'text-orange-700 dark:text-orange-300',
       };
     case 'VERIFYING':
     case 'VERIFICATION_STARTED':
       return {
         icon: <ShieldCheck className="h-3.5 w-3.5" />,
         bgClass: 'bg-muted border-border',
-        textClass: 'text-orange-700 dark:text-signal-secondary',
+        textClass: 'text-orange-700 dark:text-orange-300',
       };
     case 'VERIFICATION_COMPLETED':
     case 'VERIFICATION_PASSED':
@@ -261,7 +261,7 @@ function getEventIcon(eventType: string): { icon: ReactNode; bgClass: string; te
       return {
         icon: <UploadCloud className="h-3.5 w-3.5" />,
         bgClass: 'bg-muted border-border',
-        textClass: 'text-orange-700 dark:text-signal-secondary',
+        textClass: 'text-orange-700 dark:text-orange-300',
       };
     case 'DRAFT_PR_CREATED':
     case 'DRAFT_PR_PUBLISHED':
@@ -315,7 +315,7 @@ function getEventIcon(eventType: string): { icon: ReactNode; bgClass: string; te
       return {
         icon: <Play className="h-3.5 w-3.5" />,
         bgClass: 'bg-muted border-border',
-        textClass: 'text-orange-700 dark:text-signal-secondary',
+        textClass: 'text-orange-700 dark:text-orange-300',
       };
     case 'COMMAND_EXECUTED':
       return {

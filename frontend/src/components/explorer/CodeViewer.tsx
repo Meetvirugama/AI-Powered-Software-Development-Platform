@@ -410,7 +410,7 @@ export function CodeViewer({
 
           {/* Active Cited Source Badge */}
           {isCitedSourceActive && highlightedSource && (
-            <span className="inline-flex items-center gap-1 text-orange-800 dark:text-signal-secondary font-medium bg-signal-secondary/70 dark:bg-muted px-2 py-0.5 rounded border border-signal/30 text-[10px]">
+            <span className="inline-flex items-center gap-1 text-orange-800 dark:text-orange-300 font-medium bg-signal-secondary/70 dark:bg-muted px-2 py-0.5 rounded border border-signal/30 text-[10px]">
               <span>Cited: L{highlightedSource.start_line}–L{highlightedSource.end_line}</span>
               {onClearHighlightedSource && (
                 <button
@@ -583,7 +583,7 @@ export function CodeViewer({
                       isInTarget
                         ? 'bg-accent text-foreground font-bold'
                         : isInCited
-                        ? 'bg-signal-secondary/70 dark:bg-signal/15 text-orange-800 dark:text-signal-secondary font-bold border-r-2 border-signal'
+                        ? 'bg-signal-secondary/70 dark:bg-signal/15 text-orange-800 dark:text-orange-300 font-bold border-r-2 border-signal'
                         : undefined
                     )}
                     title={`Click to select line ${lineNum} (Shift+click for range)`}
@@ -701,7 +701,7 @@ export function CodeViewerEmptyState({
     return (
       <div className="flex-1 flex flex-col items-center justify-center p-8 text-center text-muted-foreground">
         <div className="ci-card-surface border-l-[3px] border-l-signal p-6 max-w-md">
-          <FileCode className="h-8 w-8 mb-2 mx-auto text-signal dark:text-signal-secondary" aria-hidden="true" />
+          <FileCode className="h-8 w-8 mb-2 mx-auto text-signal dark:text-orange-300" aria-hidden="true" />
           <h4 className="text-sm font-semibold text-foreground">Cited File Not in Loaded Preview</h4>
           <p className="text-xs text-muted-foreground mt-1 break-all">
             The cited file <code className="font-mono text-primary px-1 bg-muted/60 rounded">{fileParam}</code> was not found in the first {loadedFilesCount} loaded files (total: {totalFiles ?? 'unknown'}).

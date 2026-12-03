@@ -167,7 +167,7 @@ const SOURCE_TYPE_CONFIG: Record<
   STATIC: {
     label: 'Static Check',
     icon: Cpu,
-    className: 'bg-signal-secondary/70 dark:bg-muted text-orange-800 dark:text-signal-secondary border-signal/30',
+    className: 'bg-signal-secondary/70 dark:bg-muted text-orange-800 dark:text-orange-300 border-signal/30',
     description: 'Deterministic static rule or secret scanner',
   },
   AI: {
@@ -199,7 +199,7 @@ const CATEGORY_NAMES: Record<ReviewCategory, string> = {
 };
 
 const CATEGORY_COLORS: Record<ReviewCategory, string> = {
-  correctness: 'text-orange-800 dark:text-signal-secondary bg-signal-secondary/70 dark:bg-muted border-signal/30',
+  correctness: 'text-orange-800 dark:text-orange-300 bg-signal-secondary/70 dark:bg-muted border-signal/30',
   security: 'text-rose-700 dark:text-rose-400 bg-rose-500/10 border-rose-500/25',
   performance: 'text-amber-700 dark:text-amber-400 bg-amber-500/10 border-amber-500/25',
   reliability: 'text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 border-emerald-500/25',
@@ -216,7 +216,7 @@ const LIFECYCLE_CONFIG: Record<
   },
   ACTIVE: {
     label: 'Active',
-    badgeClass: 'bg-signal-secondary/70 dark:bg-muted text-orange-800 dark:text-signal-secondary border-signal/30',
+    badgeClass: 'bg-signal-secondary/70 dark:bg-muted text-orange-800 dark:text-orange-300 border-signal/30',
   },
   FIXED: {
     label: 'Fixed in Commit',
