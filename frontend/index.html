@@ -1,31 +1,16 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-type="software">
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <meta name="theme-color" content="#161c1a" />
+    <meta name="page-type" content="software" />
+    <meta name="site-kind" content="software" />
+    <meta name="theme-color" content="#0A0A0A" />
     <meta name="description" content="Index callers across 7 Tree-sitter languages, inspect security findings, and approve isolated git worktree changes before opening a draft pull request." />
-    <title>Code Intelligence</title>
-    <script>
-      (function () {
-        try {
-          var stored = localStorage.getItem('ci-theme');
-          var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
-          var resolved = stored === 'light' || stored === 'dark' ? stored : (prefersDark ? 'dark' : 'light');
-          var meta = document.querySelector('meta[name="theme-color"]');
-          if (resolved === 'dark') {
-            document.documentElement.classList.add('dark');
-            if (meta) meta.setAttribute('content', '#161c1a');
-          } else {
-            document.documentElement.classList.remove('dark');
-            if (meta) meta.setAttribute('content', '#f6f6f3');
-          }
-        } catch (e) {
-          document.documentElement.classList.add('dark');
-        }
-      })();
-    </script>
+    <title>MoonLit</title>
+    <!-- Same-origin (not inline) so it is allowed by CSP script-src 'self'; runs before paint to avoid a theme flash. -->
+    <script src="/theme-init.js"></script>
   </head>
   <body>
     <div id="root"></div>

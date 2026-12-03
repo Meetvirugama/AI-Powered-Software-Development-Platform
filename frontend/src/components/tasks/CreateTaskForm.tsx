@@ -25,6 +25,8 @@ import type {
 import { ErrorMessage } from '../shared/ErrorMessage';
 import { StickyFlowFooter } from '../ui/StickyFlowFooter';
 import { Button } from '../ui/Button';
+import { useShake } from '../../hooks/useShake';
+import { cn } from '../../lib/utils';
 
 const REQUIREMENT_CATEGORIES: TaskRequirementCategory[] = [
   'functional',
@@ -109,6 +111,7 @@ export function CreateTaskForm() {
 
   // Client-side validation errors
   const [clientErrors, setClientErrors] = useState<Record<string, string>>({});
+  const { shakeClassName, triggerShake } = useShake();
   const reqCounterRef = useRef(2);
   const asmCounterRef = useRef(1);
   const cstCounterRef = useRef(1);
@@ -285,7 +288,10 @@ export function CreateTaskForm() {
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (!validate()) return;
+    if (!validate()) {
+      triggerShake();
+      return;
+    }
 
     const chosenRepo = repositoryId.trim() || (repoData?.items?.[0]?.id ?? '');
 
@@ -385,7 +391,12 @@ export function CreateTaskForm() {
 
       {/* Disjointness or general validation error */}
       {clientErrors.disjointness && (
-        <div className="rounded-md border border-destructive/40 bg-destructive/10 p-4 text-sm text-destructive flex items-start gap-2.5">
+        <div
+          className={cn(
+            'rounded-md border border-destructive/40 bg-destructive/10 p-4 text-sm text-destructive flex items-start gap-2.5',
+            shakeClassName
+          )}
+        >
           <AlertCircle className="h-5 w-5 shrink-0 mt-0.5" />
           <span>{clientErrors.disjointness}</span>
         </div>
@@ -533,7 +544,10 @@ export function CreateTaskForm() {
             placeholder="e.g. Fix Token Budget Overflow in AST Analyzer"
             value={title}
             onChange={(e) => setTitle(e.target.value)}
-            className="w-full py-2 px-3 text-sm bg-background border border-border rounded-md text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className={cn(
+              'w-full py-2 px-3 text-sm bg-background border rounded-md text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+              clientErrors.title ? cn('border-destructive', shakeClassName) : 'border-border'
+            )}
           />
           {clientErrors.title && (
             <p className="mt-1 text-xs text-destructive">{clientErrors.title}</p>
@@ -554,7 +568,10 @@ export function CreateTaskForm() {
             placeholder="Provide a detailed description of the goal, problem statement, or requested changes..."
             value={description}
             onChange={(e) => setDescription(e.target.value)}
-            className="w-full py-2 px-3 text-sm bg-background border border-border rounded-md text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className={cn(
+              'w-full py-2 px-3 text-sm bg-background border rounded-md text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+              clientErrors.description ? cn('border-destructive', shakeClassName) : 'border-border'
+            )}
           />
           {clientErrors.description && (
             <p className="mt-1 text-xs text-destructive">{clientErrors.description}</p>

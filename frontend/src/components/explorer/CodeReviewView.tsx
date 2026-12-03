@@ -167,7 +167,7 @@ const SOURCE_TYPE_CONFIG: Record<
   STATIC: {
     label: 'Static Check',
     icon: Cpu,
-    className: 'bg-muted text-[var(--signal)] border-border',
+    className: 'bg-signal-secondary/70 dark:bg-muted text-orange-800 dark:text-signal-secondary border-signal/30',
     description: 'Deterministic static rule or secret scanner',
   },
   AI: {
@@ -199,7 +199,7 @@ const CATEGORY_NAMES: Record<ReviewCategory, string> = {
 };
 
 const CATEGORY_COLORS: Record<ReviewCategory, string> = {
-  correctness: 'text-[var(--signal)] bg-muted border-border',
+  correctness: 'text-orange-800 dark:text-signal-secondary bg-signal-secondary/70 dark:bg-muted border-signal/30',
   security: 'text-rose-700 dark:text-rose-400 bg-rose-500/10 border-rose-500/25',
   performance: 'text-amber-700 dark:text-amber-400 bg-amber-500/10 border-amber-500/25',
   reliability: 'text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 border-emerald-500/25',
@@ -216,7 +216,7 @@ const LIFECYCLE_CONFIG: Record<
   },
   ACTIVE: {
     label: 'Active',
-    badgeClass: 'bg-muted text-[var(--signal)] border-border',
+    badgeClass: 'bg-signal-secondary/70 dark:bg-muted text-orange-800 dark:text-signal-secondary border-signal/30',
   },
   FIXED: {
     label: 'Fixed in Commit',
@@ -1171,7 +1171,7 @@ const ReviewFindingCard = memo(function ReviewFindingCard({
         'rounded-lg border bg-card/70 transition-colors overflow-hidden border-l-[3px]',
         sevMeta.borderClass,
         isCited
-          ? 'border-[var(--signal)] ring-1 ring-[var(--signal)]/30'
+          ? 'border-signal ring-1 ring-signal/30'
           : 'border-border hover:border-foreground/25'
       )}
     >

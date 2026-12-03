@@ -1,5 +1,5 @@
 <!-- impeccable:product-schema 1 -->
-# Code Intelligence
+# MoonLit
 
 ## Platform
 web — desktop-primary AI engineering workspace (`1280px–1600px` multi-pane code, diff, and task telemetry studios) with responsive mobile support (`375px+`, touch targets `>= 44px`, safe-area-aware fixed controls).
@@ -9,13 +9,13 @@ web — desktop-primary AI engineering workspace (`1280px–1600px` multi-pane c
 2. **Engineering & Workspace Administrators**: Install GitHub Apps, manage repository indexing and sync health, configure workspace/MCP tool integrations, and enforce human-in-the-loop execution policies.
 
 ## Product Purpose
-Code Intelligence turns raw GitHub repositories into a queryable symbol graph and semantic retrieval engine paired with a governed execution workspace—enabling engineers to understand code, find bugs, generate verified tests, review diffs, and execute multi-step coding tasks inside isolated git worktree sandboxes with human approval at every high-impact boundary.
+MoonLit turns raw GitHub repositories into a queryable symbol graph and semantic retrieval engine paired with a governed execution workspace—enabling engineers to understand code, find bugs, generate verified tests, review diffs, and execute multi-step coding tasks inside isolated git worktree sandboxes with human approval at every high-impact boundary.
 
 ## Positioning
-Unlike opaque AI coding assistants that hallucinate symbol names, stream ungrounded prose, or mutate branches silently, Code Intelligence enforces **inspectable engineering evidence and explicit control planes**: Tree-sitter AST chunking (`cAST`), hybrid `pgvector` HNSW + FTS + RRF + 1-hop dependency graph retrieval, bounded repair passes (`<= 3`), per-tool execution approvals, and draft-PR-only publication.
+Unlike opaque AI coding assistants that hallucinate symbol names, stream ungrounded prose, or mutate branches silently, MoonLit enforces **inspectable engineering evidence and explicit control planes**: Tree-sitter AST chunking (`cAST`), hybrid `pgvector` HNSW + FTS + RRF + 1-hop dependency graph retrieval, bounded repair passes (`<= 3`), per-tool execution approvals, and draft-PR-only publication.
 
 ## Operating Context
-- **Primary environment**: Multi-hour desktop engineering sessions beside IDEs and terminals on macOS, Linux, and Windows; Obsidian-Slate OLED Dark mode is the default, with Warm Alabaster Light mode supported for high-ambient-light offices.
+- **Primary environment**: Multi-hour desktop engineering sessions beside IDEs and terminals on macOS, Linux, and Windows; Obsidian `#0A0A0A` Dark mode is supported alongside Crisp White `#FFFFFF` Light mode, highlighted with MoonLit Ember (`#EA580C` / `#FB923C` / `#FFEDD5`).
 - **Secondary environment**: Mobile review and approval triage (`375px–768px`) for checking SSE task progress, reviewing implementation plans, approving/denying sandboxed tool calls, and inspecting draft PR outcomes on the go.
 
 ## Capabilities and Constraints

@@ -14,6 +14,15 @@ from app.models.chat_conversation import ChatConversation, ChatMessageRecord
 from app.models.pull_request import PullRequest
 from app.models.analysis_run import AnalysisRun, AnalysisRunStatus, AnalysisFeature
 from app.models.analysis_finding import AnalysisFinding
+from app.models.bug_investigation import (
+    BugEvidence,
+    BugFixProposal,
+    BugHypothesis,
+    BugHypothesisTransition,
+    BugInvestigation,
+    BugInvestigationStage,
+    BugReproduction,
+)
 from app.models.webhook_event import GitHubWebhookEvent, WebhookEventStatus
 from app.models.task import (
     AgentTask,
@@ -52,6 +61,8 @@ __all__ = [
     "MemoryEntry", "MemoryType", "MemoryStatus", "PullRequest",
     "ChatConversation", "ChatMessageRecord",
     "AnalysisRun", "AnalysisRunStatus", "AnalysisFeature", "AnalysisFinding",
+    "BugInvestigation", "BugInvestigationStage", "BugHypothesis", "BugHypothesisTransition",
+    "BugEvidence", "BugReproduction", "BugFixProposal",
     "GitHubWebhookEvent", "WebhookEventStatus",
     "GitHubIssue", "AgentTask", "TaskPlanRecord", "TaskApprovalRecord", "TaskEventRecord",
     "Task", "TaskStatus", "TaskSourceType", "TaskPlan", "TaskPlanStatus",

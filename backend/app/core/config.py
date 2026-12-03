@@ -8,6 +8,8 @@ from typing import Any, Literal
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app.core.db_tls import INSECURE_SSLMODES, is_managed_cloud_postgres, sslmode_of
+
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 
 # Frozen at module load time — avoids allocating a new set on every validator call.
@@ -183,6 +185,30 @@ class Settings(BaseSettings):
     # --- MCP Remote Server Controls ---------------------------------------
     mcp_remote_enabled: bool = False
     mcp_remote_timeout_seconds: float = 15.0
+
+    # --- Autonomous Bug Investigation Engine (Phase 3) ----------------------
+    investigations_enabled: bool = False
+    enable_embedded_investigation_worker: bool = False
+    investigation_worker_concurrency: int = 1
+    investigation_lease_seconds: int = 120
+    investigation_heartbeat_seconds: int = 30
+    investigation_max_attempts: int = 4
+    investigation_poll_min_s: float = 2.0
+    investigation_poll_max_s: float = 30.0
+    investigation_wake_via_redis: bool = True
+    investigation_workspace_root: str = "/tmp/investigations"
+    investigation_max_repo_mb: int = 200
+    investigation_max_files: int = 20_000
+    investigation_default_mode: str = "offline"
+    investigation_token_budget_hybrid: int = 40_000
+    investigation_token_budget_deep: int = 150_000
+    investigation_user_daily_token_budget: int = 100_000
+    investigation_repo_daily_token_budget: int = 200_000
+    investigation_user_daily_runs: int = 20
+    investigation_llm_rpm: int = 20
+    investigation_llm_circuit_threshold: int = 5
+    investigation_llm_circuit_cooldown_s: int = 120
+    investigation_artifact_retention_days: int = 30
 
     @property
     def active_chat_model(self) -> str:
@@ -591,6 +617,12 @@ class Settings(BaseSettings):
                         raise ValueError(
                             "Production configuration error: Remote production Redis connection must use TLS (rediss://)."
                         )
+            if self.database_url and is_managed_cloud_postgres(self.database_url):
+                if sslmode_of(self.database_url) in INSECURE_SSLMODES:
+                    raise ValueError(
+                        "Production configuration error: DATABASE_URL for a managed cloud Postgres host must not use "
+                        "sslmode=disable or sslmode=allow. Use sslmode=require or sslmode=verify-full."
+                    )
 
             # Validate sandbox backend in production: never permit local host subprocess or gVisor bypass (F20)
             if not self.sandbox_use_gvisor:

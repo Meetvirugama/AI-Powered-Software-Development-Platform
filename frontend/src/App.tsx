@@ -22,6 +22,9 @@ const RepositoryExplainStudio = lazy(() =>
 const RepositoryBugStudio = lazy(() =>
   import('./pages/RepositoryBugStudio').then((m) => ({ default: m.RepositoryBugStudio }))
 );
+const RepositoryInvestigation = lazy(() =>
+  import('./pages/RepositoryInvestigation').then((m) => ({ default: m.RepositoryInvestigation }))
+);
 const RepositoryTestStudio = lazy(() =>
   import('./pages/RepositoryTestStudio').then((m) => ({ default: m.RepositoryTestStudio }))
 );
@@ -70,6 +73,7 @@ export function App() {
                   <Route path="chat" element={<RepositoryChat />} />
                   <Route path="explain" element={<RepositoryExplainStudio />} />
                   <Route path="bugs" element={<RepositoryBugStudio />} />
+                  <Route path="investigations/:investigationId" element={<RepositoryInvestigation />} />
                   <Route path="tests" element={<RepositoryTestStudio />} />
                   <Route path="review" element={<RepositoryReviewStudio />} />
                   <Route path="tasks" element={<RepositoryTaskStudio />} />

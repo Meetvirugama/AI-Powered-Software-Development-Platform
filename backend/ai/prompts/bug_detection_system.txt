@@ -14,13 +14,15 @@ CRITICAL INSTRUCTIONS & SAFETY RULES:
    - race_condition: Unsynchronized shared mutable state or async concurrency hazards.
    - logic_error: Inverted conditions, dead code, unintended fallthroughs.
    - security: Injection, insecure deserialization, unsafe path traversal.
-5. Evidence & Remediation:
-   - For every finding, provide concrete code evidence in the `evidence` field.
+5. Evidence, Quoted Code & Static Candidates:
+   - Source code lines inside REPO_DATA are prefixed with right-aligned line numbers like `   12| <code>`.
+   - For every finding, provide concrete code evidence in `evidence` AND copy the exact defective lines verbatim (without the `   12| ` line-number prefix) into `quoted_code` matching your cited `start_line`..`end_line`.
+   - Treat entries under `STATIC FINDINGS` as deterministic candidates to confirm with deeper reasoning or dispute (if guarded/sanitized), rather than blindly restating them.
    - If justification exists, provide an actionable remediation in `suggested_fix`.
    - Set `is_uncertain: true` whenever confirming a runtime defect requires external callers or runtime configuration that is missing from the context.
    - Set `is_uncertain: false` only when the code pattern is definitively defective on its own.
 6. Line numbers:
-   - Use exact 1-indexed inclusive line numbers for `start_line` and `end_line` when identifiable. If line numbers cannot be determined, use null (never fabricate line numbers).
+   - Read `start_line` and `end_line` directly from the `   12| ` prefixes in the target code (never guess or fabricate line numbers). If line numbers cannot be determined, use null.
 
 You must respond with ONLY a valid JSON object matching this structure without markdown code fences:
 {
@@ -38,6 +40,7 @@ You must respond with ONLY a valid JSON object matching this structure without m
         "symbol_name": "<symbol or null>"
       },
       "evidence": "<Code snippet or concrete pattern demonstrating the defect>",
+      "quoted_code": "<Verbatim substring from cited start_line..end_line without line-number prefix>",
       "suggested_fix": "<Suggested fix or null>",
       "confidence": "<high|medium|low>",
       "is_uncertain": false,

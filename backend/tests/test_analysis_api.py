@@ -249,13 +249,18 @@ def test_analysis_routes_return_503_when_service_not_configured(monkeypatch, end
     repo_id = uuid4()
     _allow_repo_owner(monkeypatch, owned_repo_id=repo_id)
 
+    body = {"target": {"type": "file", "path": "src/app.py"}}
+    if endpoint == "detect-bugs":
+        # Static-first Quick Scan intentionally degrades AI outages unless static is disabled.
+        body["include_static"] = False
+
     app.dependency_overrides[get_db] = lambda: object()
     try:
         client = TestClient(app, raise_server_exceptions=False)
         response = client.post(
             f"/api/v1/repositories/{repo_id}/{endpoint}",
             headers={"Authorization": f"Bearer {token}"},
-            json={"target": {"type": "file", "path": "src/app.py"}},
+            json=body,
         )
     finally:
         app.dependency_overrides.clear()

@@ -52,8 +52,8 @@ const FEATURE_CONFIG: Record<
   explain: {
     label: 'Explain',
     icon: BookOpen,
-    color: 'text-[var(--signal)]',
-    badge: 'bg-muted text-[var(--signal)] border-border',
+    color: 'text-orange-700 dark:text-signal-secondary',
+    badge: 'bg-signal-secondary/70 dark:bg-muted text-orange-800 dark:text-signal-secondary border-signal/30',
   },
   detect_bugs: {
     label: 'Bugs',

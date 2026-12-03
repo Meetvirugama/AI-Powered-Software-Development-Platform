@@ -17,6 +17,7 @@ import { BugScannerView } from '../components/explorer/BugScannerView';
 import { AnalysisHistoryDrawer } from '../components/explorer/AnalysisHistoryDrawer';
 import { CreateIssueModal, type FindingForIssue } from '../components/explorer/CreateIssueModal';
 import { StudioLayout } from '../components/studios/StudioLayout';
+import { InvestigationLauncher } from '../components/investigation/InvestigationProgress';
 import { ErrorMessage } from '../components/shared/ErrorMessage';
 import type { SourceReference, BugDetectionResponse } from '../types/analysis';
 import type { ApiError } from '../types/api';
@@ -170,6 +171,7 @@ export function RepositoryBugStudio() {
                 )}
               </div>
             )}
+            <InvestigationLauncher repositoryId={repoId} selectedFilePath={selectedFile?.path} />
           </div>
         }
         actionButton={
@@ -235,7 +237,7 @@ export function RepositoryBugStudio() {
                     <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                     <span>1. Candidate Discovery (AST &amp; Taint analysis)</span>
                   </div>
-                  <div className="flex items-center gap-2 text-[var(--signal)]">
+                  <div className="flex items-center gap-2 text-orange-700 dark:text-signal-secondary">
                     <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                     <span>2. Dependency Graph Slicing (2-hop traversal)</span>
                   </div>

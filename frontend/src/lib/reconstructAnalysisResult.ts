@@ -147,6 +147,7 @@ export function reconstructAnalysisResult(
       status: detail.status,
       target,
       findings,
+      refuted: Array.isArray(payload?.refuted) ? (payload.refuted as BugFinding[]) : [],
       total_findings: detail.findings_count || findings.length,
       // Same counting rule as the backend: COMBINED counts toward both.
       static_findings_count:
@@ -157,6 +158,12 @@ export function reconstructAnalysisResult(
         findings.filter((f) => f.source_type === 'AI' || f.source_type === 'COMBINED').length,
       revision: payload?.revision ?? detail.source_revision ?? undefined,
       missing_context: payload?.missing_context || [],
+      source_analyzed: typeof payload?.source_analyzed === 'boolean' ? payload.source_analyzed : undefined,
+      source_provenance: payload?.source_provenance ?? undefined,
+      analyzers_run: Array.isArray(payload?.analyzers_run) ? payload.analyzers_run : undefined,
+      analyzer_statuses: Array.isArray(payload?.analyzer_statuses) ? payload.analyzer_statuses : undefined,
+      completeness: typeof payload?.completeness === 'number' ? payload.completeness : undefined,
+      scanner_notes: Array.isArray(payload?.scanner_notes) ? payload.scanner_notes : undefined,
       created_at: detail.created_at,
       completed_at: detail.completed_at ?? undefined,
     };

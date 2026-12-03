@@ -1215,21 +1215,30 @@ class ASTBugAnalyzer:
             elif parse_res.has_syntax_errors:
                 parse_status = "SYNTAX_WARNING"
                 has_syntax_errors = True
-                raw_findings.append(
-                    ASTBugFinding(
-                        rule_id="AST-SYNTAX-ERROR",
-                        category="syntax_error",
-                        severity="critical",
-                        message=f"Syntax errors detected by {detected_lang} parser",
-                        file_path=file_path,
-                        line_number=1,
-                        end_line=total_lines or 1,
-                        column=1,
-                        evidence="File failed grammar verification",
-                        remediation=f"Resolve syntax errors in {file_path}",
-                        confidence="high",
+                err_line = getattr(parse_res, "syntax_error_line", None)
+                if err_line is not None:
+                    err_end = getattr(parse_res, "syntax_error_end_line", None) or err_line
+                    err_col = getattr(parse_res, "syntax_error_column", None) or 1
+                    err_snippet = getattr(parse_res, "syntax_error_snippet", None) or (
+                        lines[err_line - 1].strip() if 1 <= err_line <= len(lines) else ""
                     )
-                )
+                    err_msg = parse_res.error_message or f"Syntax error detected near line {err_line}"
+                    is_fallback = getattr(parse_res, "grammar_backend", None) == "structural_cst_fallback"
+                    raw_findings.append(
+                        ASTBugFinding(
+                            rule_id="AST-SYNTAX-ERROR",
+                            category="syntax_error",
+                            severity="medium" if is_fallback else "critical",
+                            message=err_msg,
+                            file_path=file_path,
+                            line_number=err_line,
+                            end_line=err_end,
+                            column=err_col,
+                            evidence=err_snippet or err_msg,
+                            remediation=f"Inspect syntax near line {err_line} in {file_path}: {err_msg}",
+                            confidence="medium" if is_fallback else "high",
+                        )
+                    )
 
             if parse_res.tree is not None:
                 root_node = getattr(parse_res.tree, "root_node", None)

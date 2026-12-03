@@ -120,6 +120,7 @@ class ResolvedExplanationTarget:
     source_resolution_status: str | None = None
     source_error_message: str | None = None
     static_scan_content: str | None = None
+    _full_text_unredacted: str | None = field(default=None, repr=False)
 
 
 def raise_api_error_for_source_resolution(
@@ -1693,6 +1694,38 @@ def ground_explanation_sources(
     )
 
 
+_FEATURE_PROMPT_MAP: dict[str, str] = {
+    "explain": "explanation_system",
+    "explanation": "explanation_system",
+    "detect_bugs": "bug_detection_system",
+    "bugs": "bug_detection_system",
+    "bug_detection": "bug_detection_system",
+    "bug_investigation": "bug_detection_system",
+    "generate_tests": "test_generation_system",
+    "tests": "test_generation_system",
+    "test_generation": "test_generation_system",
+    "review": "code_review_system",
+    "code_review": "code_review_system",
+}
+
+
+def resolve_prompt_id(feature_type: str | None, prompt_id: str | None = None) -> str:
+    """Resolve the prompt registry key for a feature run."""
+    if prompt_id and prompt_id.strip():
+        return prompt_id.strip()
+    key = (feature_type or "").strip().lower()
+    return _FEATURE_PROMPT_MAP.get(key, "explanation_system")
+
+
+@dataclass(frozen=True)
+class PersistenceOutcome:
+    """Reports whether run persistence succeeded in DB or fell back to in-memory history."""
+
+    persisted_to_db: bool
+    fell_back_to_memory: bool
+    error: str | None = None
+
+
 def record_analysis_run(
     app_state: Any,
     db: Session | Any,
@@ -1709,8 +1742,9 @@ def record_analysis_run(
     error_message: str | None = None,
     findings_count: int = 0,
     test_output: str | None = None,
+    prompt_id: str | None = None,
     **extra_kwargs: Any,
-) -> None:
+) -> PersistenceOutcome:
     """Step 8: Persist analysis run (COMPLETED or FAILED) to Om's repository or in-memory history store."""
     result_payload = redact_obj(result_payload) if result_payload is not None else None
     findings = redact_obj(findings) if findings else findings
@@ -1755,15 +1789,18 @@ def record_analysis_run(
         )
 
     # OPT-18: Ensure prompt_version and model are captured in result_payload
+    resolved_prompt_id = resolve_prompt_id(feature_type, prompt_id)
     if isinstance(result_payload, dict):
         if "prompt_version" not in result_payload:
             try:
                 from ai.prompts import get_prompt_metadata
 
-                meta = get_prompt_metadata("explanation_system")
+                meta = get_prompt_metadata(resolved_prompt_id)
                 result_payload["prompt_version"] = meta.version if meta else "1.0.0"
             except Exception:
                 result_payload["prompt_version"] = "1.0.0"
+        if "prompt_id" not in result_payload:
+            result_payload["prompt_id"] = resolved_prompt_id
         if "model" not in result_payload:
             try:
                 from app.core.config import get_settings
@@ -1801,6 +1838,7 @@ def record_analysis_run(
     }
 
     persisted_direct = False
+    db_error: str | None = None
     if db is not None:
         try:
             from app.repositories.analysis_run_repository import AnalysisRunRepository
@@ -1808,18 +1846,21 @@ def record_analysis_run(
             AnalysisRunRepository(db).create_run(**record)
             persisted_direct = True
         except Exception as exc:
+            db_error = redact(str(exc))[:300]
             if hasattr(db, "rollback"):
                 try:
                     db.rollback()
                 except Exception as exc:
                     logger.debug("Rollback failed in record_analysis_run: %s", exc)
-            logger.warning("analysis_run_repository_create_run_failed", extra={"error": str(exc)})
+            logger.warning("analysis_run_repository_create_run_failed", extra={"error": db_error})
 
+    persisted_via_service = False
     if not persisted_direct:
         run_service = getattr(app_state, "analysis_run_service", None)
         if run_service is not None and hasattr(run_service, "record_run"):
             try:
                 run_service.record_run(record)
+                persisted_via_service = True
             except Exception as exc:
                 logger.debug("analysis_run_service.record_run failed: %s", exc)
 
@@ -1831,11 +1872,22 @@ def record_analysis_run(
         try:
             setattr(app_state, "_analysis_run_history", history_store)
         except Exception:
-            return
+            return PersistenceOutcome(
+                persisted_to_db=persisted_direct or persisted_via_service,
+                fell_back_to_memory=not (persisted_direct or persisted_via_service),
+                error=db_error,
+            )
     history_store[str(run_id)] = record
     while len(history_store) > MAX_IN_MEMORY_HISTORY_RUNS:
         oldest_key = next(iter(history_store))
         history_store.pop(oldest_key, None)
+
+    persisted = persisted_direct or persisted_via_service
+    return PersistenceOutcome(
+        persisted_to_db=persisted,
+        fell_back_to_memory=not persisted,
+        error=db_error,
+    )
 
 
 def enforce_gateway_provider_policy(gateway: Any) -> None:

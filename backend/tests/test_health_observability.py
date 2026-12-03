@@ -54,7 +54,7 @@ def test_deploy_workflow_configures_commit_sha_and_embedded_worker() -> None:
     assert "DISABLE_EMBEDDED_SYNC_WORKER" in content
     assert "DISABLE_EMBEDDED_SYNC_WORKER=false" in content
     # Must preserve single App Service & secure sandbox backend
-    assert "SANDBOX_BACKEND=container" in content
+    assert "SANDBOX_BACKEND=runner" in content
     assert "ai-powered-dev-platform-worker" not in content
 
 

@@ -43,7 +43,7 @@ from ai.llm.schemas import (
     LLMValidationError,
     Message,
 )
-from ai.prompts import load_prompt
+from ai.prompts import get_prompt_metadata, load_prompt
 from ai.schemas.prompt_builder import _fence
 from ai.schemas.validator import OutputValidator
 
@@ -66,6 +66,33 @@ def _resolve_engine_model(model: str | None, llm: Any) -> str:
         return get_settings().active_chat_model
     except Exception:  # noqa: BLE001
         return model or _DEFAULT_MODEL
+
+
+def _quote_matches_source_lines(
+    quoted_code: str,
+    source_text: str,
+    *,
+    start_line: int | None,
+    end_line: int | None,
+    base_line: int = 1,
+) -> bool:
+    """Check that `quoted_code` appears inside the cited lines of `source_text`."""
+    needle = " ".join(quoted_code.split())
+    if not needle:
+        return False
+    lines = source_text.splitlines()
+    if not lines:
+        return True
+    s_ln = start_line or base_line
+    e_ln = end_line or s_ln
+    if e_ln < base_line:
+        return False
+    lo_idx = max(0, (s_ln - base_line) - 1)
+    hi_idx = min(len(lines), (e_ln - base_line) + 2)
+    if lo_idx >= len(lines) or lo_idx >= hi_idx:
+        return False
+    window = " ".join(lines[lo_idx:hi_idx])
+    return needle in window
 
 
 class _LLMBugFindingsEnvelope(BaseModel):
@@ -135,11 +162,19 @@ class BugDetectionEngine(BugDetectionServiceProtocol):
         context: IntelligenceContext | None = None,
         code_content: str = "",
         revision: str | None = None,
+        static_candidates: list[Any] | None = None,
+        program_slice: list[str] | str | None = None,
+        full_text: str | None = None,
         **kwargs: Any,
     ) -> dict[str, Any]:
         """Execute defect detection combining optional static analysis and AI-driven reasoning."""
         combined_findings: list[BugFinding] = []
         missing_context: list[str] = []
+        llm_rejected = 0
+        effective_slice = program_slice if program_slice is not None else kwargs.get("execution_path")
+        prompt_meta = get_prompt_metadata("bug_detection_system")
+        prompt_ver = prompt_meta.version if prompt_meta is not None else "1.1.0"
+        usage_tokens = {"input_tokens": 0, "output_tokens": 0}
 
         # 1. Static scanner execution if requested and content available
         #    (Skip when the route/orchestrator has already executed the static pass and passed skip_internal_static / _skip_engine_static)
@@ -180,11 +215,34 @@ class BugDetectionEngine(BugDetectionServiceProtocol):
 
             self._enforce_provider_policy(self._llm)
 
-            rendered_context = (
-                ContextBuilder().render_intelligence_data(context)
-                if context is not None
-                else f"File: {payload.target.path}\n{code_content}"
-            )
+            if context is not None:
+                ctx_builder = ContextBuilder()
+                try:
+                    rendered_context = ctx_builder.render_intelligence_data(
+                        context,
+                        numbered=True,
+                        static_findings=static_candidates,
+                        execution_path=effective_slice,
+                    )
+                except TypeError:
+                    rendered_context = ctx_builder.render_intelligence_data(context)
+            else:
+                base_ln = payload.target.start_line or 1
+                numbered_src = "\n".join(
+                    f"{base_ln + idx:>5}| {ln}"
+                    for idx, ln in enumerate(code_content.splitlines())
+                )
+                extra_sections: list[str] = []
+                if static_candidates:
+                    extra_sections.append(
+                        "STATIC FINDINGS:\n"
+                        + "\n".join(f"- {getattr(c, 'rule_id', 'STATIC')}: {getattr(c, 'title', c)}" for c in static_candidates[:20])
+                    )
+                if effective_slice:
+                    path_str = effective_slice if isinstance(effective_slice, str) else "\n".join(f"- {s}" for s in effective_slice[:20])
+                    extra_sections.append(f"EXECUTION PATH:\n{path_str}")
+                suffix = ("\n\n" + "\n\n".join(extra_sections)) if extra_sections else ""
+                rendered_context = f"File: {payload.target.path}\n{numbered_src}{suffix}"
 
             # Security: redact secrets and fence untrusted repository code
             safe_context = redact(rendered_context)
@@ -227,12 +285,24 @@ class BugDetectionEngine(BugDetectionServiceProtocol):
             )
 
             envelope: _LLMBugFindingsEnvelope | None = None
+            validation_text = (
+                full_text
+                or (context.target.content if context is not None else "")
+                or code_content
+            )
+            validation_base = (
+                1
+                if full_text
+                else ((context.target.start_line if context is not None else None) or payload.target.start_line or 1)
+            )
             for attempt in range(1, _MAX_REPAIR_ATTEMPTS + 1):
                 raw_text = ""
                 try:
                     try:
                         response = await self._llm.generate(req)
                         raw_text = (getattr(response, "content", "") or "").strip()
+                        usage_tokens["input_tokens"] = int(getattr(response, "input_tokens", 0) or 0)
+                        usage_tokens["output_tokens"] = int(getattr(response, "output_tokens", 0) or 0)
                     except LLMValidationError as val_exc:
                         if val_exc.raw_response:
                             raw_text = val_exc.raw_response.strip()
@@ -254,6 +324,23 @@ class BugDetectionEngine(BugDetectionServiceProtocol):
                         for idx, item in enumerate(parsed["findings"]):
                             if not isinstance(item, dict):
                                 continue
+                            has_explicit_quote = "quoted_code" in item
+                            raw_quote = item.get("quoted_code")
+                            raw_evidence = (
+                                item.get("evidence")
+                                or raw_quote
+                                or item.get("code")
+                                or item.get("snippet")
+                            )
+                            if not isinstance(raw_evidence, str) or not raw_evidence.strip():
+                                logger.warning(
+                                    "bug_detection_dropping_finding_without_evidence",
+                                    extra={"index": idx, "title": item.get("title")},
+                                )
+                                llm_rejected += 1
+                                continue
+                            item["evidence"] = raw_evidence.strip()
+
                             if not item.get("id"):
                                 item["id"] = f"ai-bug-{idx + 1}"
                             if not item.get("category"):
@@ -268,13 +355,7 @@ class BugDetectionEngine(BugDetectionServiceProtocol):
                                 item["description"] = (
                                     item.get("message")
                                     or item.get("title")
-                                    or "Potential defect identified by AI defect reasoning."
-                                )
-                            if not item.get("evidence"):
-                                item["evidence"] = (
-                                    item.get("code")
-                                    or item.get("snippet")
-                                    or "Identified during AST and pattern inspection."
+                                    or item["evidence"]
                                 )
                             src = item.get("source_reference")
                             if not isinstance(src, dict) or not src.get("file_path"):
@@ -290,6 +371,37 @@ class BugDetectionEngine(BugDetectionServiceProtocol):
                                     "end_line": end_l,
                                     "symbol_name": payload.target.symbol,
                                 }
+
+                            if has_explicit_quote:
+                                if not isinstance(raw_quote, str) or not raw_quote.strip():
+                                    logger.warning(
+                                        "bug_detection_dropping_empty_quoted_code",
+                                        extra={"index": idx, "title": item.get("title")},
+                                    )
+                                    llm_rejected += 1
+                                    continue
+                                ref_dict = item.get("source_reference") or {}
+                                if not _quote_matches_source_lines(
+                                    raw_quote,
+                                    validation_text,
+                                    start_line=ref_dict.get("start_line"),
+                                    end_line=ref_dict.get("end_line"),
+                                    base_line=validation_base,
+                                ):
+                                    logger.warning(
+                                        "bug_detection_dropping_wrong_quoted_code",
+                                        extra={
+                                            "index": idx,
+                                            "title": item.get("title"),
+                                            "start_line": ref_dict.get("start_line"),
+                                        },
+                                    )
+                                    llm_rejected += 1
+                                    continue
+
+                            item.setdefault("provenance", "llm")
+                            item.setdefault("model_version", self._model)
+                            item.setdefault("rule_version", prompt_ver)
                             normalized_items.append(item)
                         parsed["findings"] = normalized_items
 
@@ -330,4 +442,8 @@ class BugDetectionEngine(BugDetectionServiceProtocol):
             "findings": combined_findings,
             "total_findings": len(combined_findings),
             "missing_context": missing_context,
+            "llm_rejected": llm_rejected,
+            "input_tokens": usage_tokens["input_tokens"],
+            "output_tokens": usage_tokens["output_tokens"],
+            "model_version": self._model,
         }

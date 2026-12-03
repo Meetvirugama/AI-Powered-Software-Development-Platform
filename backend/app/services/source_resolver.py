@@ -84,6 +84,7 @@ class SourceResolutionResult:
     ambiguity_candidates: list[str] = field(default_factory=list)
     latency_ms: float = 0.0
     raw_content: str | None = field(default=None, repr=False)
+    full_text_unredacted: str | None = field(default=None, repr=False)
 
 
 @dataclass
@@ -913,7 +914,8 @@ class SourceResolver:
                         chunks, 1, total_lines, total_lines=total_lines
                     )
                     if full_covered:
-                        reconstructed = redact(reconstruct_file_from_chunks(chunks))
+                        raw_full = reconstruct_file_from_chunks(chunks)
+                        reconstructed = redact(raw_full)
                         if reconstructed:
                             actual_total = total_lines if total_lines > 0 else len(reconstructed.splitlines())
                             return SourceResolutionResult(
@@ -931,6 +933,8 @@ class SourceResolver:
                                 commit_sha=repo_commit_sha,
                                 ref=ref or repo_default_ref,
                                 latency_ms=_elapsed(),
+                                raw_content=raw_full if include_raw_for_static_scan else None,
+                                full_text_unredacted=raw_full if include_raw_for_static_scan else None,
                             )
                     else:
                         min_chunk_start = min((getattr(c, "start_line", 1) or 1) for c in chunks)
@@ -939,7 +943,8 @@ class SourceResolver:
                             chunks, min_chunk_start, max_chunk_end, total_lines=max_chunk_end
                         )
                         if contiguous_prefix:
-                            reconstructed = redact(reconstruct_file_from_chunks(chunks))
+                            raw_partial = reconstruct_file_from_chunks(chunks)
+                            reconstructed = redact(raw_partial)
                             if reconstructed:
                                 rec_lines = len(reconstructed.splitlines())
                                 partial_db_fallback = SourceResolutionResult(
@@ -957,6 +962,10 @@ class SourceResolver:
                                     commit_sha=repo_commit_sha,
                                     ref=ref or repo_default_ref,
                                     latency_ms=_elapsed(),
+                                    raw_content=raw_partial if include_raw_for_static_scan else None,
+                                    full_text_unredacted=(
+                                        raw_partial if (include_raw_for_static_scan and min_chunk_start == 1) else None
+                                    ),
                                 )
                 else:
                     req_start = start_line or 1
@@ -972,12 +981,17 @@ class SourceResolver:
                         target_end,
                         total_lines=total_lines if total_lines > 0 else None,
                     ):
-                        reconstructed = redact(
-                            reconstruct_file_from_chunks(
-                                chunks,
-                                start_line=req_start,
-                                end_line=req_end,
-                            )
+                        raw_slice = reconstruct_file_from_chunks(
+                            chunks,
+                            start_line=req_start,
+                            end_line=req_end,
+                        )
+                        reconstructed = redact(raw_slice)
+                        min_chunk_start = min((getattr(c, "start_line", 1) or 1) for c in chunks)
+                        raw_full = (
+                            reconstruct_file_from_chunks(chunks) or None
+                            if (include_raw_for_static_scan and min_chunk_start == 1)
+                            else None
                         )
                         if reconstructed or total_lines == 0:
                             actual_total = total_lines if total_lines > 0 else len(reconstructed.splitlines())
@@ -1001,6 +1015,8 @@ class SourceResolver:
                                 commit_sha=repo_commit_sha,
                                 ref=ref or repo_default_ref,
                                 latency_ms=_elapsed(),
+                                raw_content=raw_slice if include_raw_for_static_scan else None,
+                                full_text_unredacted=raw_full,
                             )
 
         # 7. Authorized GitHub fallback
@@ -1276,6 +1292,7 @@ class SourceResolver:
                 from_cache=bool(getattr(resp, "from_cache", False)),
                 latency_ms=_elapsed(),
                 raw_content=raw_slice if include_raw_for_static_scan else None,
+                full_text_unredacted=full_text if include_raw_for_static_scan else None,
             )
 
         # All candidates returned 404

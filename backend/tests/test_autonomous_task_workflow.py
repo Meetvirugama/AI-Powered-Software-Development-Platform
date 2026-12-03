@@ -288,3 +288,106 @@ def test_redis_worker_cross_process_workflow_status_sync(monkeypatch, fake_redis
         assert captured_timeouts and captured_timeouts[0] >= 130.0
     finally:
         client_inst.close()
+
+
+@patch("ai.workflows.autonomous_task_workflow.step_validate_approval")
+@patch("ai.workflows.autonomous_task_workflow.step_initialize_workspace")
+@patch("ai.workflows.autonomous_task_workflow.step_execute_plan_and_synthesize")
+def test_workflow_halts_cleanly_when_cancelled_mid_execution(
+    mock_plan,
+    mock_ws,
+    mock_appr,
+    monkeypatch,
+    fake_redis,
+) -> None:
+    """Mid-workflow cancellation halts before subsequent steps and marks status CANCELLED."""
+    from ai.workflows import autonomous_task_workflow as wf_mod
+
+    task_id = str(uuid.uuid4())
+    monkeypatch.setattr(wf_mod, "get_redis", lambda: fake_redis)
+
+    mock_appr.return_value = {"task_id": task_id, "plan_version": 1}
+
+    def cancel_during_ws(_tid: str):
+        wf_mod.request_workflow_cancellation(task_id)
+        return {"workspace_path": "/tmp/ws"}
+
+    mock_ws.side_effect = cancel_during_ws
+
+    res = run_autonomous_task_workflow(
+        AutonomousWorkflowInput(
+            task_id=task_id,
+            approved_plan_version=1,
+            run_tests=True,
+            auto_repair=True,
+        )
+    )
+
+    assert res.status == AutonomousWorkflowStatus.CANCELLED
+    assert res.current_step is None
+    assert "VALIDATE_APPROVAL" in res.completed_steps
+    assert "INITIALIZE_WORKSPACE" in res.completed_steps
+    assert res.step_records["VALIDATE_APPROVAL"].status == "COMPLETED"
+    assert res.step_records["VALIDATE_APPROVAL"].error is None
+    assert res.step_records["INITIALIZE_WORKSPACE"].status == "COMPLETED"
+    assert res.step_records["INITIALIZE_WORKSPACE"].error is None
+    assert "EXECUTE_APPROVED_PLAN" not in res.step_records
+    mock_plan.assert_not_called()
+
+
+def test_is_workflow_cancelled_checks_db_when_redis_unavailable(db_session, test_user, monkeypatch) -> None:
+    """is_workflow_cancelled falls back to AgentTask.status == CANCELLED if Redis has no cancel flag."""
+    from contextlib import nullcontext
+    from ai.workflows import autonomous_task_workflow as wf_mod
+
+    task = AgentTask(
+        id=uuid.uuid4(),
+        repository_id=uuid.uuid4(),
+        user_id=test_user.id,
+        title="Cancelled task",
+        description="DB cancellation fallback check",
+        status=TaskStatus.CANCELLED.value,
+        base_revision="main",
+    )
+    db_session.add(task)
+    db_session.commit()
+
+    monkeypatch.setattr(wf_mod, "get_redis", lambda: None)
+    monkeypatch.setattr(wf_mod, "SessionLocal", lambda: nullcontext(db_session))
+    assert wf_mod.is_workflow_cancelled(str(task.id)) is True
+
+    task.status = TaskStatus.EXECUTING.value
+    db_session.commit()
+    assert wf_mod.is_workflow_cancelled(str(task.id)) is False
+
+
+def test_get_workflow_state_syncs_claimed_to_db_cancelled(db_session, test_user, monkeypatch) -> None:
+    """get_workflow_state upgrades stale CLAIMED status when DB records CANCELLED."""
+    from contextlib import nullcontext
+    from ai.workflows import autonomous_task_workflow as wf_mod
+
+    task = AgentTask(
+        id=uuid.uuid4(),
+        repository_id=uuid.uuid4(),
+        user_id=test_user.id,
+        title="Claimed then cancelled",
+        description="DB sync check for CLAIMED status",
+        status=TaskStatus.CANCELLED.value,
+        base_revision="main",
+    )
+    db_session.add(task)
+    db_session.commit()
+
+    claimed = AutonomousWorkflowResult(
+        workflow_id=f"wf-{task.id}-sync",
+        task_id=str(task.id),
+        status=AutonomousWorkflowStatus.CLAIMED,
+    )
+    wf_mod._store_workflow_result(claimed)
+    monkeypatch.setattr(wf_mod, "get_redis", lambda: None)
+    monkeypatch.setattr(wf_mod, "SessionLocal", lambda: nullcontext(db_session))
+
+    fetched = wf_mod.get_workflow_state(str(task.id))
+    assert fetched is not None
+    assert fetched.status == AutonomousWorkflowStatus.CANCELLED
+

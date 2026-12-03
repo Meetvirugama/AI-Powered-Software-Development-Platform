@@ -319,6 +319,74 @@ def test_viewer_is_forbidden_from_repository_mutations(client, db_session, monke
     assert resp.json()["error"]["code"] == "FORBIDDEN"
 
 
+def _source_write_requests(repo_id: uuid.UUID, task_id: uuid.UUID) -> list[tuple[str, dict[str, Any]]]:
+    """The three GitHub source write routes with schema-valid bodies (SEC-02)."""
+    return [
+        (f"/api/v1/repositories/{repo_id}/source/agent-branch", {"task_id": str(task_id)}),
+        (
+            f"/api/v1/repositories/{repo_id}/source/commit",
+            {"workspace_path": "/tmp/sec02-workspace", "commit_message": "sec02 test commit"},
+        ),
+        (
+            f"/api/v1/repositories/{repo_id}/source/pr-metadata",
+            {
+                "task_id": str(task_id),
+                "branch": f"agent/task-{task_id}",
+                "changed_files": ["README.md"],
+                "commit_message": "sec02 test",
+                "test_summary": "n/a",
+                "verification_summary": "n/a",
+            },
+        ),
+    ]
+
+
+def test_sec02_viewer_owner_is_forbidden_from_source_write_routes(client, db_session, monkeypatch):
+    """A VIEWER who owns the repository must still be blocked from branch/commit/PR-metadata writes."""
+    monkeypatch.setenv("JWT_SECRET", "super-secret-jwt-key-32-chars-minimum")
+    get_settings.cache_clear()
+
+    user, repo = _create_user_and_repo(db_session, login="source-viewer", role="viewer")
+    task = _create_task(db_session, user, repo)
+    viewer_headers = _auth_headers(user.id, role="viewer")
+
+    for path, body in _source_write_requests(repo.id, task.id):
+        resp = client.post(path, json=body, headers=viewer_headers)
+        assert resp.status_code == 403, f"{path} must reject viewers, got {resp.status_code}"
+        assert resp.json()["error"]["code"] == "FORBIDDEN"
+
+
+@pytest.mark.parametrize("role", ["developer", "admin"])
+def test_sec02_developer_and_admin_pass_source_write_role_check(client, db_session, monkeypatch, role):
+    """DEVELOPER and ADMIN pass the role gate (downstream git/GitHub work may still fail in tests)."""
+    monkeypatch.setenv("JWT_SECRET", "super-secret-jwt-key-32-chars-minimum")
+    get_settings.cache_clear()
+
+    user, repo = _create_user_and_repo(db_session, login=f"source-{role}", role=role)
+    task = _create_task(db_session, user, repo)
+    headers = _auth_headers(user.id, role=role)
+
+    for path, body in _source_write_requests(repo.id, task.id):
+        resp = client.post(path, json=body, headers=headers)
+        assert resp.status_code != 403, f"{role} must not be blocked by RBAC on {path}: {resp.text[:200]}"
+
+
+def test_sec02_no_unguarded_write_routes_in_github_source_router():
+    """Every state-changing route in the GitHub source router must carry a role dependency or be a 410 stub."""
+    from fastapi.routing import APIRoute
+
+    from app.integrations.github.routes import router as source_router
+
+    write_methods = {"POST", "PUT", "PATCH", "DELETE"}
+    for route in source_router.routes:
+        if not isinstance(route, APIRoute) or not (route.methods & write_methods):
+            continue
+        if route.endpoint.__name__ == "deprecated_task_source_endpoint":
+            continue  # always answers 410 Gone, never mutates
+        dep_names = {getattr(d.call, "__qualname__", "") for d in route.dependant.dependencies}
+        assert any("require_min_role" in n for n in dep_names), f"{route.path} {route.methods} has no role guard"
+
+
 def test_viewer_has_read_only_access(client, db_session, monkeypatch):
     monkeypatch.setenv("JWT_SECRET", "super-secret-jwt-key-32-chars-minimum")
     get_settings.cache_clear()

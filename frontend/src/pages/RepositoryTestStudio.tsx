@@ -249,7 +249,7 @@ export function RepositoryTestStudio() {
         <div className="flex-1 min-w-0 h-full flex flex-col min-h-0 overflow-y-auto bg-card/30 p-4 lg:p-6">
           {testMutation.isPending ? (
             <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-3">
-              <div className="h-11 w-11 rounded-lg bg-muted border border-border flex items-center justify-center text-[var(--signal)]">
+              <div className="h-11 w-11 rounded-lg bg-signal-secondary/70 dark:bg-muted border border-signal/30 flex items-center justify-center text-signal dark:text-signal-secondary">
                 <FlaskConical className="h-5 w-5 animate-spin" aria-hidden="true" />
               </div>
               <h3 className="text-sm font-semibold text-foreground" aria-live="polite">

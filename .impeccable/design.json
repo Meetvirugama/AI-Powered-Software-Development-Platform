@@ -1,32 +1,32 @@
 {
   "schemaVersion": 2,
-  "generatedAt": "2026-12-03T16:32:00Z",
-  "title": "Design System: Code Intelligence",
+  "generatedAt": "2026-12-03T19:45:00Z",
+  "title": "Design System: MoonLit",
   "extensions": {
     "colorMeta": {
       "bg-canvas": {
         "role": "neutral",
         "displayName": "Obsidian Canvas",
-        "canonical": "oklch(14.1% 0.005 285.8)",
-        "tonalRamp": ["#09090B", "#111114", "#18181B", "#27272A", "#3F3F46"]
+        "canonical": "#0A0A0A",
+        "tonalRamp": ["#0A0A0A", "#131211", "#1C1917", "#292524", "#44403C"]
       },
       "light-bg-canvas": {
         "role": "neutral",
-        "displayName": "Warm Alabaster",
-        "canonical": "oklch(98.5% 0.002 285)",
-        "tonalRamp": ["#FFFFFF", "#FAFAFA", "#F4F4F5", "#E4E4E7", "#D4D4D8"]
+        "displayName": "Pure Light Surface",
+        "canonical": "#FFFFFF",
+        "tonalRamp": ["#FFFFFF", "#FFF7ED", "#FFEDD5", "#E5E2DF", "#292524"]
       },
-      "primary-emerald": {
+      "primary-accent": {
         "role": "primary",
-        "displayName": "Signal Emerald",
-        "canonical": "oklch(69.6% 0.17 162.48)",
-        "tonalRamp": ["#052E16", "#047857", "#059669", "#10B981", "#34D399"]
+        "displayName": "MoonLit Ember",
+        "canonical": "#EA580C",
+        "tonalRamp": ["#7C2D12", "#C2410C", "#EA580C", "#FB923C", "#FFEDD5"]
       },
-      "accent-cyan": {
+      "secondary-accent": {
         "role": "accent",
-        "displayName": "Precision Cyan",
-        "canonical": "oklch(75.8% 0.145 232.6)",
-        "tonalRamp": ["#0C4A6E", "#0369A1", "#0284C7", "#38BDF8", "#7DD3FC"]
+        "displayName": "MoonLit Apricot",
+        "canonical": "#FB923C",
+        "tonalRamp": ["#9A3412", "#EA580C", "#FB923C", "#FDBA74", "#FFEDD5"]
       },
       "status-warning": {
         "role": "warning",
@@ -107,17 +107,17 @@
   ],
   "narrative": {
     "northStar": "Minimalist Engineering Telemetry (Precision Split · IDE Activity Rail · Split Pipeline Rail)",
-    "overview": "Code Intelligence pairs an Obsidian-Slate OLED Dark primary canvas and Warm Alabaster Light mode with IBM Plex Sans, JetBrains Mono Variable, Signal Emerald actions, and a strict 92/6/2 monochrome-first hairline discipline. Selected flagship architectures—Precision Split login, IDE Activity Rail repository shell, and Split Pipeline Rail task control plane—eliminate stacked chrome bars, pill soup, and nested card wrappers.",
+    "overview": "MoonLit pairs an Obsidian #0A0A0A Dark canvas (#FFF7ED ink) and Crisp #FFFFFF Light mode (#292524 ink) with IBM Plex Sans, JetBrains Mono Variable, MoonLit Ember (#EA580C / #FB923C / #FFEDD5) accents, and a strict 92/6/2 monochrome-first hairline discipline.",
     "keyCharacteristics": [
-      "92/6/2 monochrome-first contrast; zero violet, zero ambient glow, zero cyan/emerald wash across panels",
+      "92/6/2 monochrome-first contrast; zero violet, zero ambient glow, clean #EA580C / #FB923C ember restraint",
       "Single 48px consolidated top bar (portaled inside repos) + 48px vertical IDE Activity Rail recovering ~92px code height",
       "Flat hairline dividers instead of nested cards-inside-cards or rounded badge soup around static metadata",
-      "Explicit WCAG AA contrast with #052E16 dark ink over #10B981 emerald fills and terse literal engineering copy"
+      "Explicit WCAG AA contrast with #0A0A0A dark ink over #EA580C CTA fills and terse literal engineering copy"
     ],
     "rules": [
       {
         "name": "Zero Violet Mandate",
-        "body": "Never introduce purple, violet, or indigo hues. Use Signal Emerald for primary progression and Precision Cyan for focus and live telemetry.",
+        "body": "Never introduce purple, violet, or indigo hues. Use MoonLit Ember (#EA580C) for primary actions and MoonLit Apricot (#FB923C / #FFEDD5) for secondary highlights.",
         "section": "colors"
       },
       {

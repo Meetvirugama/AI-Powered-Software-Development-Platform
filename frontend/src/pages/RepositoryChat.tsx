@@ -223,7 +223,7 @@ export function RepositoryChat() {
               className={cn(
                 'flex items-center gap-1.5 px-2.5 py-1 rounded-sm font-medium transition-all text-xs cursor-pointer',
                 mode === 'agentic'
-                  ? 'bg-[var(--cta)] text-[var(--cta-ink)] font-semibold'
+                  ? 'bg-cta text-cta-foreground font-semibold'
                   : 'text-muted-foreground hover:text-foreground',
               )}
               aria-pressed={mode === 'agentic'}
@@ -563,7 +563,7 @@ const MessageBubble = memo(function MessageBubble({
           className={cn(
             'rounded-lg px-4 py-2.5 text-sm leading-relaxed',
             isUser
-              ? 'bg-[var(--cta)] text-[var(--cta-ink)] rounded-tr-xs'
+              ? 'bg-cta text-cta-foreground rounded-tr-xs'
               : 'ci-card-surface text-foreground rounded-tl-xs',
           )}
         >
@@ -1055,7 +1055,7 @@ function TypingIndicator({ mode }: { mode?: ChatMode }) {
         className={cn(
           'flex h-8 w-8 shrink-0 items-center justify-center rounded-md border',
           isAgentic
-            ? 'bg-muted text-[var(--signal)] border-border'
+            ? 'bg-signal-secondary/70 dark:bg-muted text-orange-800 dark:text-signal-secondary border-signal/30'
             : 'bg-muted text-muted-foreground border-border',
         )}
         aria-hidden="true"

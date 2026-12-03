@@ -209,7 +209,18 @@ class AnalysisCoreMixin(AnalysisRepositoryBase):
         sym = raw.get("symbol_name") or source_ref.get("symbol_name") or run.target_symbol
 
         raw_meta = dict(raw.get("metadata") or raw.get("finding_metadata") or {})
-        for field_name in ("provenance", "deduplication_key", "evidence_hash", "rule_version", "model_version"):
+        for field_name in (
+            "provenance",
+            "deduplication_key",
+            "evidence_hash",
+            "rule_version",
+            "model_version",
+            "dependency_trace",
+            "counterevidence",
+            "reproduction_status",
+            "investigation_id",
+            "hypothesis_id",
+        ):
             if field_name in raw and field_name not in raw_meta and raw[field_name] is not None:
                 raw_meta[field_name] = raw[field_name]
 
@@ -244,6 +255,11 @@ class AnalysisCoreMixin(AnalysisRepositoryBase):
             is_new_in_change=bool(raw.get("is_new_in_change", True)),
             source_type=str(raw.get("source_type", "AI")),
             rule_id=raw.get("rule_id"),
+            verification_state=raw.get("verification_state"),
+            finding_class=raw.get("finding_class"),
+            evidence_level=raw.get("evidence_level"),
+            priority_score=int(raw["priority_score"]) if raw.get("priority_score") is not None else None,
+            fingerprint=raw.get("fingerprint"),
             finding_metadata=scrub_sensitive_data(raw_meta) if raw_meta else None,
         )
         self.session.add(finding)

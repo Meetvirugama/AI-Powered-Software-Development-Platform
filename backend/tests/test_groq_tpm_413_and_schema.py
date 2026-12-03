@@ -713,6 +713,7 @@ class TestRAGPipelineAndBugDetectionScenarios:
                                                 "severity": "high",
                                                 "category": "security",
                                                 "explanation": "Unsanitized SQL string concatenation.",
+                                                "evidence": "cur.execute('SELECT * FROM users WHERE id=' + uid)",
                                                 "file_path": "app/db.py",
                                                 "start_line": 4,
                                                 "end_line": 4,

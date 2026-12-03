@@ -70,6 +70,7 @@ class BugPriorityService:
         "medium": 50.0,
         "NEEDS_CONTEXT": 30.0,
         "low": 25.0,
+        "REFUTED": 0.0,
     }
 
     def calculate_priority(
@@ -145,6 +146,84 @@ class BugPriorityService:
 
         return PriorityBreakdown(
             priority_score=final_score,
+            severity_score=s_score,
+            reachability_score=r_score,
+            exploitability_score=e_score,
+            blast_radius_score=b_score,
+            confidence_score=c_score,
+        )
+
+    def calculate_from_evidence(
+        self,
+        *,
+        severity: str,
+        category: str,
+        confidence_score: float,
+        evidence_items: list[Any],
+        blast_radius_count: int = 0,
+    ) -> PriorityBreakdown:
+        """Compute priority using typed investigation evidence (tests never alter Exploitability)."""
+        sev_key = (severity or "MEDIUM").upper()
+        s_score = self.SEVERITY_MAP.get(sev_key, 50.0)
+
+        kinds = {str(getattr(e, "kind", "") or "").upper(): e for e in evidence_items}
+        ep_items = [e for e in evidence_items if str(getattr(e, "kind", "") or "").upper() == "EXECUTION_PATH"]
+        has_entry = any(bool((getattr(e, "payload", None) or {}).get("entry_point")) for e in ep_items)
+        has_callers = any(bool((getattr(e, "payload", None) or {}).get("nodes")) for e in ep_items)
+
+        if has_entry:
+            r_score = 90.0
+        elif "DEAD_CODE" in kinds:
+            r_score = 30.0
+        elif has_callers:
+            r_score = 60.0
+        else:
+            r_score = 50.0
+
+        cat_lower = (category or "").lower()
+        is_sec = cat_lower in ("security", "secret", "secrets", "supply_chain")
+        taint_items = [e for e in evidence_items if str(getattr(e, "kind", "") or "").upper() == "TAINT_FLOW"]
+        has_unsanitized_taint = any(str(getattr(e, "polarity", "") or "").upper() == "SUPPORTS" for e in taint_items)
+        has_sanitizer = "SANITIZER" in kinds
+        if is_sec and has_unsanitized_taint:
+            e_score = 90.0
+        elif is_sec and not has_sanitizer:
+            e_score = 60.0
+        elif has_sanitizer:
+            e_score = 40.0
+        else:
+            e_score = 50.0
+
+        c_score = max(0.0, min(100.0, float(confidence_score) * 100.0))
+        b_score = (
+            100.0
+            if blast_radius_count >= 10
+            else 80.0
+            if blast_radius_count >= 5
+            else 50.0
+            if blast_radius_count >= 2
+            else 30.0
+        )
+        return self._finalize_custom_breakdown(
+            s_score=s_score,
+            r_score=r_score,
+            e_score=e_score,
+            b_score=b_score,
+            c_score=c_score,
+        )
+
+    def _finalize_custom_breakdown(
+        self, *, s_score: float, r_score: float, e_score: float, b_score: float, c_score: float
+    ) -> PriorityBreakdown:
+        composite = (
+            self.SEVERITY_WEIGHT * s_score
+            + self.REACHABILITY_WEIGHT * r_score
+            + self.EXPLOITABILITY_WEIGHT * e_score
+            + self.BLAST_RADIUS_WEIGHT * b_score
+            + self.CONFIDENCE_WEIGHT * c_score
+        )
+        return PriorityBreakdown(
+            priority_score=int(round(max(0.0, min(100.0, composite)))),
             severity_score=s_score,
             reachability_score=r_score,
             exploitability_score=e_score,

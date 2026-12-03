@@ -328,7 +328,7 @@ export function RepositoryDetail() {
             </div>
           )}
 
-          {/* Main Column: Code Intelligence Workbench */}
+          {/* Main Column: MoonLit Workbench */}
           <div className="flex-1 flex flex-col min-w-0 min-h-0 h-full">
             <div className="h-full min-h-0 flex flex-col ci-card-surface overflow-hidden">
               {/* Workbench Header with quick action links */}

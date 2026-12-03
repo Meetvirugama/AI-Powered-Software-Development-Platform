@@ -1,23 +1,24 @@
 ---
-name: Code Intelligence Design System
-description: De-slopped engineering workspace built on green-black-bone dark and warm bone-paper light surfaces with IBM Plex Sans, JetBrains Mono Variable, muted mineral sage-forest accent, and hairline geometry.
+name: MoonLit Design System
+description: De-slopped engineering workspace built on Obsidian dark (#0A0A0A) and Pure White light (#FFFFFF) surfaces with MoonLit Ember (#EA580C / #FB923C / #FFEDD5) accents, Warm Cream (#FFF7ED) / Stone (#292524) ink, IBM Plex Sans, JetBrains Mono Variable, and reactive composite motion.
 colors:
-  bg-canvas: "#161C1A"
-  bg-panel: "#1F2725"
-  bg-surface: "#242E2B"
-  fg-primary: "#E3E2DA"
-  fg-secondary: "#9EA59F"
-  border-hairline: "rgba(227, 226, 218, 0.11)"
-  light-bg-canvas: "#F6F6F3"
+  bg-canvas: "#0A0A0A"
+  bg-panel: "#131211"
+  bg-surface: "#1C1917"
+  fg-primary: "#FFF7ED"
+  fg-secondary: "#B8ADA3"
+  border-hairline: "rgba(255, 247, 237, 0.12)"
+  light-bg-canvas: "#FFFFFF"
   light-bg-panel: "#FFFFFF"
-  light-bg-surface: "#ECECE7"
-  light-fg-primary: "#1A1D1B"
-  light-fg-secondary: "#5C615E"
-  light-border-hairline: "#E0E0DA"
-  accent-mineral: "#9FC7B8"
-  accent-mineral-light: "#1F4E43"
-  accent-ink-dark: "#161C1A"
-  accent-ink-light: "#F7F6F2"
+  light-bg-surface: "#FFEDD5"
+  light-fg-primary: "#292524"
+  light-fg-secondary: "#655E58"
+  light-border-hairline: "#E5E2DF"
+  accent-primary: "#EA580C"
+  accent-secondary-dark: "#FB923C"
+  accent-secondary-light: "#FFEDD5"
+  accent-ink-dark: "#0A0A0A"
+  accent-ink-light: "#0A0A0A"
   status-warning: "#D97706"
   status-error: "#DC2626"
 typography:
@@ -47,7 +48,7 @@ components:
   - sticky-flow-footer
 ---
 
-# Code Intelligence Design System
+# MoonLit Design System
 
 > [!NOTE]
 > Phase 0 Prototypes Resolved (User-Confirmed):
@@ -59,7 +60,7 @@ components:
 
 ## Overview
 
-Code Intelligence uses **Minimalist Engineering Telemetry**: high-craft, un-bloated software modeled on Zed, Linear, and Raycast. Every pixel avoids SaaS AI template clichés—no glowing gradients, no colored pill tags wrapping every datum, no marketing stat walls, and no stacked card-in-card chrome.
+MoonLit uses **Minimalist Engineering Telemetry**: high-craft, un-bloated software modeled on Zed, Linear, and Raycast. Every pixel avoids SaaS AI template clichés—no glowing gradients, no colored pill tags wrapping every datum, no marketing stat walls, and no stacked card-in-card chrome.
 
 The interface cleanly separates three operating modes:
 - **Persuade** (`/login`): Precision Split hero showing literal engineering capabilities beside one interactive diff/AST frame.
@@ -68,14 +69,14 @@ The interface cleanly separates three operating modes:
 
 ## Colors
 
-The palette follows a strict **92 / 6 / 2** restraint split based on **`green-black-bone`** (dark) and warm stone paper (light), eliminating generic cold zinc and competing neon accents:
-- **92% Mineral Monochrome Structure** — Deep mineral forest-obsidian `#161C1A` / `#1F2725` (Dark default) or Warm Stone Paper `#F6F6F3` / `#FFFFFF` (Light), separated by subtle `1px` hairlines (`rgba(227, 226, 218, 0.11)` / `#E0E0DA`) and warm bone ink (`#E3E2DA` dark, `#1A1D1B` light).
-- **6% Quiet Surfaces** — Subtle surface lifts `#242E2B` / `#ECECE7` without blue/cyan tint washes.
-- **2% Single Accent** — **Mineral Celadon-Sage** (`#9FC7B8` with `#161C1A` ink on dark; `#1F4E43` with `#F7F6F2` ink on light) used sparingly for the single primary CTA button, keyboard focus rings, and active selection bars. Zero second accent colors (`#38BDF8` removed), zero violet.
+The palette follows a strict **92 / 6 / 2** restraint split based on **Obsidian Dark (`#0A0A0A`)** and **Pure White (`#FFFFFF`)**, accented with warm ember orange:
+- **92% Neutral Structure** — Pure Obsidian `#0A0A0A` / `#131211` (Dark) or Crisp White `#FFFFFF` (Light), separated by subtle `1px` hairlines (`rgba(255, 247, 237, 0.12)` dark / `#E5E2DF` light) and warm cream (`#FFF7ED` dark) or stone charcoal (`#292524` light) ink.
+- **6% Quiet Surfaces** — Subtle lifted surfaces `#1C1917` (dark) and warm peach-tint `#FFEDD5` (light secondary accent / hover wash).
+- **2% MoonLit Ember Accents** — Primary **`#EA580C`** (`--cta` / `--signal`, paired with `#0A0A0A` ink for `5.57:1` WCAG AA CTA contrast) and Dark Secondary **`#FB923C`** (`--signal-secondary` on dark for `9.0:1` AAA contrast highlights/icons) or Light Secondary **`#FFEDD5`** (`--signal-secondary` on light). Zero violet, indigo, or cold blue accents.
 
 **Strict Palette Prohibitions**:
 - **Zero violet, purple, indigo, or lavender (`#8B5CF6`, `#6366F1`, `#A855F7`)** anywhere in product surfaces, favicons, gradients, or charts.
-- **WCAG AA Contrast Floor**: All body text `>= 4.5:1`; all borders, icons, and focus indicators `>= 3:1`. Never place white text directly over `#10B981`.
+- **WCAG AA Contrast Floor**: All body text `>= 4.5:1`; all borders, icons, and focus indicators `>= 3:1`. Place dark `#0A0A0A` ink over `#EA580C` CTA fills (`5.57:1`).
 
 ## Typography
 
@@ -120,27 +121,31 @@ The palette follows a strict **92 / 6 / 2** restraint split based on **`green-bl
 
 ## Components
 
-Every interactive primitive exposes five explicit states (`default`, `hover` gated behind `@media (hover: hover) and (pointer: fine)`, `active` tactile `scale(0.98)`, `:focus-visible` `2px` Precision Cyan ring offset by `2px`, and `disabled` at `45%` opacity with `cursor-not-allowed`):
+Every interactive primitive exposes five explicit states (`default`, `hover` gated behind `@media (hover: hover) and (pointer: fine)`, `active` tactile `scale: 0.97` with `transition: scale 150ms ease-out`, `:focus-visible` `2px` MoonLit Ember `#EA580C` ring offset by `2px`, and `disabled` at `45%` opacity with `cursor-not-allowed`):
 
-- **`button-primary`**: Signal Emerald (`#10B981` + `#052E16` ink dark / `#047857` + `#FFFFFF` ink light), `6px` radius, `36px` standard (`44px` on Login hero & mobile), `font-weight: 600`.
-- **`button-secondary`**: Transparent/surface fill with `1px solid var(--border-hairline)`, subtle border brighten on hover.
+- **`button-primary`**: MoonLit Ember (`#EA580C` fill with `#0A0A0A` ink), `6px` radius, `36px` standard (`44px` on Login hero & mobile), `font-weight: 600`.
+- **`button-secondary`**: Transparent/surface fill with `1px solid var(--border)`, warm hover (`#FFEDD5` light / `#1C1917` dark).
 - **`button-destructive`**: Outlined `#EF4444` / `#DC2626` warning text; always placed opposite primary confirmation controls and requiring deliberate confirmation for destructive task cancellation or revocation.
-- **`badge-status`**: Compact `2px` or `9999px` indicator pairing `6px` status dot (never pulsing infinitely except active SSE connecting/running dot) with tabular monospace/label copy.
+- **`badge-status`**: Compact `2px` or `9999px` indicator pairing `6px` status dot with tabular monospace copy.
 - **`studio-shell`**: Unified workspace frame compressing header height and routing cleanly to all 7 repository studios (`Explorer`, `Chat`, `Explain`, `Bug Hunter`, `Tests`, `Review`, `Tasks`).
-- **`code-frame`**: `1px` bordered container housing file header bar (path, copy action, language badge), monospace gutter with `tabular-nums`, highlighted symbol target line (`Precision Cyan` left border indicator), and scrollable `scrollbar-gutter: stable` body.
-- **`command-palette`**: Single global `⌘K` modal (`@/` cmdk pattern), never duplicated per page.
+- **`code-frame`**: `1px` bordered container housing file header bar (path, copy action, language badge), monospace gutter with `tabular-nums`, highlighted symbol target line (`#EA580C` / `#FB923C` accent border indicator), and scrollable `scrollbar-gutter: stable` body.
+- **`command-palette`**: Single global `⌘K` modal (`@/` cmdk pattern), never duplicated per page, entering from `scale(0.97)` + `opacity: 0`.
 - **`sticky-flow-footer`**: Fixed/sticky bottom action bar placing cancellation left and primary CTA right.
 
-### Frequency-Calibrated Motion Budget
+### Frequency-Calibrated Reactive Motion System
 
-| Frequency | Examples | Rule |
-|---|---|---|
-| High-frequency | `⌘K` open, code line selection, tab switches in Explorer, shortcut navigation | `0ms`–`80ms` linear/snap; **never sluggish spring bounce** |
-| Standard transitions | Dropdowns, popovers, accordions, button press | `150ms–200ms cubic-bezier(0.22, 1, 0.36, 1)` |
-| Entrances & Toasts | Dialogs, sheets, `/login` proof reveal, Sonner toast notifications | `200ms–260ms cubic-bezier(0.22, 1, 0.36, 1)` |
-| Reduced Motion | `@media (prefers-reduced-motion: reduce)` | Duration `0.01ms` / transitions disabled; immediate final state |
-
-Only composite properties (`transform`, `opacity`, `clip-path`) animate. Never transition `width`, `height`, `top`, `left`, `margin`, or `padding` on layout containers (`transition-all` is banned).
+| Interaction | Rule |
+|---|---|
+| Entrances | Start from `scale: 0.97` with `opacity: 0` (never `scale: 0`) |
+| Buttons | `scale: 0.97` while pressed (`button:active { scale: 0.97; }`, `transition: scale 150ms ease-out`) |
+| Validation / Form Errors | Horizontal shake (`translateX` `0 → -10 → 10 → -6 → 6 → -3 → 0px` over `360ms`) + `border-destructive` |
+| Steppers & Tabs | Directional horizontal slide (`x: ±20 → 0`, `transform` only) based on travel direction |
+| Accordions | `:root { interpolate-size: allow-keywords; }` for smooth `height: auto` native disclosure motion |
+| Positioning | Animate `transform` and `opacity` only—never `top` or `left` |
+| Theme Switches | Suppress transitions during mode flip via `.theme-switching * { transition: none !important; }` |
+| Tooltips | Delay only the first tooltip (`350ms`); once warm, subsequent sibling tooltips open instantly |
+| Drags & Carousels | Release handoff uses velocity-preserving spring (`duration: 0.5, bounce: 0, velocity`); overscroll rails apply rubber-band resistance then spring back |
+| Reduced Motion | `@media (prefers-reduced-motion: reduce)` reduces transitions to `0.01ms` |
 
 ## Do's and Don'ts
 

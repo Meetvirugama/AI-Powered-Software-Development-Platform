@@ -1,5 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { NavLink, useParams, Link } from 'react-router-dom';
+import { motion } from 'motion/react';
+import { Tooltip } from '../ui/Tooltip';
+import { useRubberBandScroll } from '../../hooks/useRubberBandScroll';
 import {
   FolderGit2,
   MessageSquare,
@@ -400,6 +403,7 @@ interface StudioActivityRailProps {
  * paired with a horizontal touch-safe rail on compact mobile viewports.
  */
 export function StudioActivityRail({ repoId, fileCount }: StudioActivityRailProps) {
+  const { containerRef: railRef, x: railX } = useRubberBandScroll<HTMLElement>();
   const navItems = [
     {
       to: `/app/repositories/${repoId}`,
@@ -417,45 +421,47 @@ export function StudioActivityRail({ repoId, fileCount }: StudioActivityRailProp
   ];
 
   return (
-    <nav
+    <motion.nav
+      ref={railRef}
+      style={{ x: railX }}
       aria-label="Repository studios"
       className="flex md:flex-col shrink-0 items-center md:w-12 border-b md:border-b-0 md:border-r border-border bg-card/60 px-2 md:px-0 py-1 md:py-2.5 gap-1 overflow-x-auto md:overflow-x-visible no-scrollbar"
     >
       {navItems.map((item) => {
         const Icon = item.icon;
         return (
-          <NavLink
-            key={item.to}
-            to={item.to}
-            end={item.end}
-            aria-label={item.label}
-            title={item.title}
-            className={({ isActive }) =>
-              cn(
-                'relative flex shrink-0 items-center justify-center gap-1.5 rounded-md transition-colors',
-                'min-h-[38px] px-2.5 md:px-0 md:h-9 md:w-9',
-                isActive
-                  ? 'bg-accent text-foreground'
-                  : 'text-muted-foreground hover:text-foreground hover:bg-accent/55'
-              )
-            }
-          >
-            {({ isActive }) => (
-              <>
-                {isActive && (
-                  <span
-                    aria-hidden="true"
-                    className="hidden md:block absolute -left-[6px] top-1.5 bottom-1.5 w-[2px] rounded-r bg-ring"
-                  />
-                )}
-                <Icon className="h-[17px] w-[17px] shrink-0" />
-                <span className="md:hidden text-xs font-medium whitespace-nowrap">{item.label}</span>
-              </>
-            )}
-          </NavLink>
+          <Tooltip key={item.to} content={item.title} side="right" className="shrink-0">
+            <NavLink
+              to={item.to}
+              end={item.end}
+              aria-label={item.label}
+              className={({ isActive }) =>
+                cn(
+                  'relative flex shrink-0 items-center justify-center gap-1.5 rounded-md transition-colors',
+                  'min-h-[38px] px-2.5 md:px-0 md:h-9 md:w-9',
+                  isActive
+                    ? 'bg-accent text-foreground'
+                    : 'text-muted-foreground hover:text-foreground hover:bg-accent/55'
+                )
+              }
+            >
+              {({ isActive }) => (
+                <>
+                  {isActive && (
+                    <span
+                      aria-hidden="true"
+                      className="hidden md:block absolute -left-[6px] top-1.5 bottom-1.5 w-[2px] rounded-r bg-ring"
+                    />
+                  )}
+                  <Icon className="h-[17px] w-[17px] shrink-0" />
+                  <span className="md:hidden text-xs font-medium whitespace-nowrap">{item.label}</span>
+                </>
+              )}
+            </NavLink>
+          </Tooltip>
         );
       })}
-    </nav>
+    </motion.nav>
   );
 }
 
