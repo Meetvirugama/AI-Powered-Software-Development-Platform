@@ -30,6 +30,7 @@ from sandbox.exceptions import (
 )
 from sandbox.path_guard import WorkspacePathGuard
 from sandbox.resource_monitor import WorkspaceResourceMonitor
+from sandbox.workspace_security import copy_repository_safely
 
 logger = logging.getLogger(__name__)
 
@@ -101,54 +102,7 @@ class LocalSubprocessBackend(SandboxBackend):
         self._monitors[task_id] = WorkspaceResourceMonitor(workspace_root=ws_path)
 
         if base_repo_path and base_repo_path.exists():
-            resolved_repo = base_repo_path.resolve()
-
-            def _ignore_escaping_symlinks(src_dir: str, names: list[str]) -> set[str]:
-                ignored: set[str] = set()
-                for name in names:
-                    p = Path(src_dir) / name
-                    if p.is_symlink():
-                        try:
-                            target_res = p.resolve()
-                            if not target_res.is_relative_to(resolved_repo):
-                                logger.warning(
-                                    "Skipping nested escaping symlink during workspace copy: %s -> %s",
-                                    p,
-                                    target_res,
-                                )
-                                ignored.add(name)
-                        except Exception:
-                            ignored.add(name)
-                return ignored
-
-            # Directory copy or worktree initialization (reject escaping symlinks)
-            for item in base_repo_path.iterdir():
-                if item.name == ".git":
-                    continue
-                if item.is_symlink():
-                    try:
-                        target_resolved = item.resolve()
-                        if not target_resolved.is_relative_to(resolved_repo):
-                            logger.warning(
-                                "Skipping escaping symlink during workspace copy: %s -> %s",
-                                item,
-                                target_resolved,
-                            )
-                            continue
-                    except Exception as exc:
-                        logger.debug("Failed checking symlink resolution on %s: %s", item, exc)
-                        continue
-                dest = ws_path / item.name
-                if item.is_dir():
-                    shutil.copytree(
-                        item,
-                        dest,
-                        symlinks=True,
-                        ignore=_ignore_escaping_symlinks,
-                        dirs_exist_ok=True,
-                    )
-                else:
-                    shutil.copy2(item, dest, follow_symlinks=False)
+            copy_repository_safely(base_repo_path, ws_path, include_git=False)
 
         return ws_path
 

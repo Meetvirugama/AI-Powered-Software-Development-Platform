@@ -54,6 +54,59 @@ _FORBIDDEN_BASE_REPO_PREFIXES = (
     "/private/var/run",
 )
 
+_ALLOWED_EXECUTION_POLICIES = frozenset({"offline_exec", "dependency_install"})
+
+
+def resolve_server_network_policy(
+    *,
+    command: str,
+    arguments: list[str],
+    execution_policy: str,
+    requested_network_enabled: bool = False,
+) -> bool:
+    """Enforce server-side network egress policy (never trust caller-controlled network_enabled).
+
+    - 'offline_exec' (default): strictly disables networking (--network=none). Rejects
+      any request attempting to enable networking via payload.network_enabled=True.
+    - 'dependency_install': permits controlled egress ONLY for vetted Python pip install
+      or Node npm ci/install commands with --ignore-scripts enforced.
+    - Any unknown policy fails closed.
+    """
+    policy = (execution_policy or "").strip().lower()
+    if policy not in _ALLOWED_EXECUTION_POLICIES:
+        raise SandboxSecurityError(
+            f"Unknown or disallowed execution_policy '{execution_policy}'. Allowed: {sorted(_ALLOWED_EXECUTION_POLICIES)}."
+        )
+
+    if policy == "offline_exec":
+        if requested_network_enabled:
+            raise SandboxSecurityError(
+                "Caller-controlled network_enabled=True is forbidden under 'offline_exec' policy."
+            )
+        return False
+
+    cmd_lower = (command or "").strip().lower()
+    args = [str(a).strip() for a in (arguments or [])]
+    if cmd_lower in ("python", "python3"):
+        if len(args) >= 3 and args[0] == "-m" and args[1] == "pip" and args[2] == "install":
+            return True
+        raise SandboxSecurityError(
+            "Policy 'dependency_install' only permits 'python -m pip install ...' for Python."
+        )
+    if cmd_lower == "npm":
+        if len(args) >= 1 and args[0] in ("ci", "install"):
+            if "--ignore-scripts" not in args:
+                raise SandboxSecurityError(
+                    "Policy 'dependency_install' requires '--ignore-scripts' for npm to block lifecycle script execution."
+                )
+            return True
+        raise SandboxSecurityError(
+            "Policy 'dependency_install' only permits 'npm ci --ignore-scripts' or 'npm install --ignore-scripts'."
+        )
+    raise SandboxSecurityError(
+        f"Command '{command}' is not permitted under 'dependency_install' network policy."
+    )
+
 
 def _validate_base_repo_path(raw_path: str | None) -> Path | None:
     if not raw_path:
@@ -153,7 +206,11 @@ def create_runner_app(backend: SandboxBackend | None = None) -> FastAPI:
     @runner_app.get("/health")
     def health_check(response: Response) -> dict[str, Any]:
         """Health check endpoint reporting runner readiness and gVisor status."""
-        ready = not isinstance(exec_backend, ContainerBackend) or container_runtime_available()
+        gvisor = getattr(exec_backend, "gvisor_available", False)
+        is_prod = getattr(settings, "is_production", False)
+        ready = not isinstance(exec_backend, ContainerBackend) or (
+            container_runtime_available() and (gvisor if is_prod else True)
+        )
         if not ready:
             response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
         workspace_root = getattr(settings, "task_workspace_root", None)
@@ -161,7 +218,6 @@ def create_runner_app(backend: SandboxBackend | None = None) -> FastAPI:
         shared_workspace_ready = bool(
             path and path.is_absolute() and path.is_dir() and os.access(path, os.R_OK | os.W_OK | os.X_OK)
         )
-        gvisor = getattr(exec_backend, "gvisor_available", False)
         return {
             "status": "healthy" if ready else "unhealthy",
             "service": "secure-runner-service",
@@ -225,6 +281,12 @@ def create_runner_app(backend: SandboxBackend | None = None) -> FastAPI:
                 ):
                     raise SandboxSecurityError("Task commands require a checked-out workspace under TASK_WORKSPACE_ROOT.")
                 cwd_path = resolved
+            effective_network = resolve_server_network_policy(
+                command=payload.command,
+                arguments=payload.arguments,
+                execution_policy=payload.execution_policy,
+                requested_network_enabled=payload.network_enabled,
+            )
             return exec_backend.execute(
                 task_id=task_id,
                 command=payload.command,
@@ -232,7 +294,7 @@ def create_runner_app(backend: SandboxBackend | None = None) -> FastAPI:
                 cwd=cwd_path,
                 timeout_seconds=payload.timeout_seconds,
                 custom_env=payload.custom_env,
-                network_enabled=payload.network_enabled,
+                network_enabled=effective_network,
             )
         except (WorkspacePolicyViolationError, SandboxSecurityError) as exc:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=redact(str(exc)))
