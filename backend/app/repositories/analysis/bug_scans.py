@@ -416,6 +416,8 @@ class BugScanRunMixin:
         source_analyzed: bool = run.status != AnalysisRunStatus.INSUFFICIENT_CONTEXT.value
         source_provenance: str | None = None
         analyzers_run: list[str] = []
+        analyzer_statuses: list[dict[str, Any]] = []
+        completeness: float | None = None
         scanner_notes: list[str] = []
         if run.result_payload and isinstance(run.result_payload, dict):
             missing_context = list(run.result_payload.get("missing_context") or [])
@@ -424,6 +426,8 @@ class BugScanRunMixin:
                 source_analyzed = bool(run.result_payload.get("source_analyzed"))
             source_provenance = run.result_payload.get("source_provenance")
             analyzers_run = list(run.result_payload.get("analyzers_run") or [])
+            analyzer_statuses = list(run.result_payload.get("analyzer_statuses") or [])
+            completeness = run.result_payload.get("completeness")
             scanner_notes = list(run.result_payload.get("scanner_notes") or [])
 
         return {
@@ -441,6 +445,8 @@ class BugScanRunMixin:
             "source_analyzed": source_analyzed,
             "source_provenance": source_provenance,
             "analyzers_run": analyzers_run,
+            "analyzer_statuses": analyzer_statuses,
+            "completeness": completeness,
             "scanner_notes": scanner_notes,
             "error_message": run.error_message,
             "created_at": run.created_at.isoformat() if run.created_at else None,

@@ -30,6 +30,7 @@ class AnalysisFeature(str, enum.Enum):
     DETECT_BUGS = "detect_bugs"
     GENERATE_TESTS = "generate_tests"
     REVIEW = "review"
+    BUG_INVESTIGATION = "bug_investigation"
 
 
 class AnalysisRun(TimestampedModel, Base):

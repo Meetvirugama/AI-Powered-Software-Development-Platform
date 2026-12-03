@@ -62,6 +62,11 @@ class AnalysisFinding(TimestampedModel, Base):
     is_new_in_change: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     source_type: Mapped[str] = mapped_column(String(32), default="AI", nullable=False)
     rule_id: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+    verification_state: Mapped[Optional[str]] = mapped_column(String(24), nullable=True)
+    finding_class: Mapped[Optional[str]] = mapped_column(String(24), nullable=True)
+    evidence_level: Mapped[Optional[str]] = mapped_column(String(24), nullable=True)
+    priority_score: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    fingerprint: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
 
     # Optional scanner/rule-specific raw metadata
     finding_metadata: Mapped[Optional[dict[str, Any]]] = mapped_column("metadata", JSONB, nullable=True)
@@ -111,6 +116,16 @@ class AnalysisFinding(TimestampedModel, Base):
             "is_new_in_change": self.is_new_in_change,
             "source_type": self.source_type,
             "rule_id": self.rule_id,
+            "verification_state": self.verification_state,
+            "finding_class": self.finding_class,
+            "evidence_level": self.evidence_level or meta.get("evidence_level") or "SUSPECTED",
+            "priority_score": self.priority_score if self.priority_score is not None else meta.get("priority_score"),
+            "fingerprint": self.fingerprint or meta.get("fingerprint"),
+            "dependency_trace": list(meta.get("dependency_trace") or []),
+            "counterevidence": list(meta.get("counterevidence") or []),
+            "reproduction_status": meta.get("reproduction_status") or "NOT_TESTED",
+            "investigation_id": meta.get("investigation_id"),
+            "hypothesis_id": meta.get("hypothesis_id"),
             "provenance": prov,
             "rule_version": meta.get("rule_version"),
             "model_version": meta.get("model_version"),
@@ -143,4 +158,6 @@ class AnalysisFinding(TimestampedModel, Base):
         Index("ix_analysis_findings_run_severity", "analysis_run_id", "severity"),
         Index("ix_analysis_findings_repo_file", "repository_id", "file_path"),
         Index("ix_analysis_findings_repo_category", "repository_id", "category"),
+        Index("ix_analysis_findings_repo_fp", "repository_id", "fingerprint"),
+        Index("ix_analysis_findings_repo_state", "repository_id", "verification_state"),
     )
