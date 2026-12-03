@@ -10,6 +10,7 @@ Implements handlers for:
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import uuid
 from datetime import datetime, timezone
@@ -20,6 +21,7 @@ from sqlalchemy.orm import Session
 
 from app.core.errors import APIError
 from app.core.redis import get_redis, get_redis_async
+from app.integrations.github.base import ZERO_COMMIT_SHAS
 from app.models.github_installation import GitHubInstallation
 from app.models.repository import Repository, SyncStatus
 from app.models.sync_job import SyncJob, SyncJobStatus
@@ -100,8 +102,9 @@ class PushEventHandler:
             )
             return {"status": "ignored_non_default_branch", "ref": ref, "expected": expected_ref}
 
-        # Skip deleted branch
-        if payload.get("deleted") is True or payload.get("after") == "0000000000000000000000000000000000000000":
+        # Skip deleted branch (zero SHA-1 40 zeros or zero SHA-256 64 zeros)
+        after_sha = str(payload.get("after") or "").strip()
+        if payload.get("deleted") is True or after_sha in ZERO_COMMIT_SHAS:
             return {"status": "ignored_deleted_branch"}
 
         # Respect repository auto_sync_enabled flag
@@ -285,6 +288,17 @@ class InstallationEventHandler:
 class InstallationRepositoriesEventHandler:
     """Handle `installation_repositories` events (repositories added or removed from GitHub App)."""
 
+    @staticmethod
+    async def _invalidate_discovery_cache(user_id: uuid.UUID, inst_id: str) -> None:
+        """Best-effort eviction of cached discovery results when repo access changes."""
+        key = f"github:repos:{user_id}:{inst_id}"
+        try:
+            redis = await asyncio.wait_for(get_redis_async(), timeout=0.5)
+            if redis is not None and hasattr(redis, "delete"):
+                await asyncio.wait_for(redis.delete(key), timeout=0.5)
+        except Exception as exc:
+            logger.debug("webhook_discovery_cache_invalidate_skipped: %s", exc)
+
     async def handle(
         self,
         event: GitHubWebhookEvent,
@@ -340,6 +354,7 @@ class InstallationRepositoriesEventHandler:
                     added_count += 1
 
             db.commit()
+            await self._invalidate_discovery_cache(installation.user_id, inst_id)
             logger.info(
                 "webhook_installation_repositories_added",
                 extra={"installation_id": inst_id, "added_count": added_count},
@@ -371,6 +386,7 @@ class InstallationRepositoriesEventHandler:
                     removed_count += 1
 
             db.commit()
+            await self._invalidate_discovery_cache(installation.user_id, inst_id)
             logger.info(
                 "webhook_installation_repositories_removed",
                 extra={"installation_id": inst_id, "removed_count": removed_count},

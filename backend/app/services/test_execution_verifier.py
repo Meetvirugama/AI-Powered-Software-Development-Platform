@@ -242,7 +242,11 @@ class TestExecutionVerifier:
             # ---------------------------------------------------------------
             effective_revision = (
                 base_revision
-                if (base_revision and len(base_revision) in (7, 40) and all(c in "0123456789abcdefABCDEF" for c in base_revision))
+                if (
+                    base_revision
+                    and len(base_revision) in (7, 40, 64)
+                    and all(c in "0123456789abcdefABCDEF" for c in base_revision)
+                )
                 else "0123456789abcdef0123456789abcdef01234567"
             )
             try:

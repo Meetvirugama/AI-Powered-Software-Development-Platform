@@ -41,6 +41,7 @@ from ai.embeddings.service import CachedEmbeddingService, EmbeddingService
 from app.core.config import get_settings
 from app.core.database import AsyncSessionLocal, SessionLocal
 from app.core.redis import get_redis_async
+from app.integrations.github.base import normalize_commit_sha
 from app.models.github_installation import GitHubInstallation
 from app.models.repository import Repository, SyncStatus
 from app.models.repository_file import RepositoryFile
@@ -703,7 +704,10 @@ async def process_sync_job(
         # Resolve HEAD SHA for the repository's selected branch first so user-switched branches
         # are respected. Only fall back to GitHub's default branch if the configured branch no
         # longer resolves (e.g. a remote default branch rename such as master -> main).
-        head_sha = target_commit_sha
+        normalized_target_sha = normalize_commit_sha(target_commit_sha) or (
+            target_commit_sha.strip() if isinstance(target_commit_sha, str) and target_commit_sha.strip() else None
+        )
+        head_sha = normalized_target_sha
         if not head_sha:
             with perf.measure("head_sha_ms"):
                 try:
@@ -711,7 +715,7 @@ async def process_sync_job(
                         owner, name, branch, installation_id=installation_id
                     )
                     if isinstance(live_sha, str) and live_sha:
-                        head_sha = live_sha
+                        head_sha = normalize_commit_sha(live_sha) or live_sha.strip()
                 except Exception as sha_exc:
                     logger.debug("sync_head_sha_lookup_skipped", extra={"error": str(sha_exc)})
                     try:
@@ -737,7 +741,7 @@ async def process_sync_job(
                                 owner, name, branch, installation_id=installation_id
                             )
                             if isinstance(live_sha, str) and live_sha:
-                                head_sha = live_sha
+                                head_sha = normalize_commit_sha(live_sha) or live_sha.strip()
                     except Exception as branch_exc:
                         logger.debug(
                             "sync_default_branch_refresh_skipped", extra={"error": str(branch_exc)}
@@ -781,15 +785,15 @@ async def process_sync_job(
                 stdout=asyncio.subprocess.PIPE,
             )
             stdout, _ = await git.communicate()
-            checked_out = stdout.decode().strip()
-            if git.returncode or not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", checked_out):
+            checked_out = normalize_commit_sha(stdout.decode().strip())
+            if git.returncode or not checked_out:
                 raise RuntimeError("Could not identify the checked-out commit for indexing.")
             head_sha = checked_out
         elif not head_sha and clone_dir.exists():
             raise RuntimeError(
                 "Could not identify the commit for the downloaded repository archive."
             )
-        if target_commit_sha and head_sha != target_commit_sha:
+        if normalized_target_sha and head_sha != normalized_target_sha:
             raise RuntimeError("The checked-out branch moved beyond the requested sync commit.")
 
         # Step 6: Walk repository files

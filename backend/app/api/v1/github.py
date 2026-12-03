@@ -24,6 +24,12 @@ from app.core.database import get_db, run_db
 from app.core.errors import APIError, ErrorCode
 from app.core.redis import get_redis, get_redis_async
 from app.core.secret_redaction import redact
+from app.integrations.github.exceptions import (
+    GitHubAuthError,
+    GitHubInstallationRemovedError,
+    GitHubNotFoundError,
+    GitHubPermissionDeniedError,
+)
 from app.models.github_installation import GitHubInstallation
 from app.models.repository import Repository
 from app.models.user import UserRole
@@ -125,8 +131,8 @@ async def list_github_repositories(
 
     installations = await run_db(db, installation_repo.list_by_user, user_id)
 
-    # Auto-discover installations on the user's own account if none are linked yet
-    if not installations and github_service and user:
+    # Auto-discover installations on the user's own account when none are linked yet or on refresh
+    if (not installations or refresh) and github_service and user:
         installations = await sync_user_installations(db, user, github_service)
 
     if not installations:
@@ -164,15 +170,21 @@ async def list_github_repositories(
                 except Exception as cache_exc:
                     logger.debug("github_discovery_cache_read_failed: %s", cache_exc)
 
-            gh_repos = await github_service.list_repositories(int(inst.installation_id))
+            inst_num = int(inst.installation_id)
+            try:
+                gh_repos = await github_service.list_repositories(inst_num)
+            except GitHubAuthError:
+                # Token was invalidated after 401; retry once to mint a fresh installation token.
+                gh_repos = await github_service.list_repositories(inst_num)
             serialized = [
                 {
                     "github_repo_id": str(r.id),
                     "owner": r.owner,
                     "name": r.name,
                     "full_name": r.full_name,
-                    "default_branch": r.default_branch,
+                    "default_branch": r.default_branch or "main",
                     "language": r.language,
+                    "is_private": bool(getattr(r, "private", False)),
                 }
                 for r in gh_repos
             ]
@@ -206,8 +218,9 @@ async def list_github_repositories(
                         owner=str(item.get("owner", "")),
                         name=str(item.get("name", "")),
                         full_name=str(item.get("full_name", "")),
-                        default_branch=str(item.get("default_branch", "main")),
+                        default_branch=str(item.get("default_branch") or "main"),
                         language=item.get("language") if isinstance(item.get("language"), str) else None,
+                        is_private=bool(item.get("is_private", False)),
                         is_connected=gh_id in connected_github_ids,
                     )
                 )
@@ -249,6 +262,51 @@ async def list_github_repositories(
     )
 
 
+async def _resolve_repo_in_installation(
+    github_service: Any,
+    installation_id: int,
+    numeric_repo_id: int,
+) -> Any:
+    """Resolve repository metadata for an installation, retrying stale 401s and listing fallback."""
+    last_exc: Exception | None = None
+    for attempt in range(2):
+        try:
+            return await github_service.get_repository(installation_id, numeric_repo_id)
+        except GitHubAuthError as exc:
+            last_exc = exc
+            if attempt == 0:
+                continue
+        except (GitHubNotFoundError, GitHubPermissionDeniedError) as exc:
+            last_exc = exc
+            break
+
+    # Some private/fine-grained installations expose repos on /installation/repositories
+    # even when /repositories/{id} returns 403/404.
+    if hasattr(github_service, "list_repositories"):
+        for attempt in range(2):
+            try:
+                repos = await github_service.list_repositories(installation_id)
+                for candidate in repos:
+                    if int(getattr(candidate, "id", -1)) == numeric_repo_id:
+                        return candidate
+                raise GitHubNotFoundError(
+                    f"Repository {numeric_repo_id} not accessible under installation {installation_id}"
+                )
+            except GitHubNotFoundError:
+                raise
+            except GitHubAuthError as exc:
+                last_exc = exc
+                if attempt == 0:
+                    continue
+            except Exception as list_exc:
+                last_exc = last_exc or list_exc
+                break
+
+    if last_exc is not None:
+        raise last_exc
+    raise GitHubNotFoundError(f"Repository {numeric_repo_id} not accessible under installation {installation_id}")
+
+
 @router.post(
     "/repositories/{github_repo_id}/connect",
     response_model=ConnectRepositoryResponse,
@@ -264,10 +322,11 @@ async def connect_repository(
     user_id = _request_user_id(request)
     ensure_min_role(request, UserRole.DEVELOPER)
 
+    clean_repo_id = (github_repo_id or "").strip()
     repo_repo = RepositoryRepository(db)
 
     # Check if already connected
-    existing = await run_db(db, repo_repo.get_by_github_id_and_user, github_repo_id, user_id)
+    existing = await run_db(db, repo_repo.get_by_github_id_and_user, clean_repo_id, user_id)
     if existing:
         raise APIError(
             409,
@@ -275,17 +334,28 @@ async def connect_repository(
             "This repository is already connected to the platform.",
         )
 
-    if not github_repo_id or not github_repo_id.strip().isdigit():
+    if not clean_repo_id or not clean_repo_id.isdigit():
         raise APIError(
             400,
             ErrorCode.INVALID_REQUEST,
             f"Invalid GitHub repository ID '{github_repo_id}'. Must be a numeric identifier.",
         )
-    numeric_repo_id = int(github_repo_id.strip())
+    numeric_repo_id = int(clean_repo_id)
 
-    # Get user's installations
+    github_service = getattr(request.app.state, "github_service", None)
+    if not github_service:
+        raise APIError(
+            503,
+            ErrorCode.SERVICE_UNAVAILABLE,
+            "GitHub App is not configured.",
+        )
+
+    # Get user's installations (auto-syncing personal installations if needed)
     installation_repo = GitHubInstallationRepository(db)
     installations = await run_db(db, installation_repo.list_by_user, user_id)
+    user = await run_db(db, UserRepository(db).get_by_id, user_id)
+    if not installations and user:
+        installations = await sync_user_installations(db, user, github_service)
     if not installations:
         raise APIError(
             400,
@@ -294,47 +364,72 @@ async def connect_repository(
         )
 
     # Fetch repo details from GitHub across all user installations
-    github_service = getattr(request.app.state, "github_service", None)
-    owner, name, default_branch, language = "", "", "main", None
+    last_exc: Exception | None = None
+    gh_repo = None
     installation = installations[0]
+    checked_inst_ids: set[str] = set()
 
-    if github_service:
-        last_exc: Exception | None = None
-        gh_repo = None
-        for candidate_inst in installations:
+    for candidate_inst in installations:
+        checked_inst_ids.add(str(candidate_inst.installation_id))
+        try:
+            gh_repo = await _resolve_repo_in_installation(
+                github_service, int(candidate_inst.installation_id), numeric_repo_id
+            )
+            installation = candidate_inst
+            break
+        except Exception as exc:
+            last_exc = exc
+            continue
+
+    # If no linked installation matched, check whether a new installation was added on GitHub
+    if gh_repo is None and user:
+        refreshed_installations = await sync_user_installations(db, user, github_service)
+        for candidate_inst in refreshed_installations:
+            if str(candidate_inst.installation_id) in checked_inst_ids:
+                continue
             try:
-                gh_repo = await github_service.get_repository(
-                    int(candidate_inst.installation_id), numeric_repo_id
+                gh_repo = await _resolve_repo_in_installation(
+                    github_service, int(candidate_inst.installation_id), numeric_repo_id
                 )
                 installation = candidate_inst
                 break
             except Exception as exc:
                 last_exc = exc
                 continue
-        if gh_repo is None:
-            logger.warning("github_get_repo_error", extra={"error": str(last_exc)})
+
+    if gh_repo is None:
+        logger.warning("github_get_repo_error", extra={"error": str(last_exc)})
+        if isinstance(last_exc, GitHubNotFoundError):
             raise APIError(
-                502,
-                ErrorCode.GITHUB_API_ERROR,
-                "Failed to fetch repository details from GitHub.",
-                retryable=True,
+                404,
+                ErrorCode.REPOSITORY_NOT_FOUND,
+                "Repository was not found or the GitHub App installation does not have access to this private repository. Check the App's repository permissions on GitHub and try again.",
+                retryable=False,
             ) from last_exc
-        owner = gh_repo.owner
-        name = gh_repo.name
-        default_branch = gh_repo.default_branch
-        language = gh_repo.language
-    else:
+        if isinstance(last_exc, (GitHubPermissionDeniedError, GitHubInstallationRemovedError)):
+            raise APIError(
+                403,
+                ErrorCode.FORBIDDEN,
+                "GitHub App installation does not have permission to access this repository.",
+                retryable=False,
+            ) from last_exc
         raise APIError(
-            503,
-            ErrorCode.SERVICE_UNAVAILABLE,
-            "GitHub App is not configured.",
-        )
+            502,
+            ErrorCode.GITHUB_API_ERROR,
+            "Failed to fetch repository details from GitHub.",
+            retryable=True,
+        ) from last_exc
+
+    owner = gh_repo.owner
+    name = gh_repo.name
+    default_branch = gh_repo.default_branch or "main"
+    language = gh_repo.language
 
     def _create_and_queue() -> tuple[Repository, Any]:
         created_repo = repo_repo.create(
             user_id=user_id,
             installation_id=installation.id,
-            github_repo_id=github_repo_id,
+            github_repo_id=clean_repo_id,
             owner=owner,
             name=name,
             default_branch=default_branch,
@@ -345,13 +440,14 @@ async def connect_repository(
         return created_repo, queued_job
 
     repository, job = await run_db(db, _create_and_queue)
+    await _invalidate_discovery_cache(user_id, installation.installation_id)
 
     logger.info(
         "repository_connected",
         extra={
             "user_id": str(user_id),
             "repo_id": str(repository.id),
-            "github_repo_id": github_repo_id,
+            "github_repo_id": clean_repo_id,
             "job_id": str(job.id),
         },
     )

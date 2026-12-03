@@ -26,7 +26,14 @@ import time
 from typing import Any, Optional
 from uuid import UUID
 
+from app.integrations.github.base import is_full_commit_sha
+
 logger = logging.getLogger(__name__)
+
+
+def _cache_ttl_for_revision(revision: str) -> int:
+    """Use long immutable TTL for full SHA-1/SHA-256 commit hashes and short TTL for mutable refs."""
+    return 7 * 86400 if is_full_commit_sha(revision) else 300
 
 
 class SourceRevisionCache:
@@ -158,11 +165,7 @@ class SourceRevisionCache:
                         raw = zlib.decompress(base64.b64decode(raw[5:])).decode("utf-8")
                     entry = json.loads(raw)
                     # Populate memory cache with TTL
-                    clean_rev = revision.strip()
-                    if len(clean_rev) == 40 and all(c in "0123456789abcdefABCDEF" for c in clean_rev):
-                        mem_ttl = 7 * 86400
-                    else:
-                        mem_ttl = 300
+                    mem_ttl = _cache_ttl_for_revision(revision)
                     with self._lock:
                         self._evict_if_needed(key)
                         self._memory_cache[key] = entry
@@ -220,11 +223,7 @@ class SourceRevisionCache:
         if ttl_seconds is not None:
             ttl = ttl_seconds
         else:
-            clean_rev = revision.strip()
-            if len(clean_rev) == 40 and all(c in "0123456789abcdefABCDEF" for c in clean_rev):
-                ttl = 7 * 86400  # 7 days for immutable commit SHAs (Audit B5.4)
-            else:
-                ttl = 300  # 5 minutes for mutable branch heads (Audit B5.4)
+            ttl = _cache_ttl_for_revision(revision)
         now = time.monotonic()
 
         # Ensure revision metadata is explicitly attached to the entry

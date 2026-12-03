@@ -31,6 +31,7 @@ from uuid import UUID
 from sqlalchemy.orm import Session
 
 from app.core.errors import APIError, ErrorCode
+from app.integrations.github.base import normalize_commit_sha
 from app.integrations.github.cache import SourceRevisionCache
 from app.integrations.github.client import GitHubAPIError, GitHubClient
 from app.integrations.github.schemas import (
@@ -273,9 +274,10 @@ class GitHubSourceService:
     ) -> Optional[str]:
         """Resolve a branch or tag ref to its current commit SHA."""
         clean_ref = self._validate_safe_git_ref(ref) or "main"
-        # If already a full 40-character hex commit SHA
-        if len(clean_ref) == 40 and all(c in "0123456789abcdefABCDEF" for c in clean_ref):
-            return clean_ref.lower()
+        # Short-circuit full SHA-1 (40 hex) and SHA-256 (64 hex) commit hashes without extra API calls.
+        normalized_sha = normalize_commit_sha(clean_ref)
+        if normalized_sha is not None:
+            return normalized_sha
 
         try:
             branch_data = await client.get_branch(repository.owner, repository.name, clean_ref)

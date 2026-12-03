@@ -320,8 +320,9 @@ class WorkspaceManager:
     ) -> None:
         if not token or not re.fullmatch(r"https://github\.com/[\w.-]+/[\w.-]+\.git", url):
             raise WorkspaceCreationError("Authenticated GitHub repository access is required.")
-        if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", revision):
+        if not re.fullmatch(r"[0-9a-fA-F]{40}|[0-9a-fA-F]{64}", revision):
             raise WorkspaceCreationError("Workspace checkout requires the full approved commit SHA.")
+        normalized_revision = revision.lower()
         _validate_ref_or_option(branch, "branch name")
         if branch.casefold() in PROTECTED_BRANCHES:
             raise WorkspaceProtectedBranchError("Workspace checkout requires a task branch.")
@@ -339,11 +340,12 @@ class WorkspaceManager:
                 raise WorkspaceCreationError(f"Git {args[0]} failed while preparing the approved commit.")
             return proc.stdout.strip()
 
-        git("init")
+        init_args = ["init", "--object-format=sha256"] if len(normalized_revision) == 64 else ["init"]
+        git(*init_args)
         git("remote", "add", "origin", url)
-        git("fetch", "--no-tags", "--depth=1", "origin", revision, authenticated=True)
+        git("fetch", "--no-tags", "--depth=1", "origin", normalized_revision, authenticated=True)
         git("checkout", "-b", branch, "FETCH_HEAD")
-        if git("rev-parse", "HEAD") != revision:
+        if git("rev-parse", "HEAD").lower() != normalized_revision:
             raise WorkspaceCreationError("The checked-out commit differs from the approved revision.")
 
     @staticmethod

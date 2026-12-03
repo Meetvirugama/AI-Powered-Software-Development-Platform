@@ -312,6 +312,7 @@ class AvailableRepository(BaseModel):
     full_name: str
     default_branch: str
     language: str | None
+    is_private: bool = False
     is_connected: bool = False
 
 
