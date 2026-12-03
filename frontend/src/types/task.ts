@@ -35,6 +35,23 @@ export const TaskStatus = {
 
 export type TaskStatus = (typeof TaskStatus)[keyof typeof TaskStatus];
 
+export type AutonomousWorkflowStatus =
+  | 'QUEUED'
+  | 'CLAIMED'
+  | 'RUNNING'
+  | 'SYNTHESIZING'
+  | 'VALIDATING'
+  | 'TESTING'
+  | 'REPAIRING'
+  | 'VERIFYING'
+  | 'WAITING_FOR_APPROVAL'
+  | 'RETRYING'
+  | 'NEEDS_REVIEW'
+  | 'COMPLETED'
+  | 'FAILED'
+  | 'CANCELLED'
+  | string;
+
 /**
  * Explicit state transition graph per Docs/week3.md §7.2 & backend/app/schemas/task.py
  */

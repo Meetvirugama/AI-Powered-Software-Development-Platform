@@ -388,3 +388,45 @@ def create_runner_app(backend: SandboxBackend | None = None) -> FastAPI:
 
 
 app = create_runner_app()
+
+
+def run_runner_server() -> None:
+    """Start the Runner Service Uvicorn server when invoked via `python -m runner.main`."""
+    import uvicorn
+
+    host = (os.environ.get("RUNNER_HOST") or "0.0.0.0").strip()
+    raw_port = os.environ.get("RUNNER_PORT") or os.environ.get("PORT") or "8080"
+    try:
+        port = int(raw_port)
+    except ValueError:
+        logger.warning("Invalid RUNNER_PORT/PORT '%s'; defaulting to 8080", raw_port)
+        port = 8080
+
+    try:
+        graceful_timeout = int(os.environ.get("UVICORN_GRACEFUL_TIMEOUT") or "15")
+    except ValueError:
+        graceful_timeout = 15
+
+    try:
+        keep_alive = int(os.environ.get("UVICORN_KEEP_ALIVE") or "65")
+    except ValueError:
+        keep_alive = 65
+
+    log_level = str(getattr(settings, "log_level", "INFO") or "INFO").strip().lower()
+
+    logger.info(
+        "runner_uvicorn_starting",
+        extra={"host": host, "port": port, "log_level": log_level},
+    )
+    uvicorn.run(
+        app,
+        host=host,
+        port=port,
+        log_level=log_level,
+        timeout_graceful_shutdown=graceful_timeout,
+        timeout_keep_alive=keep_alive,
+    )
+
+
+if __name__ == "__main__":
+    run_runner_server()
