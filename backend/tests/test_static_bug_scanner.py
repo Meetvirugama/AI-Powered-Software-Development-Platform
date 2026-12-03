@@ -74,6 +74,29 @@ class TestStaticBugScanner(unittest.TestCase):
             ["fake-finding"]
         )
 
+    def test_builtin_static_scanner_does_not_call_ast_bug_analyzer_redundantly(self):
+        from unittest.mock import patch
+
+        from app.services.bug_detection_orchestrator import BuiltinStaticBugScanner
+
+        code = (
+            "def f(x):\n"
+            "    if x is None:\n"
+            "        return x.name\n"
+            "    eval(x)\n"
+        )
+        with patch("scanner.ast_rules.ASTBugAnalyzer.analyze_code") as mocked_ast:
+            findings, warnings = BuiltinStaticBugScanner().scan(
+                file_path="app.py",
+                code_content=code,
+            )
+
+        mocked_ast.assert_not_called()
+        rule_ids = {f.rule_id for f in findings}
+        assert "B307" in rule_ids
+        assert "AST-NULL-001" not in rule_ids
+        assert warnings == []
+
 
 if __name__ == "__main__":
     unittest.main()

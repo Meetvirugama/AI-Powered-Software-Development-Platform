@@ -111,3 +111,7 @@ class ParseResult:
     error_message: str | None = None
     has_syntax_errors: bool = False
     grammar_backend: str | None = None
+    syntax_error_line: int | None = None
+    syntax_error_end_line: int | None = None
+    syntax_error_column: int | None = None
+    syntax_error_snippet: str | None = None

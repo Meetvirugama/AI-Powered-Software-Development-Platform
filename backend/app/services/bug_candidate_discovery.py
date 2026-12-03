@@ -11,9 +11,14 @@ import logging
 from pathlib import Path
 import re
 import tempfile
+import textwrap
+import time
 from dataclasses import dataclass, field
-from typing import Any, Sequence
+from typing import Any, Callable, Sequence
 from uuid import UUID
+
+from app.core.secret_redaction import redact
+from app.services.investigation.models import AnalyzerRunStatus
 
 from scanner.gitleaks_runner import GitleaksRunner
 from scanner.multilang_security_scanner import MultiLangSecurityScanner
@@ -82,6 +87,223 @@ class BugCandidateDiscoveryService:
         self.multilang_scanner = multilang_scanner or MultiLangSecurityScanner()
         self.osv_runner = osv_runner or OSVScannerRunner()
         self.gitleaks_runner = gitleaks_runner or GitleaksRunner()
+        self.last_discovery_failures: list[str] = []
+        self.last_analyzer_statuses: list[AnalyzerRunStatus] = []
+
+    @staticmethod
+    def _apply_line_offset(candidates: list[BugCandidate], line_offset: int) -> None:
+        """Shift 1-based snippet line numbers into file-absolute coordinates when scanning a slice."""
+        if line_offset <= 1:
+            return
+        shift = line_offset - 1
+        for cand in candidates:
+            cand.start_line += shift
+            cand.end_line += shift
+            if isinstance(cand.metadata, dict):
+                for loc_key in ("source", "sink"):
+                    loc = cand.metadata.get(loc_key)
+                    if isinstance(loc, dict) and isinstance(loc.get("line"), int):
+                        loc["line"] += shift
+
+    def _run_discovery_step(
+        self,
+        analyzer_name: str,
+        fn: Callable[[], list[BugCandidate]],
+        *,
+        version: str | None = None,
+        line_offset: int = 1,
+    ) -> tuple[list[BugCandidate], AnalyzerRunStatus]:
+        """Run one discovery analyzer without letting its failure discard sibling results."""
+        t0 = time.perf_counter()
+        try:
+            step_cands = fn()
+            self._apply_line_offset(step_cands, line_offset)
+            duration_ms = int((time.perf_counter() - t0) * 1000)
+            return step_cands, AnalyzerRunStatus(
+                analyzer=analyzer_name,
+                status="SUCCEEDED",
+                reason=None,
+                files_scanned=1,
+                duration_ms=duration_ms,
+                version=version,
+            )
+        except Exception as exc:  # noqa: BLE001 - captured in last_discovery_failures & status
+            duration_ms = int((time.perf_counter() - t0) * 1000)
+            safe_err = redact(str(exc))[:200] or type(exc).__name__
+            logger.warning(
+                "candidate_discovery_analyzer_failed",
+                extra={"analyzer": analyzer_name, "error": safe_err},
+            )
+            self.last_discovery_failures.append(f"{analyzer_name} failed: {safe_err}")
+            return [], AnalyzerRunStatus(
+                analyzer=analyzer_name,
+                status="FAILED",
+                reason=safe_err,
+                files_scanned=1,
+                duration_ms=duration_ms,
+                version=version,
+            )
+
+    def discover_candidates_with_status(
+        self,
+        *,
+        file_path: str,
+        code_content: str,
+        language: str = "python",
+        scan_mode: str = "standard",  # "quick" | "standard" | "deep" | "change"
+        changed_files: Sequence[str] | None = None,
+        repository_id: UUID | None = None,
+        workspace_root: str | None = None,
+        line_offset: int = 1,
+    ) -> tuple[list[BugCandidate], list[AnalyzerRunStatus]]:
+        """Run all applicable deterministic analyzers once and return `(candidates, analyzer_statuses)`."""
+        self.last_discovery_failures = []
+        self.last_analyzer_statuses = []
+        if not code_content or not code_content.strip():
+            return [], []
+
+        candidates: list[BugCandidate] = []
+        statuses: list[AnalyzerRunStatus] = []
+
+        # 1. Deterministic AST Bug Scanning (Python / multi-language AST)
+        step_cands, step_status = self._run_discovery_step(
+            "ASTBugAnalyzer",
+            lambda: self._discover_ast_candidates(code_content, file_path),
+            line_offset=line_offset,
+        )
+        candidates.extend(step_cands)
+        statuses.append(step_status)
+
+        # 2. Source-to-Sink Taint Analysis (Security)
+        step_cands, step_status = self._run_discovery_step(
+            "TaintAnalyzer",
+            lambda: self._discover_taint_candidates(code_content, file_path, language),
+            line_offset=line_offset,
+        )
+        candidates.extend(step_cands)
+        statuses.append(step_status)
+
+        # 3. Multi-Language Security Scanning (JS/TS, Go, Java)
+        if self._is_multilang_applicable(file_path, language):
+            step_cands, step_status = self._run_discovery_step(
+                "MultiLangSecurityScanner",
+                lambda: self._discover_multilang_candidates(code_content, file_path, language),
+                line_offset=line_offset,
+            )
+            candidates.extend(step_cands)
+            statuses.append(step_status)
+        else:
+            statuses.append(
+                AnalyzerRunStatus(
+                    analyzer="MultiLangSecurityScanner",
+                    status="SKIPPED",
+                    reason=f"Not applicable to '{language or Path(file_path).suffix or file_path}'",
+                    files_scanned=0,
+                    duration_ms=0,
+                )
+            )
+
+        # 4. Semgrep CE Deterministic Security Engine
+        if self.semgrep_runner.is_available() is True:
+            step_cands, step_status = self._run_discovery_step(
+                "Semgrep",
+                lambda: self._discover_semgrep_candidates(code_content, file_path, workspace_root),
+                line_offset=line_offset,
+            )
+            candidates.extend(step_cands)
+            statuses.append(step_status)
+        else:
+            statuses.append(
+                AnalyzerRunStatus(
+                    analyzer="Semgrep",
+                    status="SKIPPED",
+                    reason="Semgrep CLI is not installed on this server",
+                    files_scanned=0,
+                    duration_ms=0,
+                )
+            )
+
+        # 5. OSV-Scanner Dependency Analysis (for lockfiles / dependency manifests)
+        is_manifest = Path(file_path).name.lower() in self._DEPENDENCY_MANIFESTS
+        if is_manifest:
+            osv_name = "OSVScanner" if self.osv_runner.is_available() is True else "OSVBuiltin"
+            step_cands, step_status = self._run_discovery_step(
+                osv_name,
+                lambda: self._discover_osv_candidates(code_content, file_path),
+                line_offset=line_offset,
+            )
+            candidates.extend(step_cands)
+            statuses.append(step_status)
+        else:
+            statuses.append(
+                AnalyzerRunStatus(
+                    analyzer="OSVScanner",
+                    status="SKIPPED",
+                    reason="Not a dependency manifest",
+                    files_scanned=0,
+                    duration_ms=0,
+                )
+            )
+
+        # 6. Gitleaks Secret Detection with strict redaction
+        if self.gitleaks_runner.is_excluded(file_path) is True:
+            statuses.append(
+                AnalyzerRunStatus(
+                    analyzer="Gitleaks",
+                    status="SKIPPED",
+                    reason="Excluded path",
+                    files_scanned=0,
+                    duration_ms=0,
+                )
+            )
+        else:
+            gitleaks_name = (
+                "GitleaksCLI" if self.gitleaks_runner.is_available() is True else "GitleaksBuiltin"
+            )
+            step_cands, step_status = self._run_discovery_step(
+                gitleaks_name,
+                lambda: self._discover_secret_candidates(code_content, file_path),
+                line_offset=line_offset,
+            )
+            candidates.extend(step_cands)
+            statuses.append(step_status)
+
+        # 7. Insecure Configuration & Secret Checks
+        step_cands, step_status = self._run_discovery_step(
+            "ConfigSecurityScanner",
+            lambda: self._discover_config_candidates(code_content, file_path),
+            line_offset=line_offset,
+        )
+        candidates.extend(step_cands)
+        statuses.append(step_status)
+
+        # 8. Change-risk and Regression Heuristics (for "change" or "deep" modes)
+        if scan_mode in ("change", "deep") or changed_files:
+            step_cands, step_status = self._run_discovery_step(
+                "ChangeRiskAnalyzer",
+                lambda: self._discover_change_risk_candidates(
+                    code_content=code_content,
+                    file_path=file_path,
+                    changed_files=changed_files or [],
+                ),
+                line_offset=line_offset,
+            )
+            candidates.extend(step_cands)
+            statuses.append(step_status)
+        else:
+            statuses.append(
+                AnalyzerRunStatus(
+                    analyzer="ChangeRiskAnalyzer",
+                    status="SKIPPED",
+                    reason=f"Not enabled for scan_mode='{scan_mode}'",
+                    files_scanned=0,
+                    duration_ms=0,
+                )
+            )
+
+        deduped = self._deduplicate_candidates(candidates)
+        self.last_analyzer_statuses = statuses
+        return deduped, statuses
 
     def discover_candidates(
         self,
@@ -93,46 +315,20 @@ class BugCandidateDiscoveryService:
         changed_files: Sequence[str] | None = None,
         repository_id: UUID | None = None,
         workspace_root: str | None = None,
+        line_offset: int = 1,
     ) -> list[BugCandidate]:
         """Run multi-detector discovery and normalize candidates."""
-        if not code_content or not code_content.strip():
-            return []
-
-        candidates: list[BugCandidate] = []
-
-        # 1. Deterministic AST Bug Scanning (Python)
-        candidates.extend(self._discover_ast_candidates(code_content, file_path))
-
-        # 2. Source-to-Sink Taint Analysis (Security)
-        candidates.extend(self._discover_taint_candidates(code_content, file_path, language))
-
-        # 3. Multi-Language Security Scanning (JS/TS, Go, Java)
-        candidates.extend(self._discover_multilang_candidates(code_content, file_path, language))
-
-        # 4. Semgrep CE Deterministic Security Engine
-        candidates.extend(self._discover_semgrep_candidates(code_content, file_path, workspace_root))
-
-        # 5. OSV-Scanner Dependency Analysis (for lockfiles / dependency manifests)
-        candidates.extend(self._discover_osv_candidates(code_content, file_path))
-
-        # 6. Gitleaks Secret Detection with strict redaction
-        candidates.extend(self._discover_secret_candidates(code_content, file_path))
-
-        # 7. Insecure Configuration & Secret Checks
-        candidates.extend(self._discover_config_candidates(code_content, file_path))
-
-        # 8. Change-risk and Regression Heuristics (for "change" or "deep" modes)
-        if scan_mode in ("change", "deep") or changed_files:
-            candidates.extend(
-                self._discover_change_risk_candidates(
-                    code_content=code_content,
-                    file_path=file_path,
-                    changed_files=changed_files or [],
-                )
-            )
-
-        # 9. Deduplicate and normalize
-        return self._deduplicate_candidates(candidates)
+        candidates, _ = self.discover_candidates_with_status(
+            file_path=file_path,
+            code_content=code_content,
+            language=language,
+            scan_mode=scan_mode,
+            changed_files=changed_files,
+            repository_id=repository_id,
+            workspace_root=workspace_root,
+            line_offset=line_offset,
+        )
+        return candidates
 
     _DEPENDENCY_MANIFESTS = frozenset(
         {"package-lock.json", "yarn.lock", "pnpm-lock.yaml", "requirements.txt", "poetry.lock",
@@ -195,15 +391,16 @@ class BugCandidateDiscoveryService:
         changed_files: Sequence[str] | None = None,
         repository_id: UUID | None = None,
         workspace_root: str | None = None,
+        line_offset: int = 1,
     ) -> dict[str, Any]:
-        """Run ``discover_candidates`` and return candidates alongside accurate analyzer metadata."""
+        """Run ``discover_candidates_with_status`` and return candidates alongside accurate analyzer metadata."""
         if not code_content or not code_content.strip():
             return {
                 "candidates": [],
                 "analyzers_run": [],
                 "scanner_notes": [],
             }
-        candidates = self.discover_candidates(
+        candidates, statuses = self.discover_candidates_with_status(
             file_path=file_path,
             code_content=code_content,
             language=language,
@@ -211,6 +408,7 @@ class BugCandidateDiscoveryService:
             changed_files=changed_files,
             repository_id=repository_id,
             workspace_root=workspace_root,
+            line_offset=line_offset,
         )
         return {
             "candidates": candidates,
@@ -220,7 +418,12 @@ class BugCandidateDiscoveryService:
                 scan_mode=scan_mode,
                 changed_files=changed_files,
             ),
-            "scanner_notes": self.scanner_availability_notes(file_path),
+            "analyzer_statuses": statuses,
+            "scanner_notes": [
+                *self.scanner_availability_notes(file_path),
+                *self.last_discovery_failures,
+            ],
+            "discovery_failures": list(self.last_discovery_failures),
         }
 
     def scanner_availability_notes(self, file_path: str) -> list[str]:
@@ -242,6 +445,14 @@ class BugCandidateDiscoveryService:
         """Extract and normalize candidates from AST rule scanner."""
         scan_res = self.static_scanner.scan_code(content=code, file_path=file_path)
         findings = scan_res.get("findings", [])
+        if (
+            not findings
+            and scan_res.get("has_syntax_errors")
+            and file_path.endswith(".py")
+            and textwrap.dedent(code) != code
+        ):
+            scan_res = self.static_scanner.scan_code(content=textwrap.dedent(code), file_path=file_path)
+            findings = scan_res.get("findings", [])
         candidates: list[BugCandidate] = []
 
         for i, f in enumerate(findings):
@@ -265,7 +476,7 @@ class BugCandidateDiscoveryService:
             remediation = pick("remediation") or (reg_rule.remediation_template if reg_rule else "")
             message = f.get("message") or f.get("title", "")
             code_evidence = pick("evidence")
-            evidence = f"{message} Code: `{code_evidence}`" if code_evidence and message else (code_evidence or message)
+            evidence = str(code_evidence).strip() if code_evidence else message
             confidence = pick("confidence") or ("high" if pick("is_structural", True) else "medium")
 
             candidates.append(
@@ -281,7 +492,10 @@ class BugCandidateDiscoveryService:
                     source_type="STATIC",
                     confidence=confidence,
                     remediation=remediation,
-                    metadata={"enclosing_symbol": pick("enclosing_symbol")},
+                    metadata={
+                        "enclosing_symbol": pick("enclosing_symbol"),
+                        "message": message,
+                    },
                 )
             )
         return candidates
@@ -294,6 +508,9 @@ class BugCandidateDiscoveryService:
     ) -> list[BugCandidate]:
         """Extract and normalize candidates from Taint Analyzer."""
         taint_results = self.taint_analyzer.analyze_source(code, file_path=file_path, language=language)
+        if not taint_results and textwrap.dedent(code) != code:
+            dedented = textwrap.dedent(code)
+            taint_results = self.taint_analyzer.analyze_source(dedented, file_path=file_path, language=language)
         candidates: list[BugCandidate] = []
 
         for i, t in enumerate(taint_results):
@@ -368,35 +585,33 @@ class BugCandidateDiscoveryService:
         base_name = Path(file_path).name or f"scan_target{suffix}"
 
         candidates: list[BugCandidate] = []
-        try:
-            with tempfile.TemporaryDirectory() as tmp_dir:
-                tmp_file = Path(tmp_dir) / base_name
-                tmp_file.write_text(code, encoding="utf-8")
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_file = Path(tmp_dir) / base_name
+            tmp_file.write_text(code, encoding="utf-8")
 
-                res = self.semgrep_runner.scan_path(target_path=tmp_file, workspace_root=tmp_dir)
-                if not res.success:
-                    return candidates
+            res = self.semgrep_runner.scan_path(target_path=tmp_file, workspace_root=tmp_dir)
+            if not res.success:
+                err_msg = getattr(res, "error_message", None) or "Semgrep returned unsuccessful status"
+                raise RuntimeError(err_msg)
 
-                for f in res.findings:
-                    cand_dict = f.to_candidate_dict()
-                    candidates.append(
-                        BugCandidate(
-                            candidate_id=cand_dict["candidate_id"],
-                            rule_id=cand_dict["rule_id"],
-                            file_path=file_path,
-                            start_line=cand_dict["start_line"],
-                            end_line=cand_dict["end_line"],
-                            category=cand_dict["category"],
-                            severity=cand_dict["severity"],
-                            evidence=cand_dict["evidence"],
-                            source_type=cand_dict["source_type"],
-                            confidence=cand_dict["confidence"],
-                            remediation=cand_dict["remediation"],
-                            metadata=cand_dict["metadata"],
-                        )
+            for f in res.findings:
+                cand_dict = f.to_candidate_dict()
+                candidates.append(
+                    BugCandidate(
+                        candidate_id=cand_dict["candidate_id"],
+                        rule_id=cand_dict["rule_id"],
+                        file_path=file_path,
+                        start_line=cand_dict["start_line"],
+                        end_line=cand_dict["end_line"],
+                        category=cand_dict["category"],
+                        severity=cand_dict["severity"],
+                        evidence=cand_dict["evidence"],
+                        source_type=cand_dict["source_type"],
+                        confidence=cand_dict["confidence"],
+                        remediation=cand_dict["remediation"],
+                        metadata=cand_dict["metadata"],
                     )
-        except Exception as exc:
-            logger.warning("semgrep_candidate_discovery_failed: %s", exc)
+                )
 
         return candidates
 

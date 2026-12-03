@@ -440,6 +440,16 @@ def init_intelligence_services(app: FastAPI) -> bool:
         logger.warning("static_bug_scanner_init_failed", extra={"error": str(exc)})
         app.state.static_bug_scanner = None
 
+    try:
+        if getattr(app.state, "investigation_service", None) is None:
+            from app.services.investigation.service import InvestigationService
+
+            app.state.investigation_service = InvestigationService()
+            app.state.service_readiness["investigation_queue"] = True
+    except Exception as exc:
+        logger.warning("investigation_service_init_failed", extra={"error": str(exc)})
+        app.state.investigation_service = None
+
     # Task Planner (Week 3 F32)
     try:
         if getattr(app.state, "task_planner", None) is None:
@@ -740,7 +750,31 @@ async def lifespan(app: FastAPI):
         except Exception as exc:
             logger.warning("sync_worker_task_failed", extra={"error": str(exc)})
 
+    # ── Background Investigation Worker Task (dev/emergency opt-in only) ───────
+    inv_worker_stop_event = asyncio.Event()
+    inv_worker_task = None
+    if getattr(settings, "enable_embedded_investigation_worker", False):
+        try:
+            from app.workers.investigation_worker import generate_worker_id as gen_inv_id, run_worker as run_inv_worker
+
+            inv_worker_task = asyncio.create_task(
+                run_inv_worker(gen_inv_id(), stop_event=inv_worker_stop_event),
+                name="embedded-investigation-worker",
+            )
+            logger.info("embedded_investigation_worker_started")
+        except Exception as exc:
+            logger.warning("embedded_investigation_worker_failed", extra={"error": str(exc)})
+
     yield
+
+    inv_worker_stop_event.set()
+    if inv_worker_task is not None:
+        if not inv_worker_task.done():
+            inv_worker_task.cancel()
+        try:
+            await inv_worker_task
+        except (asyncio.CancelledError, Exception):
+            pass
 
     if auth_revocation_task is not None and not auth_revocation_task.done():
         auth_revocation_task.cancel()

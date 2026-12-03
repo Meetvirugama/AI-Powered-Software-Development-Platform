@@ -1,0 +1,22 @@
+{
+  "TAINT-SQL-001": {"rule_family": "sql_injection", "precision_tier": "HIGH", "oracle_kind": "SINK_CAPTURE", "reachability_required": true},
+  "TAINT-CMD-001": {"rule_family": "command_injection", "precision_tier": "HIGH", "oracle_kind": "SINK_CAPTURE", "reachability_required": true},
+  "TAINT-PATH-001": {"rule_family": "path_traversal", "precision_tier": "HIGH", "oracle_kind": "SINK_CAPTURE", "reachability_required": true},
+  "SEC-AUTH-001": {"rule_family": "secret", "precision_tier": "HIGH", "oracle_kind": "NONE", "reachability_required": false},
+  "SEC-SSRF-001": {"rule_family": "ssrf", "precision_tier": "HIGH", "oracle_kind": "SINK_CAPTURE", "reachability_required": true},
+  "RES-LEAK-001": {"rule_family": "resource_leak", "precision_tier": "MEDIUM", "oracle_kind": "STATE_PREDICATE", "reachability_required": true},
+  "NULL-DEREF-001": {"rule_family": "null_safety", "precision_tier": "MEDIUM", "oracle_kind": "EXCEPTION", "reachability_required": true},
+  "BOUND-OBO-001": {"rule_family": "off_by_one", "precision_tier": "MEDIUM", "oracle_kind": "EXCEPTION", "reachability_required": true},
+  "EXC-BARE-001": {"rule_family": "unhandled_exception", "precision_tier": "LOW", "oracle_kind": "EXCEPTION", "reachability_required": true},
+  "CFG-DEBUG-001": {"rule_family": "insecure_config", "precision_tier": "HIGH", "oracle_kind": "NONE", "reachability_required": false},
+  "B608": {"rule_family": "sql_injection", "precision_tier": "HIGH", "oracle_kind": "SINK_CAPTURE", "reachability_required": true},
+  "B602": {"rule_family": "command_injection", "precision_tier": "HIGH", "oracle_kind": "SINK_CAPTURE", "reachability_required": true},
+  "B307": {"rule_family": "code_injection", "precision_tier": "HIGH", "oracle_kind": "SINK_CAPTURE", "reachability_required": true},
+  "SEC001": {"rule_family": "secret", "precision_tier": "HIGH", "oracle_kind": "NONE", "reachability_required": false},
+  "AST-NULL-001": {"rule_family": "null_safety", "precision_tier": "HIGH", "oracle_kind": "EXCEPTION", "reachability_required": true},
+  "AST001": {"rule_family": "off_by_one", "precision_tier": "MEDIUM", "oracle_kind": "EXCEPTION", "reachability_required": true},
+  "AST002": {"rule_family": "unhandled_exception", "precision_tier": "LOW", "oracle_kind": "EXCEPTION", "reachability_required": true},
+  "AST003": {"rule_family": "mutable_default", "precision_tier": "HIGH", "oracle_kind": "STATE_PREDICATE", "reachability_required": false},
+  "AST004": {"rule_family": "resource_leak", "precision_tier": "MEDIUM", "oracle_kind": "STATE_PREDICATE", "reachability_required": true},
+  "AST-SEC-001": {"rule_family": "code_injection", "precision_tier": "HIGH", "oracle_kind": "SINK_CAPTURE", "reachability_required": true}
+}

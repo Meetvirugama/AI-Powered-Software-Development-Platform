@@ -155,25 +155,31 @@ const EVIDENCE_LEVEL_CONFIG: Record<
     label: 'PROVEN',
     icon: ShieldCheck,
     className: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30',
-    description: 'Deterministic static analysis rule or reproducible test confirmation',
+    description: 'Confirmed by reproducible test execution in an isolated sandbox',
   },
   STRONG: {
     label: 'STRONG',
     icon: CheckCircle2,
     className: 'bg-cyan-500/15 text-cyan-400 border-cyan-500/30',
-    description: 'Multi-hop code dependency trace corroborates finding without mitigating guard',
+    description: 'Deterministic rule or taint flow corroborated by execution-path evidence without a mitigating guard',
   },
   SUSPECTED: {
     label: 'SUSPECTED',
     icon: HelpCircle,
     className: 'bg-amber-500/15 text-amber-400 border-amber-500/30',
-    description: 'Plausible AI logic defect hypothesis; further runtime context needed',
+    description: 'Static pattern hit or AI defect hypothesis; execution path or runtime reproduction not yet verified',
   },
   NEEDS_CONTEXT: {
     label: 'NEEDS CONTEXT',
     icon: AlertTriangle,
     className: 'bg-muted text-muted-foreground border-border',
     description: 'External package or unindexed repository symbols prevent deterministic confirmation',
+  },
+  REFUTED: {
+    label: 'REFUTED',
+    icon: ShieldCheck,
+    className: 'bg-muted/60 text-muted-foreground border-border',
+    description: 'Refuted by a mitigating defensive guard or sanitizer counterevidence',
   },
 };
 
@@ -197,18 +203,30 @@ function formatCategory(category: string): string {
 const ANALYZER_LABELS: Record<string, string> = {
   static_ast: 'AST Rules',
   ast: 'AST Rules',
+  astbuganalyzer: 'AST Rules',
+  builtinrules: 'Builtin Rules',
+  builtinstaticbugscanner: 'Builtin Rules',
   taint: 'Taint Analysis',
+  taintanalyzer: 'Taint Analysis',
   config: 'Config Rules',
+  configsecurityscanner: 'Config Rules',
   security: 'Security Scanner',
   multi_lang_security: 'Security Scanner',
+  multilangsecurityscanner: 'Security Scanner',
   change_risk: 'Change Risk',
+  changeriskanalyzer: 'Change Risk',
   ruff: 'Ruff',
   bandit: 'Bandit',
   semgrep: 'Semgrep',
   gitleaks: 'Gitleaks',
+  gitleakscli: 'Gitleaks',
+  gitleaksbuiltin: 'Gitleaks (Builtin)',
   osv: 'OSV',
+  osvscanner: 'OSV',
+  osvbuiltin: 'OSV (Builtin)',
   ai: 'AI Reasoning',
   ai_reasoning: 'AI Reasoning',
+  aireasoning: 'AI Reasoning',
   llm: 'AI Reasoning',
 };
 
@@ -237,6 +255,7 @@ export function BugScannerView({
   const [selectedCategory, setSelectedCategory] = useState<string>('ALL');
   const [selectedFile, setSelectedFile] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const [showRefuted, setShowRefuted] = useState<boolean>(false);
   const [copiedFindingId, setCopiedFindingId] = useState<string | null>(null);
   const copyTimeoutRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => () => clearTimeout(copyTimeoutRef.current), []);
@@ -277,6 +296,7 @@ export function BugScannerView({
   });
 
   const findings = useMemo(() => result.findings || [], [result.findings]);
+  const refutedFindings = useMemo(() => result.refuted || [], [result.refuted]);
 
   // Severity counts based on full results
   const severityCounts = useMemo(() => {
@@ -444,7 +464,20 @@ export function BugScannerView({
                 missingContext: result.missing_context,
               }}
             />
-            <span className="px-2 py-0.5 rounded bg-muted border border-border text-foreground font-semibold tabular-nums">
+            {typeof result.completeness === 'number' && (
+              <span
+                className={cn(
+                  'px-2 py-0.5 rounded-full border font-semibold',
+                  result.completeness >= 1
+                    ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-400'
+                    : 'bg-amber-500/10 border-amber-500/30 text-amber-400'
+                )}
+                title="Share of requested analyzers that completed cleanly"
+              >
+                {Math.round(result.completeness * 100)}% Complete
+              </span>
+            )}
+            <span className="px-2 py-0.5 rounded-full bg-primary/10 border border-primary/20 text-primary font-semibold">
               {result.total_findings} {result.total_findings === 1 ? 'Finding' : 'Findings'}
             </span>
           </div>
@@ -486,6 +519,33 @@ export function BugScannerView({
             </div>
           </div>
         </div>
+
+        {/* Per-Analyzer Status Telemetry */}
+        {result.analyzer_statuses && result.analyzer_statuses.length > 0 && (
+          <div className="flex items-center gap-1.5 flex-wrap pt-1 border-t border-border/40 text-[10px] font-mono">
+            <span className="text-muted-foreground uppercase tracking-wider mr-1">Analyzers:</span>
+            {result.analyzer_statuses.map((st, idx) => {
+              const stClass =
+                st.status === 'SUCCEEDED'
+                  ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/25'
+                  : st.status === 'SKIPPED'
+                  ? 'bg-muted/30 text-muted-foreground border-border/50'
+                  : st.status === 'TIMED_OUT'
+                  ? 'bg-amber-500/15 text-amber-400 border-amber-500/30'
+                  : 'bg-rose-500/15 text-rose-400 border-rose-500/30';
+              return (
+                <span
+                  key={`${st.analyzer}-${idx}`}
+                  className={cn('inline-flex items-center gap-1 px-1.5 py-0.5 rounded border', stClass)}
+                  title={`${st.analyzer}: ${st.status}${st.reason ? ` (${st.reason})` : ''} · ${st.duration_ms}ms`}
+                >
+                  <span>{formatAnalyzerLabel(st.analyzer)}</span>
+                  <span className="opacity-75">· {st.status}</span>
+                </span>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {/* -------------------------------------------------------------- */}
@@ -791,6 +851,63 @@ export function BugScannerView({
                 </WindowedRow>
               );
             })
+          )}
+        </div>
+      )}
+
+      {/* -------------------------------------------------------------- */}
+      {/* Refuted Findings (Collapsed / Hidden by Default)               */}
+      {/* -------------------------------------------------------------- */}
+      {refutedFindings.length > 0 && (
+        <div className="rounded-xl border border-border/60 bg-muted/15 p-3 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs text-muted-foreground font-mono">
+              <ShieldCheck className="h-3.5 w-3.5 text-muted-foreground" />
+              <span>
+                Refuted Findings ({refutedFindings.length}) — mitigated by defensive guards or sanitizers
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowRefuted((prev) => !prev)}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-border/60 bg-background/60 hover:bg-muted text-[11px] font-mono text-foreground/80 hover:text-foreground transition-colors"
+            >
+              {showRefuted ? (
+                <>
+                  <ChevronUp className="h-3 w-3" />
+                  <span>Hide Refuted</span>
+                </>
+              ) : (
+                <>
+                  <ChevronDown className="h-3 w-3" />
+                  <span>Show Refuted</span>
+                </>
+              )}
+            </button>
+          </div>
+
+          {showRefuted && (
+            <div className="space-y-3">
+              {refutedFindings.map((finding) => {
+                const isCitedActive = Boolean(
+                  activeSourceReference &&
+                  activeSourceReference.file_path === finding.source_reference?.file_path &&
+                  activeSourceReference.start_line === finding.source_reference?.start_line
+                );
+                return (
+                  <BugFindingCard
+                    key={finding.id}
+                    finding={finding}
+                    isExpanded={Boolean(expandedFindings[finding.id])}
+                    isCitedActive={isCitedActive}
+                    copied={copiedFindingId === finding.id}
+                    toggleExpand={toggleExpand}
+                    handleCopyIssueMarkdown={handleCopyIssueMarkdown}
+                    onSelectSourceReference={onSelectSourceReference}
+                  />
+                );
+              })}
+            </div>
           )}
         </div>
       )}

@@ -1941,3 +1941,88 @@ def test_complete_data_pipeline_end_to_end(pgvector_db_session):
     saved_memory = pgvector_db_session.query(MemoryEntry).filter_by(id=memory_id).first()
     assert saved_memory is not None
     assert saved_memory.type_ == MemoryType.decision
+
+
+def test_analysis_finding_persists_phase1_verification_columns_and_reopen_metadata(
+    db_session: Session,
+) -> None:
+    """Verify verification_state, finding_class, evidence_level, priority_score, fingerprint & BUG_INVESTIGATION."""
+    assert AnalysisFeature.BUG_INVESTIGATION.value == "bug_investigation"
+
+    user, repo = _create_test_user_and_repo(db_session)
+    repo_layer = AnalysisRunRepository(db_session)
+    run_id = str(uuid.uuid4())
+
+    findings_payload = [
+        {
+            "id": "find-phase1-001",
+            "category": "security",
+            "severity": "HIGH",
+            "title": "SQL injection via f-string",
+            "description": "Unsanitized user input interpolated into SQL query.",
+            "source_reference": {
+                "file_path": "src/queries.py",
+                "start_line": 23,
+                "end_line": 23,
+                "symbol_name": "fetch_user",
+            },
+            "evidence": 'f"SELECT * FROM users WHERE id = {uid}"',
+            "source_type": "STATIC",
+            "rule_id": "B608",
+            "verification_state": "SUPPORTED",
+            "finding_class": "STATIC_VULN",
+            "evidence_level": "STRONG",
+            "priority_score": 84,
+            "fingerprint": "a1b2c3d4e5f60718293a4b5c6d7e8f90",
+            "dependency_trace": ["src/routes.py:get_user -> src/queries.py:fetch_user"],
+            "counterevidence": ["No sanitizer found before query execution"],
+            "reproduction_status": "NOT_TESTED",
+        }
+    ]
+    result_payload = {
+        "run_id": run_id,
+        "findings": findings_payload,
+        "analyzer_statuses": [
+            {"analyzer": "BuiltinRules", "status": "SUCCEEDED", "files_scanned": 1, "duration_ms": 2}
+        ],
+        "completeness": 1.0,
+    }
+    persisted = repo_layer.create_run(
+        id=run_id,
+        repository_id=repo.id,
+        user_id=user.id,
+        feature_type="detect_bugs",
+        status="COMPLETED",
+        target_path="src/queries.py",
+        target_symbol="fetch_user",
+        start_line=20,
+        end_line=25,
+        source_revision="abc1234",
+        findings_count=1,
+        result_payload=result_payload,
+        findings=findings_payload,
+        created_at=datetime.now(timezone.utc),
+        completed_at=datetime.now(timezone.utc),
+    )
+
+    row = db_session.query(AnalysisFinding).filter_by(analysis_run_id=persisted.id).one()
+    assert row.verification_state == "SUPPORTED"
+    assert row.finding_class == "STATIC_VULN"
+    assert row.evidence_level == "STRONG"
+    assert row.priority_score == 84
+    assert row.fingerprint == "a1b2c3d4e5f60718293a4b5c6d7e8f90"
+
+    as_dict = row.to_dict()
+    assert as_dict["verification_state"] == "SUPPORTED"
+    assert as_dict["finding_class"] == "STATIC_VULN"
+    assert as_dict["evidence_level"] == "STRONG"
+    assert as_dict["priority_score"] == 84
+    assert as_dict["fingerprint"] == "a1b2c3d4e5f60718293a4b5c6d7e8f90"
+    assert as_dict["dependency_trace"] == ["src/routes.py:get_user -> src/queries.py:fetch_user"]
+
+    reopened = repo_layer.reopen_bug_scan(persisted.id, repo.id)
+    assert reopened is not None
+    assert reopened["completeness"] == 1.0
+    assert len(reopened["analyzer_statuses"]) == 1
+    assert reopened["analyzer_statuses"][0]["analyzer"] == "BuiltinRules"
+

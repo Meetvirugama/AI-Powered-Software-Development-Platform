@@ -58,12 +58,12 @@ PROMPT_REGISTRY: dict[str, PromptMetadata] = {
     ),
     "bug_detection_system": PromptMetadata(
         prompt_id="prompt-bug-det-sys-001",
-        version="1.0.0",
+        version="1.1.0",
         owner="AI Team",
         capability="bug_detection",
         expected_output_schema="BugDetectionResult",
-        last_evaluated="2026-10-31",
-        description="System prompt for repository bug detection and hypothesis reporting",
+        last_evaluated="2026-12-03",
+        description="System prompt for numbered-line bug detection with quoted_code grounding",
     ),
     "code_review_system": PromptMetadata(
         prompt_id="prompt-code-rev-sys-001",
