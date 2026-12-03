@@ -96,7 +96,6 @@ def serialize_chunks(chunks: list[CodeChunk]) -> str:
             "vector_similarity": float(c.vector_similarity) if c.vector_similarity is not None else None,
             "lexical_rank": float(c.lexical_rank) if c.lexical_rank is not None else None,
             "graph_score": float(c.graph_score) if c.graph_score is not None else None,
-            # Preserve symbol PageRank centrality score across Redis cache hits.
             "importance_score": float(c.importance_score) if c.importance_score is not None else None,
         })
 

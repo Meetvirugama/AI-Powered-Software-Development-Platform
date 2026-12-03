@@ -37,7 +37,7 @@ All backend settings are read by `backend/app/core/config.py` (`pydantic-setting
 | `PORT`, `WEBSITES_PORT` | Listen port (Azure's `WEBSITES_PORT` wins) |
 | `FORWARDED_ALLOW_IPS` | Trusted proxy addresses when `TRUST_PROXY_HEADERS=true` |
 
-## Backend settings (all 150 fields)
+## Backend settings (all 163 fields)
 
 ### Application
 
@@ -45,6 +45,7 @@ All backend settings are read by `backend/app/core/config.py` (`pydantic-setting
 |---|---|---|---|
 | `APP_NAME` | `str` | `'Agentic Software Engineering Platform'` |  |
 | `APP_VERSION` | `str` | `'1.0.0'` |  |
+| `APP_COMMIT_SHA` | `str \| None` | `None` |  |
 | `APP_ENV` | `str` | `'development'` |  |
 | `API_V1_PREFIX` | `str` | `'/api/v1'` |  |
 | `LOG_LEVEL` | `str` | `'INFO'` |  |
@@ -109,26 +110,27 @@ All backend settings are read by `backend/app/core/config.py` (`pydantic-setting
 | `COOKIE_SECURE` | `bool` | `False` |  |
 | `COOKIE_SAMESITE` | `str \| None` | `None` |  |
 | `ENABLE_DEV_LOGIN` | `bool` | `False` |  |
+| `ADMIN_GITHUB_LOGINS` | `str` | `''` |  |
+| `AUTH_REVOCATION_PUBSUB_ENABLED` | `bool \| None` | `None` |  |
 
 ### AI providers and embeddings
 
 | Variable | Type | Default | Secret |
 |---|---|---|---|
-| `AI_PRIMARY_PROVIDER` | `str` | `'gemini'` |  |
-| `AI_FALLBACK_PROVIDER` | `str \| None` | `'groq'` |  |
-| `GEMINI_API_KEY` | `str \| None` | `None` | yes |
-| `GEMINI_API_KEYS` | `str \| None` | `None` | yes |
-| `GEMINI_CHAT_MODEL` | `str` | `'gemini-flash-lite-latest'` |  |
+| `AI_PRIMARY_PROVIDER` | `str` | `'groq'` |  |
+| `AI_FALLBACK_PROVIDER` | `str \| None` | `None` |  |
 | `GROQ_API_KEY` | `str \| None` | `None` | yes |
 | `GROQ_API_KEYS` | `str \| None` | `None` | yes |
 | `GROQ_CHAT_MODEL` | `str` | `'openai/gpt-oss-120b'` |  |
-| `AI_EMBEDDING_PROVIDER` | `str` | `'gemini'` |  |
-| `GEMINI_EMBEDDING_MODEL` | `str` | `'gemini-embedding-001'` |  |
+| `GROQ_TPM_BUDGET` | `int \| None` | `None` |  |
+| `AI_EMBEDDING_PROVIDER` | `str` | `'jina'` |  |
+| `JINA_API_KEY` | `str \| None` | `None` | yes |
+| `JINA_API_KEYS` | `str \| None` | `None` | yes |
+| `JINA_EMBEDDING_MODEL` | `str` | `'jina-embeddings-v2-base-code'` |  |
 | `EMBEDDING_DIMENSIONS` | `int` | `768` |  |
-| `EMBEDDING_PROFILE_VERSION` | `str` | `'v2'` |  |
-| `EMBEDDING_DOCUMENT_TASK_TYPE` | `str` | `'RETRIEVAL_DOCUMENT'` |  |
-| `EMBEDDING_QUERY_TASK_TYPE` | `str` | `'CODE_RETRIEVAL_QUERY'` |  |
-| `ALLOW_LOCAL_EMBEDDINGS` | `bool` | `False` |  |
+| `EMBEDDING_PROFILE_VERSION` | `str` | `'jina-code-v1'` |  |
+| `EMBEDDING_DOCUMENT_TASK_TYPE` | `str` | `'retrieval.passage'` |  |
+| `EMBEDDING_QUERY_TASK_TYPE` | `str` | `'retrieval.query'` |  |
 | `AI_REQUEST_TIMEOUT_SECONDS` | `float` | `30.0` |  |
 | `AI_MAX_RETRIES` | `int` | `3` |  |
 | `AI_MAX_OUTPUT_TOKENS` | `int` | `2048` |  |
@@ -138,16 +140,21 @@ All backend settings are read by `backend/app/core/config.py` (`pydantic-setting
 | `AI_MAX_CONCURRENT_CALLS` | `int` | `10` |  |
 | `EMBEDDING_MAX_REQUESTS_PER_MINUTE` | `int` | `120` |  |
 | `EMBEDDING_MAX_CONCURRENCY` | `int` | `5` |  |
+| `EMBEDDING_BATCH_SIZE` | `int` | `100` |  |
+| `EMBEDDING_MAX_RETRIES` | `int` | `4` |  |
+| `EMBEDDING_MAX_RETRY_DELAY_SECONDS` | `float` | `30.0` |  |
+| `EMBEDDING_CIRCUIT_FAILURE_THRESHOLD` | `int` | `5` |  |
+| `EMBEDDING_CIRCUIT_COOLDOWN_SECONDS` | `float` | `45.0` |  |
 
 ### Agentic chat
 
 | Variable | Type | Default | Secret |
 |---|---|---|---|
 | `AGENTIC_CHAT_ENABLED` | `bool` | `True` |  |
-| `AGENT_PRIMARY_PROVIDER` | `str` | `'gemini'` |  |
-| `AGENT_MODEL` | `str` | `'gemini-flash-lite-latest'` |  |
-| `AGENT_FALLBACK_ENABLED` | `bool` | `True` |  |
-| `AGENT_FALLBACK_PROVIDER` | `str \| None` | `'groq'` |  |
+| `AGENT_PRIMARY_PROVIDER` | `str` | `'groq'` |  |
+| `AGENT_MODEL` | `str` | `'openai/gpt-oss-120b'` |  |
+| `AGENT_FALLBACK_ENABLED` | `bool` | `False` |  |
+| `AGENT_FALLBACK_PROVIDER` | `str \| None` | `None` |  |
 | `AGENT_MAX_ROUNDS` | `int` | `3` |  |
 | `AGENT_MAX_TOOL_CALLS` | `int` | `6` |  |
 | `AGENT_MAX_MODEL_CALLS` | `int` | `4` |  |
@@ -156,6 +163,7 @@ All backend settings are read by `backend/app/core/config.py` (`pydantic-setting
 | `AGENT_MAX_OUTPUT_TOKENS` | `int` | `2000` |  |
 | `AGENT_MAX_REQUEST_SECONDS` | `float` | `35.0` |  |
 | `AGENT_TOOL_TIMEOUT_SECONDS` | `float` | `5.0` |  |
+| `AGENT_GITHUB_TOOL_TIMEOUT_SECONDS` | `float` | `12.0` |  |
 | `AGENT_MAX_TOOL_RESULT_BYTES` | `int` | `8192` |  |
 | `AGENT_MAX_TOTAL_EVIDENCE_BYTES` | `int` | `24576` |  |
 
@@ -184,6 +192,9 @@ All backend settings are read by `backend/app/core/config.py` (`pydantic-setting
 | `RERANKER_ONNX_ENABLED` | `bool` | `False` |  |
 | `RERANKER_ONNX_MODEL_PATH` | `str \| None` | `None` |  |
 | `RERANKER_QUANTIZATION` | `str` | `'none'` |  |
+| `RERANKER_MODEL_NAME` | `str` | `'cross-encoder/ms-marco-MiniLM-L-6-v2'` |  |
+| `RERANKER_MODEL_PATH` | `str \| None` | `None` |  |
+| `RERANKER_WARM_UP_ON_STARTUP` | `bool \| None` | `None` |  |
 
 ### Observability
 
@@ -222,6 +233,7 @@ All backend settings are read by `backend/app/core/config.py` (`pydantic-setting
 | `SYNC_WORKER_MAX_RETRIES` | `int` | `3` |  |
 | `SYNC_WORKER_RETRY_BASE_DELAY_SECONDS` | `float` | `2.0` |  |
 | `SYNC_WORKER_REPO_LOCK_TTL_SECONDS` | `int` | `120` |  |
+| `SYNC_JOB_TIMEOUT_SECONDS` | `int` | `600` |  |
 | `RETENTION_PURGE_INTERVAL_SECONDS` | `float` | `3600.0` |  |
 | `RETENTION_DAYS` | `int` | `30` |  |
 
@@ -230,6 +242,7 @@ All backend settings are read by `backend/app/core/config.py` (`pydantic-setting
 | Variable | Type | Default | Secret |
 |---|---|---|---|
 | `SANDBOX_BACKEND` | `str` | `'local'` |  |
+| `TASK_WORKSPACE_ROOT` | `str \| None` | `None` |  |
 | `RUNNER_BASE_URL` | `str \| None` | `None` |  |
 | `RUNNER_AUTH_SECRET` | `str \| None` | `None` | yes |
 | `RUNNER_REQUEST_TIMEOUT` | `float` | `60.0` |  |

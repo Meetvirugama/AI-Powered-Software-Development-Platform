@@ -6,6 +6,7 @@ Reference: Docs/security/sandbox/04-runner-service-design.md
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import secrets
@@ -17,6 +18,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Res
 from app.core.config import settings
 from app.core.secret_redaction import redact
 from app.schemas.workspace import WorkspaceCommandResult
+from app.services.git_branch import format_agent_branch_name
 from runner.schemas import (
     RunnerCreateWorkspaceRequest,
     RunnerCreateWorkspaceResponse,
@@ -28,6 +30,7 @@ from runner.schemas import (
     RunnerStatusResponse,
 )
 from sandbox.backend import SandboxBackend
+from sandbox.command_runner import WorkspaceCommandRunner
 from sandbox.container_backend import ContainerBackend, container_runtime_available
 from sandbox.exceptions import (
     SandboxSecurityError,
@@ -39,18 +42,37 @@ from sandbox.local_backend import LocalSubprocessBackend
 
 logger = logging.getLogger(__name__)
 
+_FORBIDDEN_BASE_REPO_PREFIXES = (
+    "/etc",
+    "/proc",
+    "/sys",
+    "/root",
+    "/dev",
+    "/boot",
+    "/var/run",
+    "/private/etc",
+    "/private/var/run",
+)
+
+
 def _validate_base_repo_path(raw_path: str | None) -> Path | None:
-    """Validate base_repo_path using RunnerCreateWorkspaceRequest's strict directory allowlist."""
     if not raw_path:
         return None
-    try:
-        validated = RunnerCreateWorkspaceRequest.validate_base_repo_path(raw_path)
-    except ValueError as exc:
+    raw_base = Path(raw_path)
+    if ".." in raw_base.parts or raw_base.is_symlink():
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=redact(str(exc)),
-        ) from exc
-    return Path(validated) if validated else None
+            detail="Forbidden base_repo_path: traversal or symlink not allowed.",
+        )
+    resolved = raw_base.resolve()
+    for prefix in _FORBIDDEN_BASE_REPO_PREFIXES:
+        pref_path = Path(prefix)
+        if resolved == pref_path or resolved.is_relative_to(pref_path):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Forbidden base_repo_path: system directory '{prefix}' is prohibited.",
+            )
+    return resolved
 
 
 def get_runner_secret() -> str:
@@ -126,6 +148,7 @@ def create_runner_app(backend: SandboxBackend | None = None) -> FastAPI:
                 exec_backend = LocalSubprocessBackend()
             else:
                 raise
+    command_validator = WorkspaceCommandRunner(backend=exec_backend)
 
     @runner_app.get("/health")
     def health_check(response: Response) -> dict[str, Any]:
@@ -183,14 +206,22 @@ def create_runner_app(backend: SandboxBackend | None = None) -> FastAPI:
         payload: RunnerExecuteRequest,
     ) -> WorkspaceCommandResult:
         try:
+            command_validator.validate_command(payload.command, payload.arguments)
             cwd_path = Path(payload.cwd) if payload.cwd else None
             shared_root = getattr(settings, "task_workspace_root", None)
             if shared_root and cwd_path is not None and cwd_path.is_absolute():
                 root = Path(shared_root).resolve()
                 resolved = cwd_path.resolve()
+                raw_slug = task_id[5:] if task_id.lower().startswith("task-") else task_id
+                cleaned_short = format_agent_branch_name(raw_slug).replace("agent/task-", "")
+                task_hash = hashlib.sha256(task_id.encode("utf-8")).hexdigest()[:8]
+                expected_slug = f"task-{cleaned_short}-{task_hash}"
+                valid_dir_name = resolved.name in (task_id, f"task-{task_id}", expected_slug)
                 if (
-                    resolved.parent != root or resolved.name != task_id
-                    or not resolved.name.startswith("task-") or not (resolved / ".git").is_dir()
+                    resolved.parent != root
+                    or not valid_dir_name
+                    or not resolved.name.startswith("task-")
+                    or not (resolved / ".git").exists()
                 ):
                     raise SandboxSecurityError("Task commands require a checked-out workspace under TASK_WORKSPACE_ROOT.")
                 cwd_path = resolved

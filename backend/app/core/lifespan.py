@@ -13,7 +13,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
-from app.core.config import get_settings
+from app.core.config import get_settings, validate_runtime_credentials
 from app.core.logging import configure_logging
 
 logger = logging.getLogger(__name__)
@@ -27,64 +27,71 @@ class _LoopBoundGateway:
         self.gateway = gateway
         self.loop = asyncio.get_running_loop()
 
+    @property
+    def provider(self):
+        return getattr(self.gateway, "provider", None)
+
+    @property
+    def provider_name(self):
+        return getattr(self.gateway, "provider_name", None)
+
     async def generate(self, request):
         if asyncio.get_running_loop() is self.loop:
             return await self.gateway.generate(request)
         future = asyncio.run_coroutine_threadsafe(self.gateway.generate(request), self.loop)
         return await asyncio.wrap_future(future)
 
+    async def generate_with_tools(self, request):
+        if asyncio.get_running_loop() is self.loop:
+            return await self.gateway.generate_with_tools(request)
+        future = asyncio.run_coroutine_threadsafe(
+            self.gateway.generate_with_tools(request), self.loop
+        )
+        return await asyncio.wrap_future(future)
+
 
 def init_llm_gateway(app: FastAPI) -> bool:
-    """Initialize LLM Gateway with primary and fallback providers."""
+    """Initialize LLM Gateway with the Groq provider (Groq-only runtime)."""
     try:
         from ai.llm.client import LLMGateway
-        from ai.llm.gemini_provider import GeminiProvider
         from ai.llm.groq_provider import GroqProvider
 
-        gemini_keys = settings.all_gemini_keys
         groq_keys = settings.all_groq_keys
 
-        primary_provider = None
-        fallback_provider = None
+        redis_client = None
+        try:
+            from app.core.redis import get_async_redis_client
+            redis_client = get_async_redis_client()
+        except Exception as redis_exc:
+            logger.debug("Async Redis client unavailable for LLM key pool: %s", redis_exc)
 
-        if settings.ai_primary_provider == "gemini" and gemini_keys:
-            primary_provider = GeminiProvider(
-                api_keys=gemini_keys,
-                default_model=settings.gemini_chat_model,
-            )
-        elif groq_keys:
+        primary_provider = None
+        if groq_keys:
             primary_provider = GroqProvider(
                 api_keys=groq_keys,
                 model=settings.groq_chat_model,
-            )
-
-        if settings.ai_fallback_provider == "groq" and groq_keys and (not primary_provider or primary_provider.provider_name != "groq"):
-            fallback_provider = GroqProvider(
-                api_keys=groq_keys,
-                model=settings.groq_chat_model,
-            )
-        elif settings.ai_fallback_provider == "gemini" and gemini_keys and (not primary_provider or primary_provider.provider_name != "gemini"):
-            fallback_provider = GeminiProvider(
-                api_keys=gemini_keys,
-                default_model=settings.gemini_chat_model,
+                redis=redis_client,
+                timeout=settings.ai_request_timeout_seconds,
+                tpm_budget=getattr(settings, "groq_tpm_budget", None),
             )
 
         if primary_provider:
             app.state.llm_gateway = LLMGateway(
                 provider=primary_provider,
-                fallback_provider=fallback_provider,
+                fallback_provider=None,
             )
             app.state.service_readiness["llm_gateway"] = True
             logger.info(
                 "llm_gateway_ready",
                 extra={
                     "primary": primary_provider.provider_name,
-                    "fallback": fallback_provider.provider_name if fallback_provider else None,
+                    "model": settings.groq_chat_model,
+                    "fallback": None,
                 },
             )
             return True
         else:
-            logger.warning("llm_gateway_skipped: no AI keys configured")
+            logger.warning("llm_gateway_skipped: no GROQ_API_KEY configured")
             app.state.llm_gateway = None
             app.state.service_readiness["llm_gateway"] = False
             return False
@@ -110,7 +117,7 @@ def init_rag_pipeline(app: FastAPI) -> bool:
         return False
 
     try:
-        from ai.embeddings.gemini_provider import GeminiEmbeddingProvider
+        from ai.embeddings.factory import create_embedding_service
         from ai.pipeline import RAGPipeline
         from ai.retrieval.hybrid import HybridRetriever
         from ai.retrieval.lexical import LexicalRetriever
@@ -127,33 +134,23 @@ def init_rag_pipeline(app: FastAPI) -> bool:
             return False
 
         retriever = None
-        gemini_keys = settings.all_gemini_keys
+        jina_keys = settings.all_jina_keys
         lexical_retriever = LexicalRetriever(db=AsyncSessionLocal)
         vector_retriever = None
 
-        if gemini_keys:
+        if jina_keys:
             try:
-                embedding_provider = GeminiEmbeddingProvider(
-                    api_keys=gemini_keys,
-                    model=settings.gemini_embedding_model,
-                    dimensions=settings.embedding_dimensions,
-                    profile_version=getattr(settings, "embedding_profile_version", "v2"),
-                    document_task_type=getattr(
-                        settings, "embedding_document_task_type", "RETRIEVAL_DOCUMENT"
-                    ),
-                    query_task_type=getattr(
-                        settings, "embedding_query_task_type", "CODE_RETRIEVAL_QUERY"
-                    ),
-                )
-                from ai.embeddings.service import CachedEmbeddingService
                 from app.core.redis import get_async_redis_client
+
                 redis_client = None
                 try:
                     redis_client = get_async_redis_client()
                 except Exception as exc:
-                    logger.debug("Async Redis client unavailable for CachedEmbeddingService: %s", exc)
-                embedding_service = CachedEmbeddingService(
-                    provider=embedding_provider,
+                    logger.debug(
+                        "Async Redis client unavailable for CachedEmbeddingService: %s", exc
+                    )
+                embedding_service = create_embedding_service(
+                    settings=settings,
                     redis_client=redis_client,
                 )
                 app.state.embedding_service = embedding_service
@@ -162,12 +159,16 @@ def init_rag_pipeline(app: FastAPI) -> bool:
                     embedding_service=embedding_service,
                 )
             except Exception as emb_exc:
-                logger.warning("vector_retriever_init_failed_falling_back_to_lexical", extra={"error": str(emb_exc)})
+                logger.warning(
+                    "vector_retriever_init_failed_falling_back_to_lexical",
+                    extra={"error": str(emb_exc)},
+                )
 
         # Reranker independently created via factory (ISS-008); warmed in background on startup
         reranker = None
         try:
             from ai.retrieval.reranker_factory import create_reranker
+
             reranker = create_reranker()
         except Exception as r_exc:  # noqa: BLE001
             logger.warning("reranker_init_failed_falling_back_to_none", extra={"error": str(r_exc)})
@@ -177,9 +178,11 @@ def init_rag_pipeline(app: FastAPI) -> bool:
         if getattr(settings, "retrieval_cache_enabled", False):
             try:
                 from app.core.redis import get_async_redis_client
+
                 r_client = get_async_redis_client()
                 if r_client is not None:
                     from ai.retrieval.cache import get_retrieval_cache
+
                     cache = get_retrieval_cache(redis_client=r_client)
             except Exception as c_exc:  # noqa: BLE001
                 logger.warning("retrieval_cache_init_failed", extra={"error": str(c_exc)})
@@ -189,11 +192,14 @@ def init_rag_pipeline(app: FastAPI) -> bool:
         if getattr(settings, "retrieval_graph_expansion_enabled", True):
             try:
                 from ai.retrieval.graph_expansion import SymbolGraphExpander
+
                 graph_expander = SymbolGraphExpander(
                     db=AsyncSessionLocal,
                     max_seeds=getattr(settings, "retrieval_graph_max_seeds", 5),
                     max_hops=getattr(settings, "retrieval_graph_max_hops", 1),
-                    max_related_per_seed=getattr(settings, "retrieval_graph_max_neighbors_per_seed", 10),
+                    max_related_per_seed=getattr(
+                        settings, "retrieval_graph_max_neighbors_per_seed", 10
+                    ),
                     max_expanded_chunks=getattr(settings, "retrieval_graph_max_candidates", 30),
                     enabled=True,
                 )
@@ -217,7 +223,7 @@ def init_rag_pipeline(app: FastAPI) -> bool:
             grounding_validator=grounding_validator,
             max_context_tokens=getattr(settings, "ai_max_context_tokens", 100_000),
             max_output_tokens=getattr(settings, "ai_max_output_tokens", 2048),
-            provider=getattr(settings, "ai_primary_provider", "gemini"),
+            provider=getattr(settings, "ai_primary_provider", "groq"),
             model=settings.active_chat_model,
             db_session=AsyncSessionLocal,
         )
@@ -229,12 +235,14 @@ def init_rag_pipeline(app: FastAPI) -> bool:
         if settings.agentic_chat_enabled and llm_gateway is not None:
             try:
                 from ai.agent.orchestrator import AgentOrchestrator
+
                 app.state.agent_orchestrator = AgentOrchestrator(
                     llm_gateway=llm_gateway,
                     rag_pipeline=app.state.rag_pipeline,
                     model=settings.agent_model,
                     primary_provider=settings.agent_primary_provider,
                     fallback_provider=settings.agent_fallback_provider,
+                    fallback_enabled=settings.agent_fallback_enabled,
                 )
             except Exception as a_exc:  # noqa: BLE001
                 logger.warning("agent_orchestrator_init_failed", extra={"error": str(a_exc)})
@@ -259,6 +267,7 @@ def init_intelligence_services(app: FastAPI) -> bool:
     # Validate that required prompt template files exist on disk (task.md §8.A)
     try:
         from ai.prompts import validate_required_prompts
+
         validate_required_prompts()
     except Exception as exc:
         logger.error("ai_prompt_templates_validation_failed", extra={"error": str(exc)})
@@ -268,6 +277,7 @@ def init_intelligence_services(app: FastAPI) -> bool:
         if getattr(app.state, "explanation_service", None) is None:
             if llm_gateway is not None:
                 from app.services.explanation_orchestrator import LLMCodeExplanationService
+
                 app.state.explanation_service = LLMCodeExplanationService(
                     llm_gateway=llm_gateway,
                     model=settings.active_chat_model,
@@ -289,6 +299,7 @@ def init_intelligence_services(app: FastAPI) -> bool:
         if getattr(app.state, "bug_detection_service", None) is None:
             if llm_gateway is not None:
                 from app.services.bug_detection_orchestrator import LLMBugDetectionService
+
                 app.state.bug_detection_service = LLMBugDetectionService(
                     llm_gateway=llm_gateway,
                     model=settings.active_chat_model,
@@ -310,6 +321,7 @@ def init_intelligence_services(app: FastAPI) -> bool:
         if getattr(app.state, "test_generation_service", None) is None:
             if llm_gateway is not None:
                 from app.services.test_generation_orchestrator import LLMTestGenerationService
+
                 app.state.test_generation_service = LLMTestGenerationService(
                     llm_gateway=llm_gateway,
                     model=settings.active_chat_model,
@@ -331,6 +343,7 @@ def init_intelligence_services(app: FastAPI) -> bool:
         if getattr(app.state, "code_review_service", None) is None:
             if llm_gateway is not None:
                 from app.services.code_review_orchestrator import LLMCodeReviewService
+
                 app.state.code_review_service = LLMCodeReviewService(
                     llm_gateway=llm_gateway,
                     model=settings.active_chat_model,
@@ -351,6 +364,7 @@ def init_intelligence_services(app: FastAPI) -> bool:
     try:
         if getattr(app.state, "static_reviewer", None) is None:
             from review.static_reviewer import StaticReviewer
+
             app.state.static_reviewer = StaticReviewer()
             logger.info("static_reviewer_ready")
     except Exception as exc:
@@ -360,6 +374,7 @@ def init_intelligence_services(app: FastAPI) -> bool:
     try:
         if getattr(app.state, "static_bug_scanner", None) is None:
             from scanner.static_bug_scanner import StaticBugScanner
+
             app.state.static_bug_scanner = StaticBugScanner()
             logger.info("static_bug_scanner_ready")
     except Exception as exc:
@@ -371,6 +386,7 @@ def init_intelligence_services(app: FastAPI) -> bool:
         if getattr(app.state, "task_planner", None) is None:
             if llm_gateway is not None:
                 from ai.services.task_planner import TaskPlanner
+
                 app.state.task_planner = TaskPlanner(
                     llm_gateway=llm_gateway,
                     model=settings.active_chat_model,
@@ -378,6 +394,7 @@ def init_intelligence_services(app: FastAPI) -> bool:
                 app.state.service_readiness["task_planner"] = True
                 logger.info("task_planner_ready")
             else:
+                app.state.task_planner = None
                 app.state.service_readiness["task_planner"] = False
         else:
             app.state.service_readiness["task_planner"] = True
@@ -391,6 +408,7 @@ def init_intelligence_services(app: FastAPI) -> bool:
     try:
         if getattr(app.state, "task_execution_orchestrator", None) is None:
             from app.services.task_execution_orchestrator import TaskExecutionOrchestrator
+
             app.state.task_execution_orchestrator = TaskExecutionOrchestrator(
                 llm_gateway=_LoopBoundGateway(llm_gateway) if llm_gateway else None,
             )
@@ -406,7 +424,6 @@ def init_intelligence_services(app: FastAPI) -> bool:
     return success
 
 
-
 def init_history_services(app: FastAPI) -> bool:
     """Initialize Week 2 Day 2–6 History Persistence Services."""
     try:
@@ -418,9 +435,13 @@ def init_history_services(app: FastAPI) -> bool:
         from app.services.analysis_run_history_service import AnalysisRunHistoryService
         from app.services.task_history_service import TaskHistoryService
 
-        app.state.explanation_history_service = ExplanationHistoryService(session_factory=SessionLocal)
+        app.state.explanation_history_service = ExplanationHistoryService(
+            session_factory=SessionLocal
+        )
         app.state.bug_scan_history_service = BugScanHistoryService(session_factory=SessionLocal)
-        app.state.test_generation_history_service = TestGenerationHistoryService(session_factory=SessionLocal)
+        app.state.test_generation_history_service = TestGenerationHistoryService(
+            session_factory=SessionLocal
+        )
         app.state.review_history_service = ReviewHistoryService(session_factory=SessionLocal)
         app.state.analysis_run_service = AnalysisRunHistoryService(session_factory=SessionLocal)
         app.state.task_history_service = TaskHistoryService(session_factory=SessionLocal)
@@ -504,7 +525,10 @@ def _run_startup_reconciliation(app: FastAPI) -> None:
             if interrupted_tasks:
                 logger.info(
                     "startup_interrupted_tasks_reconciled",
-                    extra={"count": len(interrupted_tasks), "task_ids": [str(tid) for tid in interrupted_tasks]},
+                    extra={
+                        "count": len(interrupted_tasks),
+                        "task_ids": [str(tid) for tid in interrupted_tasks],
+                    },
                 )
 
         orch = getattr(app.state, "task_execution_orchestrator", None)
@@ -546,6 +570,10 @@ async def lifespan(app: FastAPI):
         "github_service": False,
     }
 
+    # Fail closed in production when required AI credentials are missing
+    if settings.is_production:
+        validate_runtime_credentials(settings)
+
     # Initialize components independently
     init_llm_gateway(app)
     init_rag_pipeline(app)
@@ -564,11 +592,13 @@ async def lifespan(app: FastAPI):
             instrument_redis,
             get_langfuse_adapter,
         )
+
         telemetry_mgr = setup_telemetry(settings)
         if telemetry_mgr.is_initialized:
             instrument_fastapi(app)
             instrument_httpx()
             from app.core.database import engine
+
             instrument_sqlalchemy(engine)
             try:
                 instrument_redis()
@@ -616,7 +646,10 @@ async def lifespan(app: FastAPI):
     sync_worker_task = None
     app.state.sync_worker_task = None
     if getattr(settings, "disable_embedded_sync_worker", False):
-        logger.info("embedded_sync_worker_disabled_by_config", extra={"is_production": settings.is_production})
+        logger.info(
+            "embedded_sync_worker_disabled_by_config",
+            extra={"is_production": settings.is_production},
+        )
     else:
         try:
             from app.services.sync_worker import sync_worker_loop
@@ -687,12 +720,14 @@ async def lifespan(app: FastAPI):
 
     try:
         from app.core.http_client import close_shared_http_client
+
         await close_shared_http_client()
     except Exception as exc:
         logger.debug("shared_http_client_cleanup_error", extra={"error": str(exc)})
 
     try:
         from app.core.redis import close_redis, close_redis_async
+
         close_redis()
         await close_redis_async()
     except Exception as exc:
@@ -700,6 +735,7 @@ async def lifespan(app: FastAPI):
 
     try:
         from app.core.database import engine, async_engine
+
         engine.dispose()
         await async_engine.dispose()
     except Exception as exc:
@@ -708,6 +744,7 @@ async def lifespan(app: FastAPI):
     # Shutdown OpenTelemetry and Langfuse
     try:
         from app.observability import shutdown_telemetry, get_langfuse_adapter
+
         shutdown_telemetry()
         get_langfuse_adapter().shutdown()
     except Exception as obs_shut_exc:

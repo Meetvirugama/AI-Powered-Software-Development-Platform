@@ -11,24 +11,18 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 
 # Frozen at module load time — avoids allocating a new set on every validator call.
-_ALLOWED_CHAT_PROVIDERS: frozenset[str] = frozenset({"gemini", "groq"})
-_ALLOWED_EMBEDDING_PROVIDERS: frozenset[str] = frozenset({"gemini"})
-
-_GEMINI_DEPRECATED_MODEL_MAP: dict[str, str] = {
-    "gemini-2.0-flash-lite": "gemini-flash-lite-latest",
-    "gemini-2.0-flash-lite-preview-02-05": "gemini-flash-lite-latest",
-    "gemini-2.0-flash-lite-preview": "gemini-flash-lite-latest",
-    "gemini-2.0-flash-lite-exp": "gemini-flash-lite-latest",
-}
-
-_GROQ_DEPRECATED_MODEL_MAP: dict[str, str] = {
-    "llama-3.3-70b-versatile": "openai/gpt-oss-120b",
-    "llama-3.1-8b-instant": "openai/gpt-oss-20b",
-    "llama-3.1-70b-versatile": "openai/gpt-oss-120b",
-    "llama3-70b-8192": "openai/gpt-oss-120b",
-    "llama3-8b-8192": "openai/gpt-oss-20b",
-    "mixtral-8x7b-32768": "qwen/qwen3.8-27b",
-}
+_ALLOWED_CHAT_PROVIDERS: frozenset[str] = frozenset({"groq"})
+_ALLOWED_EMBEDDING_PROVIDERS: frozenset[str] = frozenset({"jina"})
+_ALLOWED_JINA_EMBEDDING_MODELS: frozenset[str] = frozenset({"jina-embeddings-v2-base-code"})
+_PROHIBITED_CHAT_MODEL_PREFIXES: tuple[str, ...] = (
+    "gemini",
+    "models/gemini",
+    "gpt-3.5",
+    "gpt-4",
+    "o1-",
+    "o3-",
+    "claude-",
+)
 
 
 class Settings(BaseSettings):
@@ -92,22 +86,21 @@ class Settings(BaseSettings):
     # Used to bootstrap the first administrator; admins can then manage roles via the API.
     admin_github_logins: str = ""
 
-    # --- AI / LLM Configuration (Gemini Primary, Groq Fallback) -----------
-    ai_primary_provider: str = "gemini"
-    ai_fallback_provider: str | None = "groq"
-    gemini_api_key: str | None = None
-    gemini_api_keys: str | None = None     # comma-separated list
-    gemini_chat_model: str = "gemini-3.8-flash"
+    # --- AI / LLM Configuration (Groq Only) -------------------------------
+    ai_primary_provider: str = "groq"
+    ai_fallback_provider: str | None = None
     groq_api_key: str | None = None
-    groq_api_keys: str | None = None       # comma-separated list
+    groq_api_keys: str | None = None  # comma-separated list
     groq_chat_model: str = "openai/gpt-oss-120b"
-    ai_embedding_provider: str = "gemini"
-    gemini_embedding_model: str = "gemini-embedding-001"
+    groq_tpm_budget: int | None = None
+    ai_embedding_provider: str = "jina"
+    jina_api_key: str | None = None
+    jina_api_keys: str | None = None  # comma-separated list
+    jina_embedding_model: str = "jina-embeddings-v2-base-code"
     embedding_dimensions: int = 768
-    embedding_profile_version: str = "v2"
-    embedding_document_task_type: str = "RETRIEVAL_DOCUMENT"
-    embedding_query_task_type: str = "CODE_RETRIEVAL_QUERY"
-    allow_local_embeddings: bool = False
+    embedding_profile_version: str = "jina-code-v1"
+    embedding_document_task_type: str = "retrieval.passage"
+    embedding_query_task_type: str = "retrieval.query"
     ai_request_timeout_seconds: float = 30.0
     ai_max_retries: int = 3
     ai_max_output_tokens: int = 2048
@@ -118,10 +111,10 @@ class Settings(BaseSettings):
 
     # --- Agentic Repository Chat Settings (task.md §8, §13) -----------------
     agentic_chat_enabled: bool = True
-    agent_primary_provider: str = "gemini"
-    agent_model: str = "gemini-3.8-flash"
-    agent_fallback_enabled: bool = True
-    agent_fallback_provider: str | None = "groq"
+    agent_primary_provider: str = "groq"
+    agent_model: str = "openai/gpt-oss-120b"
+    agent_fallback_enabled: bool = False
+    agent_fallback_provider: str | None = None
     agent_max_rounds: int = 3
     agent_max_tool_calls: int = 6
     agent_max_model_calls: int = 4
@@ -187,21 +180,19 @@ class Settings(BaseSettings):
     observability_capture_prompts: bool = False
     observability_capture_responses: bool = False
 
+    # --- MCP Remote Server Controls ---------------------------------------
+    mcp_remote_enabled: bool = False
+    mcp_remote_timeout_seconds: float = 15.0
+
     @property
     def active_chat_model(self) -> str:
-        """Resolve active default chat model based on ai_primary_provider."""
-        if (self.ai_primary_provider or "").lower() == "groq":
-            return self.groq_chat_model
-        return self.gemini_chat_model
+        """Resolve active default chat model (Groq)."""
+        return self.groq_chat_model
 
     @property
     def fallback_chat_model(self) -> str | None:
-        """Resolve fallback chat model based on ai_fallback_provider."""
-        if not self.ai_fallback_provider:
-            return None
-        if self.ai_fallback_provider.lower() == "groq":
-            return self.groq_chat_model
-        return self.gemini_chat_model
+        """Fallback providers are disabled in Groq-only architecture."""
+        return None
 
     @model_validator(mode="before")
     @classmethod
@@ -214,51 +205,115 @@ class Settings(BaseSettings):
                         break
         return data
 
-    @field_validator("ai_primary_provider", "ai_fallback_provider")
+    @field_validator("ai_primary_provider", "agent_primary_provider")
     @classmethod
-    def validate_provider(cls, v: str | None) -> str | None:
+    def validate_primary_provider(cls, v: str) -> str:
+        cleaned = (v or "").strip().lower()
+        if cleaned not in _ALLOWED_CHAT_PROVIDERS:
+            raise ValueError(
+                f"Provider '{v}' is not supported. Allowed runtime chat providers are: {sorted(_ALLOWED_CHAT_PROVIDERS)}. "
+                "Gemini and OpenAI are prohibited."
+            )
+        return cleaned
+
+    @field_validator("ai_fallback_provider", "agent_fallback_provider")
+    @classmethod
+    def validate_fallback_provider(cls, v: str | None) -> str | None:
         if v is None:
             return None
-        if v.lower() not in _ALLOWED_CHAT_PROVIDERS:
+        cleaned = v.strip()
+        if not cleaned:
+            return None
+        raise ValueError(
+            f"Fallback provider '{v}' is not supported. Groq-only architecture requires AI_FALLBACK_PROVIDER to be empty."
+        )
+
+    @field_validator("agent_fallback_enabled")
+    @classmethod
+    def validate_agent_fallback_enabled(cls, v: bool) -> bool:
+        if bool(v):
             raise ValueError(
-                f"Provider '{v}' is not supported. Allowed runtime providers are: {sorted(_ALLOWED_CHAT_PROVIDERS)}. "
-                "OpenAI is explicitly prohibited."
+                "AGENT_FALLBACK_ENABLED must be false. Fallback chat providers are disabled."
             )
-        return v.lower()
+        return False
 
-    @field_validator("gemini_chat_model")
+    @field_validator("groq_chat_model", "agent_model")
     @classmethod
-    def normalize_gemini_chat_model(cls, v: str) -> str:
-        if not v or not v.strip():
-            return "gemini-flash-lite-latest"
-        cleaned = v.strip().removeprefix("models/")
-        return _GEMINI_DEPRECATED_MODEL_MAP.get(cleaned, cleaned)
-
-    @field_validator("groq_chat_model")
-    @classmethod
-    def normalize_groq_chat_model(cls, v: str) -> str:
+    def validate_groq_chat_model(cls, v: str) -> str:
         if not v or not v.strip():
             return "openai/gpt-oss-120b"
         cleaned = v.strip()
-        return _GROQ_DEPRECATED_MODEL_MAP.get(cleaned, cleaned)
+        if cleaned.lower().startswith(_PROHIBITED_CHAT_MODEL_PREFIXES):
+            raise ValueError(
+                f"Model '{cleaned}' is not a supported Groq chat model. "
+                "Gemini, OpenAI GPT-3.5/4/o-series, and Claude models are prohibited."
+            )
+        return cleaned
 
     @field_validator("ai_embedding_provider")
     @classmethod
     def validate_embedding_provider(cls, v: str) -> str:
-        if v.lower() not in _ALLOWED_EMBEDDING_PROVIDERS:
+        cleaned = (v or "").strip().lower()
+        if cleaned not in _ALLOWED_EMBEDDING_PROVIDERS:
             raise ValueError(
-                f"Embedding provider '{v}' is not supported. Required runtime provider is: 'gemini'. "
-                "OpenAI is explicitly prohibited."
+                f"Embedding provider '{v}' is not supported. Required runtime provider is: 'jina'."
             )
-        return v.lower()
+        return cleaned
+
+    @field_validator("jina_embedding_model")
+    @classmethod
+    def validate_jina_embedding_model(cls, v: str) -> str:
+        cleaned = (v or "").strip()
+        if cleaned not in _ALLOWED_JINA_EMBEDDING_MODELS:
+            raise ValueError(
+                f"Jina embedding model '{v}' is not supported. Required model is 'jina-embeddings-v2-base-code'."
+            )
+        return cleaned
+
+    @field_validator("embedding_dimensions")
+    @classmethod
+    def validate_embedding_dimensions(cls, v: int) -> int:
+        if int(v) != 768:
+            raise ValueError(
+                f"EMBEDDING_DIMENSIONS must be 768 to match Vector(768) storage and jina-embeddings-v2-base-code (got {v})."
+            )
+        return 768
+
+    @field_validator("embedding_profile_version")
+    @classmethod
+    def validate_embedding_profile_version(cls, v: str) -> str:
+        cleaned = (v or "").strip()
+        if cleaned != "jina-code-v1":
+            raise ValueError(f"EMBEDDING_PROFILE_VERSION must be 'jina-code-v1' (got {v!r}).")
+        return cleaned
+
+    @field_validator("embedding_document_task_type")
+    @classmethod
+    def validate_embedding_document_task_type(cls, v: str) -> str:
+        cleaned = (v or "").strip()
+        if cleaned != "retrieval.passage":
+            raise ValueError(
+                f"EMBEDDING_DOCUMENT_TASK_TYPE must be 'retrieval.passage' for Jina retrieval indexing (got {v!r})."
+            )
+        return cleaned
+
+    @field_validator("embedding_query_task_type")
+    @classmethod
+    def validate_embedding_query_task_type(cls, v: str) -> str:
+        cleaned = (v or "").strip()
+        if cleaned != "retrieval.query":
+            raise ValueError(
+                f"EMBEDDING_QUERY_TASK_TYPE must be 'retrieval.query' for Jina retrieval search (got {v!r})."
+            )
+        return cleaned
 
     @property
-    def all_gemini_keys(self) -> list[str]:
+    def all_jina_keys(self) -> list[str]:
         keys = []
-        if self.gemini_api_key:
-            keys.append(self.gemini_api_key.strip())
-        if self.gemini_api_keys:
-            keys.extend([k.strip() for k in self.gemini_api_keys.split(",") if k.strip()])
+        if self.jina_api_key:
+            keys.append(self.jina_api_key.strip())
+        if self.jina_api_keys:
+            keys.extend([k.strip() for k in self.jina_api_keys.split(",") if k.strip()])
         # Deduplicate preserving order
         return list(dict.fromkeys(keys))
 
@@ -275,9 +330,7 @@ class Settings(BaseSettings):
     # Comma-separated list of frontend origins allowed to call the API with
     # cookies. Never use "*" here: browsers reject "*" with credentials, and it
     # would let any website read API responses on a logged-in user's behalf.
-    cors_allowed_origins: str = (
-        "http://localhost:5173,http://127.0.0.1:5173,http://localhost:5174,http://127.0.0.1:5174,http://localhost:3000,http://127.0.0.1:3000"
-    )
+    cors_allowed_origins: str = "http://localhost:5173,http://127.0.0.1:5173,http://localhost:5174,http://127.0.0.1:5174,http://localhost:3000,http://127.0.0.1:3000"
     cors_origin_regex: str | None = None
     frontend_url: str | None = None
     rate_limit_enabled: bool = True
@@ -296,6 +349,8 @@ class Settings(BaseSettings):
     sync_worker_max_retries: int = 3
     sync_worker_retry_base_delay_seconds: float = 2.0
     sync_worker_repo_lock_ttl_seconds: int = 120
+    sync_worker_max_concurrent_jobs: int = 2
+    indexer_pipeline_prefetch_batches: int = 2
     sync_job_timeout_seconds: int = 600
     retention_purge_interval_seconds: float = 3600.0
     retention_days: int = 30
@@ -356,7 +411,9 @@ class Settings(BaseSettings):
     def admin_logins(self) -> frozenset[str]:
         """Normalized (lower-case) set of GitHub logins that bootstrap as admins."""
         return frozenset(
-            login.strip().lower() for login in (self.admin_github_logins or "").split(",") if login.strip()
+            login.strip().lower()
+            for login in (self.admin_github_logins or "").split(",")
+            if login.strip()
         )
 
     @property
@@ -386,13 +443,17 @@ class Settings(BaseSettings):
         if self.db_pool_timeout <= 0:
             raise ValueError("DB_POOL_TIMEOUT must be greater than 0.")
 
-        # Validate sync-worker timing settings
+        # Validate sync-worker timing & concurrency settings
         if self.sync_worker_heartbeat_interval_seconds <= 0:
             raise ValueError("SYNC_WORKER_HEARTBEAT_INTERVAL_SECONDS must be greater than 0.")
         if self.sync_worker_heartbeat_interval_seconds * 2 >= self.sync_worker_lease_ttl_seconds:
             raise ValueError(
                 "SYNC_WORKER_LEASE_TTL_SECONDS must be more than twice SYNC_WORKER_HEARTBEAT_INTERVAL_SECONDS."
             )
+        if self.sync_worker_max_concurrent_jobs < 1:
+            raise ValueError("SYNC_WORKER_MAX_CONCURRENT_JOBS must be at least 1.")
+        if self.indexer_pipeline_prefetch_batches < 1:
+            raise ValueError("INDEXER_PIPELINE_PREFETCH_BATCHES must be at least 1.")
 
         # Validate embedding reliability & agent GitHub tool timeout settings
         if self.agent_github_tool_timeout_seconds <= 0:
@@ -449,7 +510,16 @@ class Settings(BaseSettings):
                 raise ValueError(
                     "Production configuration error: JWT_SECRET must be configured with at least 32 characters."
                 )
-            insecure_dummies = {"test-secret", "dev-secret", "changeme", "placeholder", "example", "generate", "your-", "sample"}
+            insecure_dummies = {
+                "test-secret",
+                "dev-secret",
+                "changeme",
+                "placeholder",
+                "example",
+                "generate",
+                "your-",
+                "sample",
+            }
             committed_placeholders = {
                 "production-deployment-minimum-32-chars-secret-key-ok",
                 "generate-a-strong-32-character-secret-key-here-for-production",
@@ -493,7 +563,13 @@ class Settings(BaseSettings):
                 redis_url_lower = self.redis_url.lower().strip()
                 if any(
                     cloud in redis_url_lower
-                    for cloud in ("upstash.io", "redislabs.com", "azure.com", "amazonaws.com", "windows.net")
+                    for cloud in (
+                        "upstash.io",
+                        "redislabs.com",
+                        "azure.com",
+                        "amazonaws.com",
+                        "windows.net",
+                    )
                 ):
                     if not redis_url_lower.startswith("rediss://"):
                         raise ValueError(
@@ -517,6 +593,21 @@ class Settings(BaseSettings):
         return self
 
 
+def validate_runtime_credentials(cfg: Settings | None = None) -> None:
+    """Fail clearly during startup if required Groq or Jina API credentials are missing."""
+    active = cfg or get_settings()
+    missing: list[str] = []
+    if not active.all_groq_keys:
+        missing.append("GROQ_API_KEY (or GROQ_API_KEYS)")
+    if not active.all_jina_keys:
+        missing.append("JINA_API_KEY (or JINA_API_KEYS)")
+    if missing:
+        raise RuntimeError(
+            "Startup configuration error: missing required AI provider credentials: "
+            + ", ".join(missing)
+        )
+
+
 @lru_cache
 def get_settings() -> Settings:
     """Return one immutable settings instance per process."""
@@ -525,4 +616,4 @@ def get_settings() -> Settings:
 
 settings: Settings = get_settings()
 
-__all__ = ["Settings", "get_settings", "settings"]
+__all__ = ["Settings", "get_settings", "settings", "validate_runtime_credentials"]

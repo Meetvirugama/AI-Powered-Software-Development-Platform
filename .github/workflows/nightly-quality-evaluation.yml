@@ -42,6 +42,20 @@ jobs:
   quality-evaluation:
     name: "Evaluate AI Quality & Benchmark Gates"
     runs-on: ubuntu-latest
+    env:
+      APP_ENV: "testing"
+      ENVIRONMENT: "testing"
+      AI_PRIMARY_PROVIDER: "groq"
+      AI_FALLBACK_PROVIDER: ""
+      GROQ_CHAT_MODEL: "openai/gpt-oss-120b"
+      AGENT_PRIMARY_PROVIDER: "groq"
+      AGENT_MODEL: "openai/gpt-oss-120b"
+      AGENT_FALLBACK_ENABLED: "false"
+      AI_EMBEDDING_PROVIDER: "jina"
+      JINA_EMBEDDING_MODEL: "jina-embeddings-v2-base-code"
+      EMBEDDING_DIMENSIONS: "768"
+      EMBEDDING_PROFILE_VERSION: "jina-code-v1"
+      PYTHONPATH: backend
 
     steps:
       - name: Checkout Repository
@@ -75,7 +89,7 @@ jobs:
 
       - name: Run Gate Evaluator Unit Tests
         run: |
-          pytest backend/tests/test_benchmark_gate_evaluator.py backend/tests/test_evaluation_fixtures.py -v
+          pytest --no-cov backend/tests/test_benchmark_gate_evaluator.py backend/tests/test_evaluation_fixtures.py -v
 
       - name: Upload Quality Evaluation Artifacts
         if: always()

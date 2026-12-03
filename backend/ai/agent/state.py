@@ -130,10 +130,22 @@ class AgentState:
                         item.content = "\n".join(kept_lines) + marker
                         item.end_line = max(item.start_line, item.start_line + len(kept_lines) - 1)
                     else:
-                        item.content = item.content[:body_budget] + marker
+                        truncated_body = item.content.encode("utf-8")[:body_budget].decode("utf-8", errors="ignore")
+                        item.content = truncated_body + marker
                         item.end_line = item.start_line
                     item.is_truncated = True
                     key = self._evidence_key(item)
+                    if key in self._evidence_keys:
+                        existing_idx = self._evidence_keys[key]
+                        existing_item = self.evidence[existing_idx]
+                        if self._evidence_priority(item) > self._evidence_priority(existing_item):
+                            existing_bytes = len(existing_item.content.encode("utf-8"))
+                            new_bytes = len(item.content.encode("utf-8"))
+                            if (current_bytes - existing_bytes) + new_bytes <= self.max_evidence_bytes:
+                                self.evidence[existing_idx] = item
+                                current_bytes = (current_bytes - existing_bytes) + new_bytes
+                                added += 1
+                        continue
                     self._evidence_keys[key] = len(self.evidence)
                     self.evidence.append(item)
                     current_bytes += len(item.content.encode("utf-8"))

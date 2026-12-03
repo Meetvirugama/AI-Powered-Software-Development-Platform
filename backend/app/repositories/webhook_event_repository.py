@@ -8,7 +8,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
-from sqlalchemy import false, func, or_, select
+from sqlalchemy import delete, false, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.core.secret_redaction import redact
@@ -323,3 +323,20 @@ class WebhookEventRepository:
             .all()
         )
         return events, total
+
+    def prune_old_events(self, retention_days: int = 30) -> int:
+        """Delete terminal (SUCCEEDED / DEAD_LETTER) webhook events older than retention_days."""
+        safe_days = max(1, int(retention_days))
+        cutoff = datetime.now(timezone.utc) - timedelta(days=safe_days)
+        stmt = (
+            delete(GitHubWebhookEvent)
+            .where(
+                GitHubWebhookEvent.status.in_(
+                    [WebhookEventStatus.SUCCEEDED, WebhookEventStatus.DEAD_LETTER]
+                )
+            )
+            .where(GitHubWebhookEvent.updated_at < cutoff)
+        )
+        result = self.session.execute(stmt)
+        self.session.commit()
+        return int(getattr(result, "rowcount", 0) or 0)

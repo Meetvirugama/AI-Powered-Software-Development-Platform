@@ -24,8 +24,10 @@ import {
   useTaskEvents,
   useTaskWorkspace,
   useTaskVerification,
+  useTaskApprovals,
   taskKeys,
 } from '../hooks/useTasks';
+import { useRealtimeTasks, type LiveToolApprovalItem } from '../hooks/useRealtimeTasks';
 import { TaskStatus, isExecutionActive, canCancelTask } from '../types/task';
 import type { ApiError } from '../types/api';
 import { TaskStatusBadge } from '../components/tasks/TaskStatusBadge';
@@ -38,6 +40,7 @@ import { TestExecutionPanel } from '../components/tasks/TestExecutionPanel';
 import { RepairBudgetTracker } from '../components/tasks/RepairBudgetTracker';
 import { VerificationPanel } from '../components/tasks/VerificationPanel';
 import { PublicationPanel } from '../components/tasks/PublicationPanel';
+import { ToolApprovalModal } from '../components/tasks/ToolApprovalModal';
 import { SecurityAlertBanner } from '../components/tasks/SecurityAlertBanner';
 import { RecoveryPanel } from '../components/tasks/RecoveryPanel';
 import { LoadingSpinner } from '../components/shared/LoadingSpinner';
@@ -60,6 +63,33 @@ function formatDate(dateStr: string): string {
 
 export function TaskDetail() {
   const { taskId } = useParams<{ taskId: string }>();
+  const { isRealtimeConnected, pendingApprovals, dismissApproval } = useRealtimeTasks(taskId);
+  const { data: persistedApprovals = [] } = useTaskApprovals(taskId || '', undefined, 'pending');
+  const [dismissedIds, setDismissedIds] = useState<string[]>([]);
+
+  const mergedToolApprovals: LiveToolApprovalItem[] = [
+    ...pendingApprovals,
+    ...persistedApprovals
+      .filter(
+        (a) =>
+          (a.approval_type === 'tool' || Boolean(a.tool_name)) &&
+          (a.status === 'pending' || a.decision === 'PENDING')
+      )
+      .map((a) => ({
+        approval_id: a.approval_id || a.id || '',
+        task_id: a.task_id,
+        tool_name: a.tool_name || 'tool',
+        risk_tier: a.risk_level,
+        arguments_preview: a.sanitized_arguments,
+        reason: a.reason,
+        timestamp: a.created_at,
+      })),
+  ].filter(
+    (item, idx, arr) =>
+      Boolean(item.approval_id) &&
+      !dismissedIds.includes(item.approval_id) &&
+      arr.findIndex((x) => x.approval_id === item.approval_id) === idx
+  );
 
   const {
     data: task,
@@ -68,7 +98,14 @@ export function TaskDetail() {
     error,
     refetch,
     isFetching,
-  } = useTask(taskId);
+  } = useTask(taskId, {
+    refetchInterval: (query) =>
+      isExecutionActive(query.state.data?.status ?? TaskStatus.CREATED)
+        ? isRealtimeConnected
+          ? 15000
+          : 3000
+        : false,
+  });
 
   const queryClient = useQueryClient();
 
@@ -326,9 +363,8 @@ export function TaskDetail() {
                   {task.status === TaskStatus.EXECUTING && 'Task Execution Active'}
                   {task.status === TaskStatus.TESTING && 'Test Execution in Progress'}
                   {task.status === TaskStatus.REPAIRING && 'Bounded Self-Repair Active'}
-                  {/* Show explicit headings for VERIFYING and PUBLISHING instead of an empty span */}
                   {task.status === TaskStatus.VERIFYING && 'Independent Verification in Progress'}
-                  {task.status === TaskStatus.PUBLISHING && 'Pull Request Publication in Progress'}
+                  {task.status === TaskStatus.PUBLISHING && 'Publishing Draft Pull Request'}
                 </span>
                 <p className="text-[11px] text-sky-800/90 dark:text-sky-300/80">
                   Task execution is actively in progress. Task status and event timeline refresh automatically.
@@ -630,6 +666,19 @@ export function TaskDetail() {
       <div id="section-timeline">
         <ExecutionTimeline taskId={task.task_id} />
       </div>
+
+      <ToolApprovalModal
+        taskId={task.task_id}
+        approvals={mergedToolApprovals}
+        onResolved={(id) => {
+          dismissApproval(id);
+          setDismissedIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
+        }}
+        onDismiss={(id) => {
+          dismissApproval(id);
+          setDismissedIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
+        }}
+      />
     </div>
   );
 }

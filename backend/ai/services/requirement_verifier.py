@@ -17,11 +17,14 @@ Key Responsibilities:
 from __future__ import annotations
 
 import ast
+import json
 import logging
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
+
+from app.core.secret_redaction import redact
 
 from app.schemas.plan import StructuredPlan
 from app.schemas.planner_context import FileDiffRange, TaskDiffRanges
@@ -391,46 +394,12 @@ class LLMRequirementJudge:
                 judge_model=self.model_name,
             )
 
-        # 6. Use live llm_client when configured to judge criterion fulfillment against diff hunks.
-        if self.llm_client is not None:
-            try:
-                import json
+        # 6. Invoke configured LLM client judge when available; fall back to lexical match only on absence/failure
+        llm_evidence = self._invoke_llm_verdict(requirement_id, criterion, candidates[:5])
+        if llm_evidence is not None:
+            return llm_evidence
 
-                evidence_snippets = "\n".join(
-                    f"- {c.file_path}#{c.line_range}: {c.snippet[:300]}" for c in candidates[:5]
-                )
-                prompt = (
-                    f"Evaluate whether the following code diff hunks satisfy acceptance criterion '{criterion}'.\n"
-                    f"Diff evidence:\n{evidence_snippets}\n\n"
-                    'Respond strictly with JSON: {"verdict": "PASS"|"FAIL"|"UNMET", "confidence": 0.0..1.0, "reasoning": "..."}'
-                )
-                raw = (
-                    self.llm_client.generate_sync(prompt)
-                    if hasattr(self.llm_client, "generate_sync")
-                    else (
-                        self.llm_client(prompt)
-                        if callable(self.llm_client)
-                        else None
-                    )
-                )
-                if raw is not None:
-                    raw_text = getattr(raw, "content", raw)
-                    parsed = json.loads(str(raw_text))
-                    verdict = str(parsed.get("verdict", "PASS")).upper()
-                    if verdict in ("PASS", "FAIL", "UNMET", "BLOCKED"):
-                        return CriterionJudgeEvidence(
-                            criterion_id=criterion,
-                            requirement_id=requirement_id,
-                            verdict=verdict,
-                            confidence=float(parsed.get("confidence", 0.85)),
-                            reasoning=str(parsed.get("reasoning", "Evaluated by LLM judge.")),
-                            citations=candidates[:5],
-                            judge_model=self.model_name,
-                        )
-            except Exception as exc:  # noqa: BLE001
-                logger.debug("LLMRequirementJudge falling back to diff-citation heuristic: %s", exc)
-
-        # 7. Deterministic diff-citation scoring fallback when llm_client is absent or offline.
+        # 7. Lexical heuristic fallback when no LLM client is configured or reachable
         stopwords = {
             "the", "and", "for", "with", "that", "this", "from", "into", "should", "must",
             "when", "then", "have", "has", "been", "will", "code", "file", "support", "added",
@@ -464,6 +433,80 @@ class LLMRequirementJudge:
             citations=selected_citations,
             judge_model=self.model_name,
         )
+
+    def _invoke_llm_verdict(
+        self,
+        requirement_id: str,
+        criterion: str,
+        candidates: Sequence[DiffHunkCitation],
+    ) -> CriterionJudgeEvidence | None:
+        """Call self.llm_client to evaluate criterion against diff hunks, returning None on fallback."""
+        client = getattr(self, "llm_client", None)
+        if client is None or not candidates:
+            return None
+
+        hunk_summaries = "\n\n".join(
+            f"File: {c.file_path} ({c.line_range})\n{c.hunk_header}\n{c.snippet[:800]}"
+            for c in candidates
+        )
+        prompt = (
+            "Evaluate whether the code diff satisfies the acceptance criterion.\n"
+            f"Requirement ID: {requirement_id}\n"
+            f"Criterion: {criterion}\n\n"
+            f"Diff Hunks:\n{hunk_summaries}\n\n"
+            'Respond ONLY with JSON: {"verdict":"PASS"|"FAIL"|"UNMET"|"BLOCKED","confidence":0.0-1.0,"reasoning":"..."}'
+        )
+
+        try:
+            raw_resp: Any
+            if callable(getattr(client, "generate", None)):
+                raw_resp = client.generate(prompt)
+            elif callable(getattr(client, "complete", None)):
+                raw_resp = client.complete(prompt)
+            elif callable(getattr(client, "evaluate", None)):
+                raw_resp = client.evaluate(prompt)
+            elif callable(client):
+                raw_resp = client(prompt)
+            else:
+                return None
+
+            if hasattr(raw_resp, "__await__"):
+                import asyncio
+
+                try:
+                    asyncio.get_running_loop()
+                    return None
+                except RuntimeError:
+                    raw_resp = asyncio.run(raw_resp)
+
+            raw_text = (
+                raw_resp
+                if isinstance(raw_resp, str)
+                else getattr(raw_resp, "content", None) or getattr(raw_resp, "text", None) or json.dumps(raw_resp)
+            )
+            match = re.search(r"\{.*\}", str(raw_text), re.DOTALL)
+            parsed = json.loads(match.group(0) if match else str(raw_text))
+            if not isinstance(parsed, dict):
+                return None
+
+            verdict_raw = str(parsed.get("verdict", "")).strip().upper()
+            if verdict_raw not in ("PASS", "FAIL", "UNMET", "BLOCKED"):
+                return None
+            conf = float(parsed.get("confidence", 0.8))
+            conf = max(0.0, min(1.0, conf))
+            reasoning = str(parsed.get("reasoning") or f"LLM judge verdict for '{criterion}': {verdict_raw}").strip()
+            return CriterionJudgeEvidence(
+                criterion_id=criterion,
+                requirement_id=requirement_id,
+                verdict=verdict_raw,  # type: ignore[arg-type]
+                confidence=conf,
+                reasoning=reasoning,
+                citations=list(candidates[:3]),
+                judge_model=self.model_name,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("llm_requirement_judge_fallback: %s", redact(str(exc)))
+            return None
 
 
 class RequirementToCodeVerifier:

@@ -365,7 +365,7 @@ class TestReflexionMemoryAndSynthesizer:
         assert "def handler():" not in patch.diff
 
     def test_synthesizer_ensures_anti_cycling_distinct_hashes_across_attempts(self, workspace_mgr, task_workspace):
-        """Verify successive repair attempts generate distinct patch hashes to avoid repeat loops."""
+        """Verify successive repair attempts generate distinct patch hashes and skip duplicate deterministic repeats."""
         task_id = task_workspace
         code = "def check_access(user):\n    return False\n"
         workspace_mgr.write_file(task_id, "src/access.py", code, create_parents=True)
@@ -379,10 +379,20 @@ class TestReflexionMemoryAndSynthesizer:
         )
         diagnosis = TracebackDiagnosisResult(framework="pytest", total_failed=1, failures=[failure], can_attempt_repair=True)
 
-        synthesizer = LLMRepairSynthesizer(workspace_manager=workspace_mgr)
+        resp1 = MagicMock(
+            content='{"explanation": "Grant admin access", "edits": [{"file": "src/access.py", "search": "    return False", "replace": "    return True"}]}'
+        )
+        resp2 = MagicMock(
+            content='{"explanation": "Check user role", "edits": [{"file": "src/access.py", "search": "    return False", "replace": "    return bool(user)"}]}'
+        )
+        gateway = MagicMock()
+        gateway.generate = AsyncMock(side_effect=[resp1, resp2])
+
+        synthesizer = LLMRepairSynthesizer(llm_gateway=gateway, workspace_manager=workspace_mgr)
 
         # Attempt 1
         patch1 = synthesizer.synthesize_repair(task_id=task_id, attempt_number=1, diagnosis=diagnosis, allowed_files=["src/access.py"])
+        assert patch1 is not None
         hash1 = compute_normalized_patch_hash(patch1.diff)
 
         # Attempt 2 (knowing hash1 from previous attempts)
@@ -393,6 +403,7 @@ class TestReflexionMemoryAndSynthesizer:
             previous_hashes=[hash1],
             allowed_files=["src/access.py"],
         )
+        assert patch2 is not None
         hash2 = compute_normalized_patch_hash(patch2.diff)
 
         assert hash1 != hash2
@@ -515,9 +526,17 @@ AssertionError: assert -1 == 5
         test_runner = MagicMock()
         test_runner.run_tests.side_effect = [fail_res, pass_res]
 
+        mock_gw = MagicMock()
+        mock_gw.generate = AsyncMock(
+            return_value=MagicMock(
+                content='{"explanation": "Fix addition logic", "edits": [{"file": "src/calc.py", "search": "    return x - y", "replace": "    return x + y"}]}'
+            )
+        )
+
         repair = BoundedRepairLoop(
             workspace_manager=workspace_mgr,
             test_runner=test_runner,
+            llm_gateway=mock_gw,
         )
         outcome = repair.run_repair_cycle(
             task_id=task_id,

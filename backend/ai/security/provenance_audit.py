@@ -89,13 +89,16 @@ class ProvenanceAuditEvent(BaseModel):
         return self.model_dump(mode="json")
 
 
+MAX_AUDIT_EVENTS = 10_000
+
+
 class ProvenanceAuditLogger:
     """Thread-safe structured audit logger for provenance tracking and policy gates."""
 
-    def __init__(self, max_events: int = 10_000) -> None:
+    def __init__(self, max_events: int = MAX_AUDIT_EVENTS) -> None:
         self._lock = threading.RLock()
-        # Cap in-memory audit history so long-running processes do not leak RAM.
-        self._events: deque[ProvenanceAuditEvent] = deque(maxlen=max_events)
+        self._max_events = max(1, int(max_events))
+        self._events: deque[ProvenanceAuditEvent] = deque(maxlen=self._max_events)
 
     def log(self, event: ProvenanceAuditEvent) -> None:
         """Record a structured audit event."""

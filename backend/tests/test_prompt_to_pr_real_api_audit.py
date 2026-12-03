@@ -149,7 +149,7 @@ class TestPromptToPRRealAPIAudit:
 
         gateway = SimpleNamespace(generate=AsyncMock(side_effect=synthesize))
         orchestrator = TaskExecutionOrchestrator(workspace_manager=manager, llm_gateway=gateway)
-        monkeypatch.setattr(client.app.state, "task_planner", TaskPlanner())
+        monkeypatch.setattr(client.app.state, "task_planner", TaskPlanner(), raising=False)
         monkeypatch.setattr(client.app.state, "task_execution_orchestrator", orchestrator)
         monkeypatch.setattr(GitBranchService, "get_installation_token_for_repo", AsyncMock(return_value="fixture-token"))
 

@@ -11,6 +11,7 @@ Coordinates:
 from __future__ import annotations
 
 import logging
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 from app.schemas.plan import StructuredPlan
@@ -33,6 +34,7 @@ class RecoveryOutcome:
     requires_human_approval: bool = False
     preserved_step_ids: list[str] = field(default_factory=list)
     rolled_back_to_checkpoint_id: str | None = None
+    scope_expanded_files: list[str] = field(default_factory=list)
 
 
 class ExecutionRecoveryService:
@@ -51,6 +53,7 @@ class ExecutionRecoveryService:
         budget_manager: ExecutionBudgetManager,
         scope_expansion_detected: bool = False,
         scope_expansion_details: str | None = None,
+        proposed_new_files: Sequence[str] | None = None,
     ) -> RecoveryOutcome:
         """Evaluate failure, enforce bounds, and produce an adaptive replan if permitted."""
         # 1. Check budget and retry limits
@@ -73,29 +76,42 @@ class ExecutionRecoveryService:
                 message=msg,
             )
 
-        # 2. Scope expansion guard (OPS-05: requires human approval)
-        if scope_expansion_detected:
-            msg = scope_expansion_details or f"Re-planning step '{failed_step_id}' introduces new files or high-risk scope expansion."
-            logger.info("Task %s recovery paused: human approval required (%s)", task_id, msg)
-            return RecoveryOutcome(
-                can_recover=False,
-                action="REQUIRES_APPROVAL",
-                message=msg,
-                requires_human_approval=True,
-            )
-
-        # 3. Locate last verified checkpoint (OPS-01, OPS-02)
+        # 2. Locate last verified checkpoint (OPS-01, OPS-02)
         latest_ckpt = checkpoint_manager.get_latest_checkpoint(task_id)
         preserved_step_ids = list(latest_ckpt.completed_step_ids) if latest_ckpt else []
         ckpt_id = latest_ckpt.checkpoint_id if latest_ckpt else None
 
-        # 4. Generate replanned plan targeting remaining work
+        # 3. Synthesize candidate replanned plan and inspect for scope expansion (OPS-05)
         replanned = self.replanner.replan_from_checkpoint(
             original_plan=original_plan,
             failed_step_id=failed_step_id,
             failure_reason=failure_reason,
             last_verified_checkpoint=latest_ckpt,
         )
+        expanded_from_replan = self.replanner.detect_scope_expansion(original_plan, replanned)
+        expanded_from_proposed = self.replanner.detect_scope_expansion(original_plan, proposed_new_files or [])
+        all_expanded = list(dict.fromkeys([*expanded_from_proposed, *expanded_from_replan]))
+
+        if scope_expansion_detected or all_expanded:
+            msg = (
+                scope_expansion_details
+                or (
+                    f"Re-planning step '{failed_step_id}' introduces files outside approved scope: "
+                    f"{', '.join(all_expanded)}."
+                    if all_expanded
+                    else f"Re-planning step '{failed_step_id}' introduces new files or high-risk scope expansion."
+                )
+            )
+            logger.info("Task %s recovery paused: human approval required (%s)", task_id, msg)
+            return RecoveryOutcome(
+                can_recover=False,
+                action="REQUIRES_APPROVAL",
+                message=msg,
+                requires_human_approval=True,
+                preserved_step_ids=preserved_step_ids,
+                rolled_back_to_checkpoint_id=ckpt_id,
+                scope_expanded_files=all_expanded,
+            )
 
         logger.info(
             "Task %s adaptively replanned from checkpoint %s (preserved: %s, remaining steps: %d)",

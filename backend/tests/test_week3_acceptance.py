@@ -9,7 +9,7 @@ import time
 from datetime import datetime
 from datetime import timezone
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 from unittest.mock import patch
 from uuid import uuid4
 import pytest
@@ -2265,7 +2265,12 @@ class TestDay4BoundedRepairLoop:
     def test_repair_recovers_on_second_attempt(self, workspace_mgr, initialized_task_workspace):
         """Verify repair loop diagnoses failure, applies valid patch, and succeeds on retest."""
         task_id = initialized_task_workspace
-        meta = workspace_mgr.get_workspace(task_id)
+        workspace_mgr.write_file(
+            task_id,
+            "src/calc.py",
+            "def add(x, y):\n    return x - y\n",
+            create_parents=True,
+        )
 
         test_runner = MagicMock()
         # 1st run fails, 2nd run passes
@@ -2274,7 +2279,10 @@ class TestDay4BoundedRepairLoop:
             success=False,
             command="pytest",
             exit_code=1,
-            stdout="FAILED tests/test_calc.py::test_add - AssertionError: assert 1 == 2",
+            stdout=(
+                "FAILED tests/test_calc.py::test_add - AssertionError: assert 1 == 2\n"
+                'File "src/calc.py", line 2, in add\n'
+            ),
             stderr="",
             duration_ms=100.0,
             status=TestOutcomeStatus.FAILED,
@@ -2295,8 +2303,22 @@ class TestDay4BoundedRepairLoop:
         )
         test_runner.run_tests.side_effect = [fail_res, pass_res]
 
-        repair = BoundedRepairLoop(workspace_manager=workspace_mgr, test_runner=test_runner)
-        outcome = repair.run_repair_cycle(task_id=task_id)
+        mock_gw = MagicMock()
+        mock_gw.generate = AsyncMock(
+            return_value=MagicMock(
+                content=(
+                    '{"explanation": "Fix addition", "edits": '
+                    '[{"file": "src/calc.py", "search": "    return x - y", "replace": "    return x + y"}]}'
+                )
+            )
+        )
+
+        repair = BoundedRepairLoop(
+            workspace_manager=workspace_mgr,
+            test_runner=test_runner,
+            llm_gateway=mock_gw,
+        )
+        outcome = repair.run_repair_cycle(task_id=task_id, allowed_files=["src/calc.py"])
 
         assert outcome.success is True
         assert outcome.attempts_used == 1
@@ -3501,25 +3523,20 @@ class MockGateway:
 
 
 # ---------------------------------------------------------------------------
-# 1. Provider Policy Validation Tests (Gemini & Groq Allowed, Others Blocked)
+# 1. Provider Policy Validation Tests (Groq Only Allowed, Others Blocked)
 # ---------------------------------------------------------------------------
 
-def test_provider_validation_accepts_gemini():
-    """Verify that Google Gemini is permitted by platform policy.
-
-    Simple explanation:
-    Gemini is an approved provider. The check should mark it as VALID and is_allowed=True.
-    """
+def test_provider_validation_rejects_gemini():
+    """Verify that legacy Google Gemini is rejected by Groq-only policy."""
     evaluator = AIQualityEvaluator()
     gateway = MockGateway(provider=MockProvider(name="gemini", default_model="gemini-1.5-pro"))
 
     check = evaluator.validate_provider(gateway)
 
-    assert check.status == "VALID"
-    assert check.is_allowed is True
-    assert check.is_healthy is True
+    assert check.status == "INVALID_PROVIDER"
+    assert check.is_allowed is False
+    assert check.is_healthy is False
     assert check.provider_name == "gemini"
-    assert "gemini-1.5-pro" in check.active_model
 
 
 def test_provider_validation_accepts_groq():
@@ -3540,11 +3557,7 @@ def test_provider_validation_accepts_groq():
 
 
 def test_provider_validation_rejects_openai():
-    """Docs/week3.md §4.1: Only Gemini and Groq are permitted. OpenAI must be rejected.
-
-    Simple explanation:
-    If someone configures OpenAI, the validator must block it as INVALID_PROVIDER.
-    """
+    """Only Groq is permitted. OpenAI must be rejected."""
     evaluator = AIQualityEvaluator()
     gateway = MockGateway(provider=MockProvider(name="openai", default_model="gpt-4o"))
 
@@ -3557,13 +3570,9 @@ def test_provider_validation_rejects_openai():
 
 
 def test_provider_validation_rejects_unapproved_providers():
-    """Verify other third-party providers (Anthropic, DeepSeek) are blocked.
-
-    Simple explanation:
-    Any provider other than Gemini or Groq must be rejected to prevent unauthorized costs.
-    """
+    """Verify other providers (Anthropic, DeepSeek, Gemini) are blocked."""
     evaluator = AIQualityEvaluator()
-    for unapproved in ["anthropic", "deepseek", "ollama", "cohere"]:
+    for unapproved in ["anthropic", "deepseek", "ollama", "cohere", "gemini"]:
         gateway = MockGateway(provider=MockProvider(name=unapproved))
         check = evaluator.validate_provider(gateway)
         assert check.is_allowed is False
@@ -3609,14 +3618,10 @@ def test_provider_validation_handles_missing_gateway():
 
 
 def test_provider_validation_detects_active_fallback():
-    """Verify that during primary outages, the active fallback is identified.
-
-    Simple explanation:
-    If Gemini is having an outage and Groq steps in as a backup, report FALLBACK_ACTIVE.
-    """
+    """Verify fallback check handles active backup reporting cleanly for permitted provider."""
     evaluator = AIQualityEvaluator()
-    primary = MockProvider(name="gemini")
-    fallback = MockProvider(name="groq")
+    primary = MockProvider(name="groq", default_model="openai/gpt-oss-120b")
+    fallback = MockProvider(name="groq", default_model="llama-3.3-70b-versatile")
     gateway = MockGateway(provider=primary, fallback_provider=fallback, fallback_active=True)
 
     check = evaluator.validate_provider(gateway)
@@ -3786,11 +3791,11 @@ def test_generate_quality_report_comprehensive_metrics():
     ]
     provider_checks = [
         ProviderValidationCheck(
-            provider_name="gemini",
+            provider_name="groq",
             status="VALID",
             is_allowed=True,
             is_healthy=True,
-            active_model="gemini-1.5-pro",
+            active_model="openai/gpt-oss-120b",
             message="Authorized.",
         )
     ]

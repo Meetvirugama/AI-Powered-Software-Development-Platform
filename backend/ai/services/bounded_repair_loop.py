@@ -23,8 +23,6 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
-from app.core.secret_redaction import redact
-
 from app.schemas.repair import (
     DiagnosedFailure,
     FailureCategory,
@@ -85,6 +83,7 @@ class BoundedRepairLoop:
         patch_validator: RepairPatchValidator | None = None,
         repair_synthesizer: LLMRepairSynthesizer | None = None,
         edit_synthesizer: EditSynthesizer | None = None,
+        failure_diagnoser: Any = None,
         llm_gateway: Any = None,
         *,
         max_repair_attempts: int = MAX_TASK_REPAIR_ATTEMPTS,
@@ -105,6 +104,9 @@ class BoundedRepairLoop:
             self.traceback_analyzer = traceback_analyzer
             self.patch_validator = patch_validator
 
+        from ai.services.failure_diagnoser import FailureDiagnoser
+
+        self.failure_diagnoser = failure_diagnoser or FailureDiagnoser()
         self.repair_synthesizer = repair_synthesizer or LLMRepairSynthesizer(
             edit_synthesizer=edit_synthesizer,
             llm_gateway=llm_gateway,
@@ -125,6 +127,8 @@ class BoundedRepairLoop:
         allow_test_edits: bool = False,
         plan_scope_files: Sequence[str] | None = None,
         attempt_limit: int | None = None,
+        memory_service: Any = None,
+        repository_id: Any = None,
     ) -> BoundedRepairOutcome:
         """Run bounded repair loop until tests pass or 3-attempt ceiling is reached."""
         max_attempts = self.max_repair_attempts if attempt_limit is None else min(self.max_repair_attempts, attempt_limit)
@@ -171,6 +175,18 @@ class BoundedRepairLoop:
         repair_records: list[RepairAttemptRecord] = []
         previous_hashes: list[str] = []
         current_attempts = getattr(meta, "repair_attempts_used", 0)
+
+        memory_hints: list[str] = []
+        if memory_service is not None and repository_id is not None and hasattr(memory_service, "get_context_memories"):
+            try:
+                mem_entries = memory_service.get_context_memories(repository_id, limit=5)
+                for entry in mem_entries or []:
+                    content = getattr(entry, "content", "") or ""
+                    if content:
+                        entry_type = getattr(entry, "type", "memory")
+                        memory_hints.append(f"[{entry_type}] {content}")
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("repair_memory_fetch_notice: %s", exc)
 
         primary_category: FailureCategory | str = (
             diagnosis.failures[0].category if diagnosis.failures else "TEST_FAILURE"
@@ -225,38 +241,37 @@ class BoundedRepairLoop:
             )
 
             # 1. Synthesize targeted patch with LLMRepairSynthesizer & Reflexion memory
-            try:
-                patch_payload = self._synthesize_patch(
-                    task_id=task_id,
-                    attempt_number=current_attempts,
-                    diagnosis=diagnosis,
-                    patch_synthesizer=patch_synthesizer,
-                    previous_hashes=previous_hashes,
-                    repair_history=repair_records,
-                    allowed_files=effective_allowed_files,
-                    forbidden_files=forbidden_files,
-                    allow_test_edits=effective_allow_test_edits,
-                )
-            except RuntimeError as exc:
-                # Record synthesis unavailability as a failed attempt instead of crashing the workflow.
-                err_msg = redact(str(exc))
-                logger.warning(
-                    "repair_synthesis_unavailable",
-                    extra={"task_id": task_id, "attempt": current_attempts, "error": err_msg},
+            patch_payload = self._synthesize_patch(
+                task_id=task_id,
+                attempt_number=current_attempts,
+                diagnosis=diagnosis,
+                patch_synthesizer=patch_synthesizer,
+                previous_hashes=previous_hashes,
+                repair_history=repair_records,
+                allowed_files=effective_allowed_files,
+                forbidden_files=forbidden_files,
+                allow_test_edits=effective_allow_test_edits,
+                memory_hints=memory_hints,
+            )
+
+            if patch_payload is None:
+                logger.info(
+                    "repair_no_actionable_patch",
+                    extra={"task_id": task_id, "attempt": current_attempts},
                 )
                 self.workspace_manager.record_timeline_event(
                     task_id=task_id,
-                    event_type=WorkspaceExecutionEventType.EXECUTION_FAILED,
-                    message=f"Repair synthesis failed on attempt {current_attempts}: {err_msg}",
-                    payload={"error": err_msg},
+                    event_type=WorkspaceExecutionEventType.REPAIR_ATTEMPT_COMPLETED,
+                    message=f"No actionable non-stub repair synthesized on attempt {current_attempts}.",
+                    payload={"attempt_number": current_attempts},
                 )
                 repair_records.append(
                     RepairAttemptRecord(
                         task_id=task_id,
                         attempt_number=current_attempts,
                         timestamp=attempt_start.isoformat(),
-                        patch_summary=f"Synthesis failed: {err_msg}",
-                        patch_hash="",
+                        patch_summary="No actionable non-stub repair patch synthesized.",
+                        patch_hash=f"no-patch-attempt-{current_attempts}",
                         test_status_before=initial_run.status,
                         test_status_after=TestOutcomeStatus.FAILED,
                         success=False,
@@ -411,7 +426,8 @@ class BoundedRepairLoop:
         allowed_files: Sequence[str] | None = None,
         forbidden_files: Sequence[str] | None = None,
         allow_test_edits: bool = False,
-    ) -> RepairPatchPayload:
+        memory_hints: Sequence[str] | None = None,
+    ) -> RepairPatchPayload | None:
         """Synthesize a repair patch payload using LLMRepairSynthesizer or custom callback."""
         if callable(patch_synthesizer):
             res = patch_synthesizer(task_id, attempt_number, diagnosis)
@@ -431,6 +447,7 @@ class BoundedRepairLoop:
             allowed_files=allowed_files,
             forbidden_files=forbidden_files,
             allow_test_edits=allow_test_edits or self.allow_test_edits,
+            memory_hints=memory_hints,
         )
 
     @staticmethod
@@ -625,10 +642,58 @@ class BoundedRepairLoop:
             )
 
     def _diagnose_failures(self, raw_output: str, framework: str) -> TracebackDiagnosisResult:
-        """Safely invoke diagnosis across FailureTracebackAnalyzer or duck-typed analyzer."""
+        """Safely invoke traceback analyzer and enrich failures with FailureDiagnoser."""
         if hasattr(self.traceback_analyzer, "diagnose"):
-            return self.traceback_analyzer.diagnose(raw_output, framework=framework)
-        return self.traceback_analyzer.analyze_traceback(raw_output, framework=framework)
+            result = self.traceback_analyzer.diagnose(raw_output, framework=framework)
+        else:
+            result = self.traceback_analyzer.analyze_traceback(raw_output, framework=framework)
+
+        try:
+            structured_diags = self.failure_diagnoser.diagnose_failure(raw_output, framework=framework)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("failure_diagnoser_notice: %s", exc)
+            return result
+
+        if structured_diags and result.failures:
+            for idx, failure in enumerate(result.failures):
+                diag = structured_diags[min(idx, len(structured_diags) - 1)]
+                if not getattr(failure, "suggested_action", None) and getattr(diag, "suggested_action", None):
+                    failure.suggested_action = diag.suggested_action
+                if diag.root_cause_file and (
+                    not failure.file_path or self.failure_diagnoser.is_test_file(failure.file_path)
+                ) and not self.failure_diagnoser.is_test_file(diag.root_cause_file):
+                    failure.file_path = diag.root_cause_file
+                    failure.line_number = diag.root_cause_line
+                if not getattr(failure, "stack_trace_snippet", None) and getattr(diag, "raw_snippet", None):
+                    failure.stack_trace_snippet = diag.raw_snippet
+        elif structured_diags and not result.failures:
+            from app.services.repair_service import classify_diagnosis
+
+            for diag_idx, diag in enumerate(structured_diags, start=1):
+                app_frame = next((fr for fr in diag.frames if not getattr(fr, "is_test_frame", False)), None)
+                result.failures.append(
+                    DiagnosedFailure(
+                        failure_id=f"diag-{diag_idx}",
+                        category="TEST_FAILURE",
+                        test_name=diag.failed_test_name,
+                        file_path=diag.root_cause_file or (app_frame.file_path if app_frame else None),
+                        line_number=diag.root_cause_line or (app_frame.line_number if app_frame else None),
+                        error_type=diag.error_type or "Error",
+                        error_message=diag.error_message or "",
+                        is_repairable=not bool(result.has_infrastructure_failure),
+                        stack_trace_snippet=diag.raw_snippet or "",
+                        suggested_action=diag.suggested_action,
+                    )
+                )
+            result.total_failed = max(result.total_failed, len(result.failures))
+            result.can_attempt_repair = not bool(result.has_infrastructure_failure)
+            if not result.has_infrastructure_failure:
+                result.primary_classification = classify_diagnosis(result)
+                result.summary = (
+                    f"Diagnosed {len(result.failures)} failure(s) via FailureDiagnoser: "
+                    f"{result.failures[0].error_type}: {result.failures[0].error_message}"
+                )
+        return result
 
 
 from ai.services.llm_repair_synthesizer import LLMRepairSynthesizer

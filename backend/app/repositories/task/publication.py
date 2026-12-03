@@ -261,6 +261,39 @@ class TaskPublicationMixin:
             and task.approved_plan_version
         )
 
+        # Aggregate end-to-end execution, test, tool, and LLM token/cost telemetry
+        exec_duration_ms = 0
+        for ex in executions:
+            if getattr(ex, "started_at", None) and getattr(ex, "completed_at", None):
+                delta_ms = int((ex.completed_at - ex.started_at).total_seconds() * 1000)
+                if delta_ms > 0:
+                    exec_duration_ms += delta_ms
+        tool_duration_ms = sum(int(getattr(t, "duration_ms", 0) or 0) for t in tools)
+        test_duration_ms = sum(int(getattr(tr, "duration_ms", 0) or 0) for tr in test_runs)
+
+        tokens_used = 0
+        estimated_cost_usd = 0.0
+        for ev in timeline:
+            ev_data = getattr(ev, "event_data", None)
+            if isinstance(ev_data, dict):
+                tokens_used += int(ev_data.get("total_tokens") or ev_data.get("used_tokens") or 0)
+                estimated_cost_usd += float(ev_data.get("estimated_cost_usd") or ev_data.get("cost_usd") or 0.0)
+
+        telemetry = {
+            "total_duration_ms": exec_duration_ms + tool_duration_ms + test_duration_ms,
+            "execution_duration_ms": exec_duration_ms,
+            "tool_duration_ms": tool_duration_ms,
+            "test_duration_ms": test_duration_ms,
+            "tool_calls_count": len(tools),
+            "test_runs_count": len(test_runs),
+            "repair_attempts_used": task.repair_attempts_used,
+            "tokens_used": tokens_used,
+            "estimated_cost_usd": round(estimated_cost_usd, 6),
+            "verified_revision": latest_ver.verified_revision if latest_ver else None,
+            "pr_number": pr.pr_number if pr else None,
+            "pr_url": pr.pr_url if pr else None,
+        }
+
         return {
             "task": task.to_dict(),
             "finding": finding_data,
@@ -277,6 +310,7 @@ class TaskPublicationMixin:
             "tool_invocations": [t.to_dict() for t in tools],
             "test_runs": [tr.to_dict() for tr in test_runs],
             "repair_attempts": [ra.to_dict() for ra in repairs],
+            "telemetry": telemetry,
             "traceability_status": status_str,
             "is_complete_workflow": is_complete,
         }

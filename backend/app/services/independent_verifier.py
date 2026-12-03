@@ -20,7 +20,7 @@ from typing import Any
 from uuid import UUID
 
 from app.core.input_security import UnsafePathError, validate_repo_relative_path
-from app.core.secret_redaction import redact_secrets
+from app.core.secret_redaction import redact, redact_secrets
 from app.schemas.repair import MAX_DIFF_CHARS
 from app.schemas.task import TaskConstraint
 from app.schemas.verification import (
@@ -140,6 +140,120 @@ class IndependentVerifier:
                 )
         return findings
 
+    @staticmethod
+    def validate_diff_files_ast(
+        file_contents: dict[str, str] | Any,
+    ) -> tuple[VerificationCheckItem, list[VerificationFinding]]:
+        """Validate AST / structural syntax of modified files via CodeEditor parser."""
+        from agent.tools.code_editor import validate_syntax_content
+
+        if not file_contents:
+            return (
+                VerificationCheckItem(
+                    name="syntax_ast",
+                    status="PASSED",
+                    message="No source files supplied for syntax AST validation.",
+                    findings_count=0,
+                ),
+                [],
+            )
+
+        syntax_findings: list[VerificationFinding] = []
+        checked_count = 0
+        for file_path, content in file_contents.items():
+            if not isinstance(content, str):
+                continue
+            checked_count += 1
+            syntax_ok, err = validate_syntax_content(str(file_path), content)
+            if not syntax_ok:
+                syntax_findings.append(
+                    VerificationFinding(
+                        id=f"ast-err-{len(syntax_findings) + 1}",
+                        severity="CRITICAL",
+                        category="correctness",
+                        title=f"Syntax/AST error in {file_path}",
+                        message=redact(err or f"Syntax error in {file_path}"),
+                        file_path=str(file_path),
+                        rule_id="AST001",
+                        blocking=True,
+                    )
+                )
+
+        item = VerificationCheckItem(
+            name="syntax_ast",
+            status="FAILED" if syntax_findings else "PASSED",
+            message=(
+                f"AST syntax validation passed across {checked_count} modified file(s)."
+                if not syntax_findings
+                else f"Detected {len(syntax_findings)} AST syntax error(s) in modified files."
+            ),
+            findings_count=len(syntax_findings),
+        )
+        return item, syntax_findings
+
+    @staticmethod
+    def assess_blast_radius(
+        changed_files: list[str],
+        impact_report: Any | None = None,
+    ) -> tuple[VerificationCheckItem, list[VerificationFinding]]:
+        """Evaluate dependency blast radius and warn on high transitive impact."""
+        if impact_report is None:
+            return (
+                VerificationCheckItem(
+                    name="blast_radius",
+                    status="PASSED",
+                    message=f"Dependency impact check skipped/unindexed ({len(changed_files)} changed file(s)).",
+                    findings_count=0,
+                    details={"changed_files": list(changed_files), "affected_files_count": len(changed_files)},
+                ),
+                [],
+            )
+
+        affected_files = list(getattr(impact_report, "affected_files", []) or [])
+        risk_score = float(getattr(impact_report, "impact_risk_score", 0.0) or 0.0)
+        risk_level = str(getattr(impact_report, "risk_level", "") or "").upper()
+        high_imp = list(getattr(impact_report, "high_importance_affected_files", []) or [])
+
+        is_high_risk = (
+            len(affected_files) >= 8
+            or risk_score >= 0.7
+            or risk_level in ("HIGH", "CRITICAL")
+        )
+        warnings: list[VerificationFinding] = []
+        if is_high_risk:
+            warnings.append(
+                VerificationFinding(
+                    id="arch-blast-radius-1",
+                    severity="HIGH" if risk_level == "CRITICAL" or len(affected_files) >= 15 else "MEDIUM",
+                    category="architecture",
+                    title="High dependency blast radius",
+                    message=(
+                        f"Changes affect {len(affected_files)} downstream file(s) "
+                        f"(risk_score={risk_score:.2f}). Human review recommended before publication."
+                    ),
+                    file_path=changed_files[0] if changed_files else None,
+                    rule_id="ARCH001",
+                    blocking=False,
+                )
+            )
+
+        item = VerificationCheckItem(
+            name="blast_radius",
+            status="PASSED",
+            message=(
+                f"Blast radius assessed: {len(affected_files)} affected file(s), "
+                f"risk score {risk_score:.2f}."
+            ),
+            findings_count=len(warnings),
+            details={
+                "affected_files_count": len(affected_files),
+                "affected_files_sample": affected_files[:20],
+                "high_importance_files": high_imp[:10],
+                "impact_risk_score": risk_score,
+            },
+        )
+        return item, warnings
+
     def verify_task_revision(
         self,
         task_id: UUID | str,
@@ -153,6 +267,9 @@ class IndependentVerifier:
         base_revision_matches: bool = True,
         static_analysis_passed: bool = True,
         ai_review_findings: list[dict[str, Any]] | None = None,
+        file_contents: dict[str, str] | None = None,
+        impact_report: Any | None = None,
+        diff_immutability_passed: bool | None = None,
     ) -> VerificationResult:
         """Run all 12 canonical verification checks and produce structured VerificationResult."""
         checks: list[VerificationCheckItem] = []
@@ -283,6 +400,37 @@ class IndependentVerifier:
             ))
         else:
             checks.append(VerificationCheckItem(name="ai_code_review", status="COMPLETED", message="No critical review issues."))
+
+        # 10. Optional AST syntax validation
+        if file_contents is not None:
+            ast_item, ast_findings = self.validate_diff_files_ast(file_contents)
+            checks.append(ast_item)
+            blocking_findings.extend(ast_findings)
+
+        # 11. Optional diff immutability check
+        if diff_immutability_passed is not None:
+            if diff_immutability_passed:
+                checks.append(VerificationCheckItem(
+                    name="diff_immutability", status="PASSED",
+                    message="Workspace diff hash remains unchanged since test execution.",
+                ))
+            else:
+                checks.append(VerificationCheckItem(
+                    name="diff_immutability", status="FAILED",
+                    message="Workspace diff mutated after tests ran; re-verification required.",
+                    findings_count=1,
+                ))
+                blocking_findings.append(VerificationFinding(
+                    id="diff-mutated", severity="CRITICAL", category="diff_scope",
+                    message="Workspace diff changed after tests ran; re-testing and re-verification required.",
+                    blocking=True,
+                ))
+
+        # 12. Optional blast-radius impact warning check
+        if impact_report is not None:
+            blast_item, blast_warnings = self.assess_blast_radius(changed_files or [], impact_report)
+            checks.append(blast_item)
+            warnings.extend(blast_warnings)
 
         # Determine overall status
         if any(c.status == "FAILED" for c in checks) or len(blocking_findings) > 0:

@@ -1,19 +1,6 @@
 """
-Unit tests for the Embedding Service — Gemini 768-d provider.
+Unit tests for the Embedding Service — Jina 768-d provider.
 Owner: Meet (implementation) / Keval (test infrastructure) — W1-12
-
-Tests:
-    1. test_embed_returns_correct_vector       — mock API returns 200, vector returned.
-    2. test_retry_on_429                       — first call 429, second 200 → success.
-    3. test_retry_exhaustion_raises            — all 3 calls 429 → EmbeddingError raised.
-    4. test_dimension_mismatch_raises          — vector wrong length → EmbeddingError.
-    5. test_embed_batch_splits_into_batches   — 250 texts split into sub-batches.
-    6. test_embed_batch_preserves_order        — output order matches input order.
-    7. test_embed_batch_empty_list             — empty input → empty output, no API call.
-    8. test_timeout_raises_embedding_error     — httpx timeout → EmbeddingError.
-
-Run with:
-    pytest backend/tests/test_embedding_service.py -v
 """
 
 from __future__ import annotations
@@ -23,16 +10,19 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from ai.embeddings.client import l2_normalize_vector
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
 
-def _make_gemini_embedding_response(
+def _make_jina_embedding_response(
     vectors: list[list[float]],
 ) -> dict[str, Any]:
-    """Build a minimal Gemini batchEmbedContents API response dict."""
+    """Build a minimal Jina /v1/embeddings API response dict."""
     return {
-        "embeddings": [{"values": vec} for vec in vectors]
+        "model": "jina-embeddings-v2-base-code",
+        "data": [{"index": i, "embedding": vec} for i, vec in enumerate(vectors)],
     }
 
 
@@ -46,6 +36,9 @@ def _make_http_response(status_code: int, json_body: dict | None = None) -> Magi
 
 
 def _fake_vector(dims: int = 768, value: float = 0.1) -> list[float]:
+    raw = [value if value != 0.0 else 1.0] * dims
+    if dims == 768:
+        return l2_normalize_vector(raw, expected_dim=768)
     return [value] * dims
 
 
@@ -55,11 +48,11 @@ def _fake_vector(dims: int = 768, value: float = 0.1) -> list[float]:
 
 @pytest.fixture()
 def provider_and_service():
-    """Return a GeminiEmbeddingProvider with a fake key and its EmbeddingService wrapper."""
-    from ai.embeddings.gemini_provider import GeminiEmbeddingProvider
+    """Return a JinaEmbeddingProvider with a fake key and its EmbeddingService wrapper."""
+    from ai.embeddings.jina_provider import JinaEmbeddingProvider
     from ai.embeddings.service import EmbeddingService
 
-    provider = GeminiEmbeddingProvider(api_keys=["test-key"], dimensions=768)
+    provider = JinaEmbeddingProvider(api_keys=["jina_test_key"], dimensions=768, max_retries=3)
     service = EmbeddingService(provider=provider)
     return provider, service
 
@@ -76,7 +69,7 @@ class TestEmbedSingle:
         """Happy path: API returns 200 with a valid vector."""
         _, service = provider_and_service
         expected_vec = _fake_vector()
-        payload = _make_gemini_embedding_response([expected_vec])
+        payload = _make_jina_embedding_response([expected_vec])
 
         with patch(
             "httpx.AsyncClient.post",
@@ -85,14 +78,14 @@ class TestEmbedSingle:
         ):
             result = await service.embed("def hello(): pass")
 
-        assert result == expected_vec, "Returned vector must exactly match the API response."
+        assert result == pytest.approx(expected_vec, abs=1e-6), "Returned vector must match normalized API response."
 
     @pytest.mark.asyncio
     async def test_retry_on_429_then_success(self, provider_and_service):
         """First call 429, second 200 → service succeeds after one retry."""
         _, service = provider_and_service
         vec = _fake_vector()
-        payload = _make_gemini_embedding_response([vec])
+        payload = _make_jina_embedding_response([vec])
 
         responses = [
             _make_http_response(429),
@@ -105,7 +98,7 @@ class TestEmbedSingle:
         ):
             result = await service.embed("some code")
 
-        assert result == vec
+        assert result == pytest.approx(vec, abs=1e-6)
 
     @pytest.mark.asyncio
     async def test_retry_exhaustion_raises_embedding_error(self, provider_and_service):
@@ -131,7 +124,7 @@ class TestEmbedSingle:
 
         _, service = provider_and_service
         wrong_dim_vec = _fake_vector(dims=512)  # provider expects 768
-        payload = _make_gemini_embedding_response([wrong_dim_vec])
+        payload = _make_jina_embedding_response([wrong_dim_vec])
 
         with patch(
             "httpx.AsyncClient.post",
@@ -186,8 +179,11 @@ class TestEmbedBatch:
         _, service = provider_and_service
 
         texts = ["first", "second", "third"]
-        vectors = [_fake_vector(value=float(i)) for i in range(len(texts))]
-        payload = _make_gemini_embedding_response(vectors)
+        vectors = [
+            l2_normalize_vector([float(i + 1) + (idx * 0.01) for idx in range(768)], expected_dim=768)
+            for i in range(len(texts))
+        ]
+        payload = _make_jina_embedding_response(vectors)
 
         with patch(
             "httpx.AsyncClient.post",
@@ -198,7 +194,7 @@ class TestEmbedBatch:
 
         assert len(result) == len(texts)
         for i, (expected, actual) in enumerate(zip(vectors, result)):
-            assert actual == expected, f"Vector at index {i} does not match."
+            assert actual == pytest.approx(expected, abs=1e-6), f"Vector at index {i} does not match."
 
     @pytest.mark.asyncio
     async def test_embed_batch_splits_into_sub_batches_of_100(self, provider_and_service):
@@ -210,10 +206,10 @@ class TestEmbedBatch:
         call_sizes: list[int] = []
 
         async def fake_post(url, *, json, headers=None, **kwargs):
-            input_requests = json["requests"]
+            input_requests = json["input"]
             call_sizes.append(len(input_requests))
             vecs = [_fake_vector() for _ in input_requests]
-            return _make_http_response(200, _make_gemini_embedding_response(vecs))
+            return _make_http_response(200, _make_jina_embedding_response(vecs))
 
         with patch("httpx.AsyncClient.post", new_callable=AsyncMock, side_effect=fake_post):
             result = await service.embed_batch(texts)
@@ -229,7 +225,7 @@ class TestEmbedBatch:
         _, service = provider_and_service
 
         vec = _fake_vector()
-        payload = _make_gemini_embedding_response([vec])
+        payload = _make_jina_embedding_response([vec])
 
         with patch(
             "httpx.AsyncClient.post",
@@ -238,7 +234,7 @@ class TestEmbedBatch:
         ):
             result = await service.embed_batch(["single item"])
 
-        assert result == [vec]
+        assert result[0] == pytest.approx(vec, abs=1e-6)
 
 
 class TestSDE3EmbeddingFeatures:
@@ -335,5 +331,5 @@ class TestSDE3EmbeddingFeatures:
         async with service as svc:
             assert svc.dimensions == 768
             assert svc.batch_size == 100
-            assert svc.provider.provider_name == "gemini"
-            assert "gemini-embedding" in svc.provider.model_name
+            assert svc.provider.provider_name == "jina"
+            assert "jina-embeddings-v2-base-code" in svc.provider.model_name

@@ -10,10 +10,11 @@ import {
   ListTodo,
   Layers,
   RefreshCw,
+  RotateCcw,
   ShieldAlert,
 } from 'lucide-react';
-import { useTaskDiff } from '../../hooks/useTasks';
-import type { TaskDiffRanges, VerificationFinding } from '../../types/task';
+import { useRevertTaskFile, useTaskDiff } from '../../hooks/useTasks';
+import type { RevertWorkspaceFileResponse, TaskDiffRanges, VerificationFinding } from '../../types/task';
 import type { ApiError } from '../../types/api';
 import { LoadingSpinner } from '../shared/LoadingSpinner';
 import { ErrorMessage } from '../shared/ErrorMessage';
@@ -29,6 +30,8 @@ export interface CodeChangesPanelProps {
   diffData?: TaskDiffRanges | null;
   isLoading?: boolean;
   error?: ApiError | null;
+  canRevert?: boolean;
+  onFileReverted?: (result: RevertWorkspaceFileResponse) => void;
   className?: string;
 }
 
@@ -68,6 +71,8 @@ export function CodeChangesPanel({
   diffData: initialDiff,
   isLoading: initialLoading,
   error: initialError,
+  canRevert = Boolean(taskId),
+  onFileReverted,
   className,
 }: CodeChangesPanelProps) {
   const {
@@ -80,6 +85,24 @@ export function CodeChangesPanel({
   } = useTaskDiff(taskId, repositoryId, {
     enabled: initialDiff === undefined,
   });
+
+  const revertMutation = useRevertTaskFile(taskId || '');
+  const [revertNotice, setRevertNotice] = useState<RevertWorkspaceFileResponse | null>(null);
+  const [revertingFile, setRevertingFile] = useState<string | null>(null);
+
+  const handleRevertFile = async (filePath: string) => {
+    if (!taskId || revertMutation.isPending) return;
+    setRevertingFile(filePath);
+    try {
+      const res = await revertMutation.mutateAsync(filePath);
+      setRevertNotice(res);
+      onFileReverted?.(res);
+    } catch {
+      // Error surfaced via revertMutation.error
+    } finally {
+      setRevertingFile(null);
+    }
+  };
 
   const diffData = initialDiff !== undefined ? initialDiff : fetchedDiff;
   const isLoading = initialLoading !== undefined ? initialLoading : queryLoading;
@@ -218,6 +241,27 @@ export function CodeChangesPanel({
           )}
         </div>
 
+        {revertNotice && (
+          <div
+            role="status"
+            data-testid="file-revert-notice"
+            className={cn(
+              'rounded-md border px-3 py-2 text-xs',
+              revertNotice.verification_invalidated
+                ? 'border-amber-500/40 bg-amber-500/10 text-amber-900 dark:text-amber-200'
+                : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-900 dark:text-emerald-200'
+            )}
+          >
+            {revertNotice.message}
+          </div>
+        )}
+
+        {revertMutation.isError && revertMutation.error && (
+          <div role="alert" data-testid="file-revert-error">
+            <ErrorMessage error={revertMutation.error} message="Failed to revert file cleanly." />
+          </div>
+        )}
+
         {isLoading ? (
           <div className="py-8 text-center space-y-2">
             <LoadingSpinner size="sm" label="Loading git diff..." />
@@ -272,13 +316,13 @@ export function CodeChangesPanel({
                   className="min-w-0 rounded-md border border-border/80 bg-background/50 overflow-hidden"
                 >
                   {/* File Header */}
-                  <button
-                    type="button"
-                    aria-expanded={isExpanded}
-                    onClick={() => toggleFile(file.file_path)}
-                    className="w-full flex flex-wrap items-center justify-between gap-2 p-3 hover:bg-accent/40 transition-colors text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                  >
-                    <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1">
+                  <div className="w-full flex flex-wrap items-center justify-between gap-2 p-3 hover:bg-accent/40 transition-colors">
+                    <button
+                      type="button"
+                      aria-expanded={isExpanded}
+                      onClick={() => toggleFile(file.file_path)}
+                      className="flex flex-wrap items-center gap-2 min-w-0 flex-1 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded"
+                    >
                       {isExpanded ? (
                         <ChevronDown className="h-4 w-4 text-muted-foreground shrink-0" />
                       ) : (
@@ -301,13 +345,25 @@ export function CodeChangesPanel({
                           {fileFindings.length} finding{fileFindings.length === 1 ? '' : 's'}
                         </span>
                       )}
-                    </div>
+                    </button>
 
                     <div className="flex items-center gap-3 font-mono text-xs shrink-0">
                       <span className="text-emerald-700 dark:text-emerald-400 font-medium">+{file.additions}</span>
                       <span className="text-rose-700 dark:text-rose-400 font-medium">-{file.deletions}</span>
+                      {canRevert && taskId && (
+                        <button
+                          type="button"
+                          aria-label={`Revert ${file.file_path}`}
+                          disabled={revertMutation.isPending}
+                          onClick={() => void handleRevertFile(file.file_path)}
+                          className="inline-flex items-center gap-1 font-sans text-[11px] font-medium px-2 py-1 rounded border border-rose-500/30 bg-rose-500/10 text-rose-700 dark:text-rose-300 hover:bg-rose-500/20 transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        >
+                          <RotateCcw className={cn('h-3 w-3', revertingFile === file.file_path && 'animate-spin')} />
+                          {revertingFile === file.file_path ? 'Reverting...' : 'Revert File'}
+                        </button>
+                      )}
                     </div>
-                  </button>
+                  </div>
 
                   {/* Inline File Verification Findings */}
                   {fileFindings.length > 0 && (

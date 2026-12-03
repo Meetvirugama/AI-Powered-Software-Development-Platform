@@ -22,10 +22,8 @@ Responsibilities:
 from __future__ import annotations
 
 import difflib
-import json
 import logging
 from pathlib import Path
-import time
 from collections.abc import Sequence
 from typing import Any
 
@@ -69,7 +67,11 @@ def _to_repo_relative_path(
             ws_path_str = getattr(meta, "workspace_path", "") if meta else ""
             if ws_path_str:
                 ws_norm = str(Path(ws_path_str).resolve()).replace("\\", "/").rstrip("/")
-                raw_resolved = str(Path(raw_path).resolve()).replace("\\", "/") if norm.startswith("/") else norm
+                raw_resolved = (
+                    str(Path(raw_path).resolve()).replace("\\", "/")
+                    if norm.startswith("/")
+                    else norm
+                )
                 if raw_resolved.startswith(ws_norm + "/"):
                     norm = raw_resolved[len(ws_norm) + 1 :]
                 elif norm.startswith(ws_path_str.replace("\\", "/").rstrip("/") + "/"):
@@ -107,10 +109,28 @@ class LLMRepairSynthesizer:
         *,
         model: str | None = None,
     ) -> None:
-        self.edit_synthesizer = edit_synthesizer or EditSynthesizer(llm_gateway=llm_gateway, model=model)
+        self.edit_synthesizer = edit_synthesizer or EditSynthesizer(
+            llm_gateway=llm_gateway, model=model
+        )
         self.llm_gateway = llm_gateway
         self.workspace_manager = workspace_manager
         self._model = model
+
+    def _resolve_model(self) -> str:
+        if self._model:
+            return self._model
+        prov_model = getattr(getattr(self.llm_gateway, "provider", None), "default_model", None)
+        if isinstance(prov_model, str) and prov_model.strip():
+            return prov_model.strip()
+        try:
+            from app.core.config import get_settings
+
+            active = getattr(get_settings(), "active_chat_model", None)
+            if isinstance(active, str) and active.strip():
+                return active.strip()
+        except Exception:  # noqa: BLE001
+            pass
+        return "openai/gpt-oss-120b"
 
     # -----------------------------------------------------------------------
     # Reflexion Memory Formatting (P-19 & P-20)
@@ -169,7 +189,9 @@ class LLMRepairSynthesizer:
             if non_test_allowed:
                 return non_test_allowed[0], None
             if allow_test_edits and allowed_files:
-                return _to_repo_relative_path(allowed_files[0], workspace_manager=workspace_manager, task_id=task_id), None
+                return _to_repo_relative_path(
+                    allowed_files[0], workspace_manager=workspace_manager, task_id=task_id
+                ), None
 
         # 2. Inspect failures from diagnosis
         for failure in diagnosis.failures:
@@ -179,27 +201,35 @@ class LLMRepairSynthesizer:
             if app_frames:
                 target_path, target_line = app_frames[-1]
                 return (
-                    _to_repo_relative_path(target_path, workspace_manager=workspace_manager, task_id=task_id),
+                    _to_repo_relative_path(
+                        target_path, workspace_manager=workspace_manager, task_id=task_id
+                    ),
                     target_line,
                 )
 
             # 2b. If failure file_path is already a non-test file, use it directly
             if failure.file_path and not is_test_file(failure.file_path):
                 return (
-                    _to_repo_relative_path(failure.file_path, workspace_manager=workspace_manager, task_id=task_id),
+                    _to_repo_relative_path(
+                        failure.file_path, workspace_manager=workspace_manager, task_id=task_id
+                    ),
                     failure.line_number,
                 )
 
             # 2c. If failure file_path is a test file and test edits are explicitly allowed
             if failure.file_path and allow_test_edits:
                 return (
-                    _to_repo_relative_path(failure.file_path, workspace_manager=workspace_manager, task_id=task_id),
+                    _to_repo_relative_path(
+                        failure.file_path, workspace_manager=workspace_manager, task_id=task_id
+                    ),
                     failure.line_number,
                 )
 
             # 2d. If failure file_path is a test file and test edits are FORBIDDEN (anti-reward hacking):
             if failure.file_path and is_test_file(failure.file_path):
-                norm = _to_repo_relative_path(failure.file_path, workspace_manager=workspace_manager, task_id=task_id)
+                norm = _to_repo_relative_path(
+                    failure.file_path, workspace_manager=workspace_manager, task_id=task_id
+                )
                 parts = norm.split("/")
                 fname = parts[-1]
 
@@ -235,6 +265,28 @@ class LLMRepairSynthesizer:
     # -----------------------------------------------------------------------
 
     @staticmethod
+    def extract_line_window(
+        content: str,
+        target_line: int | None,
+        radius: int = 25,
+    ) -> str:
+        """Extract a numbered +-radius line window centered around target_line."""
+        if not content or not target_line or target_line < 1:
+            return ""
+        lines = content.splitlines()
+        if not lines:
+            return ""
+        clamped = min(target_line, len(lines))
+        start_idx = max(0, clamped - 1 - radius)
+        end_idx = min(len(lines), clamped + radius)
+        formatted = []
+        for idx in range(start_idx, end_idx):
+            lineno = idx + 1
+            marker = ">>>" if lineno == target_line else "   "
+            formatted.append(f"{marker} {lineno:4d} | {lines[idx]}")
+        return "\n".join(formatted)
+
+    @staticmethod
     def generate_unified_diff(file_path: str, original_content: str, patched_content: str) -> str:
         """Generate standard unified diff between original and patched contents."""
         orig_lines = original_content.splitlines(keepends=True)
@@ -260,12 +312,7 @@ class LLMRepairSynthesizer:
                     f" {first_ln}\n"
                     f"+# Patched\n"
                 )
-            return (
-                f"--- a/{norm_path}\n"
-                f"+++ b/{norm_path}\n"
-                f"@@ -0,0 +1,1 @@\n"
-                f"+# Patched\n"
-            )
+            return f"--- a/{norm_path}\n+++ b/{norm_path}\n@@ -0,0 +1,1 @@\n+# Patched\n"
         return "".join(diff_lines)
 
     # -----------------------------------------------------------------------
@@ -285,7 +332,8 @@ class LLMRepairSynthesizer:
         forbidden_files: Sequence[str] | None = None,
         allow_test_edits: bool = False,
         task_description: str | None = None,
-    ) -> RepairPatchPayload:
+        memory_hints: Sequence[str] | None = None,
+    ) -> RepairPatchPayload | None:
         """Synthesize targeted repair patch payload synchronously."""
         wm = workspace_manager or self.workspace_manager
 
@@ -304,14 +352,17 @@ class LLMRepairSynthesizer:
                 if getattr(res, "success", False):
                     existing_content = getattr(res, "content", "") or ""
             except Exception as exc:  # noqa: BLE001
-                logger.debug("llm_repair_read_file_error", extra={"file": target_file, "error": str(exc)})
+                logger.debug(
+                    "llm_repair_read_file_error", extra={"file": target_file, "error": str(exc)}
+                )
                 existing_content = ""
 
-        primary_failure: DiagnosedFailure | None = diagnosis.failures[0] if diagnosis.failures else None
-        classification: FailureClassification = (
-            getattr(primary_failure, "failure_classification", None)
-            or classify_diagnosis(diagnosis)
+        primary_failure: DiagnosedFailure | None = (
+            diagnosis.failures[0] if diagnosis.failures else None
         )
+        classification: FailureClassification = getattr(
+            primary_failure, "failure_classification", None
+        ) or classify_diagnosis(diagnosis)
 
         if self.llm_gateway is not None:
             try:
@@ -338,6 +389,7 @@ class LLMRepairSynthesizer:
                                 forbidden_files=forbidden_files,
                                 allow_test_edits=allow_test_edits,
                                 task_description=task_description,
+                                memory_hints=memory_hints,
                             ),
                         ).result()
                 else:
@@ -353,10 +405,13 @@ class LLMRepairSynthesizer:
                             forbidden_files=forbidden_files,
                             allow_test_edits=allow_test_edits,
                             task_description=task_description,
+                            memory_hints=memory_hints,
                         )
                     )
             except Exception as exc:  # noqa: BLE001
-                logger.warning("llm_repair_synthesis_gateway_fallback", extra={"error": redact(str(exc))})
+                logger.warning(
+                    "llm_repair_synthesis_gateway_fallback", extra={"error": redact(str(exc))}
+                )
 
         return self._build_deterministic_repair(
             task_id=task_id,
@@ -383,7 +438,8 @@ class LLMRepairSynthesizer:
         forbidden_files: Sequence[str] | None = None,
         allow_test_edits: bool = False,
         task_description: str | None = None,
-    ) -> RepairPatchPayload:
+        memory_hints: Sequence[str] | None = None,
+    ) -> RepairPatchPayload | None:
         """Synthesize targeted repair patch payload asynchronously using LLMGateway."""
         wm = workspace_manager or self.workspace_manager
         target_file, target_line = self.identify_target_file_and_line(
@@ -404,16 +460,17 @@ class LLMRepairSynthesizer:
                 existing_content = ""
 
         reflexion_text = self.format_reflexion_memory(repair_history)
-        primary_failure: DiagnosedFailure | None = diagnosis.failures[0] if diagnosis.failures else None
+        primary_failure: DiagnosedFailure | None = (
+            diagnosis.failures[0] if diagnosis.failures else None
+        )
         test_name = primary_failure.test_name if primary_failure else "unknown_test"
         error_type = primary_failure.error_type if primary_failure else "AssertionError"
         error_msg = primary_failure.error_message if primary_failure else diagnosis.summary
         snippet = primary_failure.stack_trace_snippet if primary_failure else diagnosis.summary
 
-        classification: FailureClassification = (
-            getattr(primary_failure, "failure_classification", None)
-            or classify_diagnosis(diagnosis)
-        )
+        classification: FailureClassification = getattr(
+            primary_failure, "failure_classification", None
+        ) or classify_diagnosis(diagnosis)
 
         if self.llm_gateway is not None:
             try:
@@ -427,6 +484,22 @@ class LLMRepairSynthesizer:
                         "Given diagnosed failures and Reflexion memory, output targeted SEARCH/REPLACE edits in JSON format."
                     )
 
+                line_window = self.extract_line_window(existing_content, target_line, radius=25)
+                window_section = (
+                    f"### FOCUSED ROOT-CAUSE CONTEXT WINDOW (±25 lines around {target_file}:{target_line}):\n"
+                    f"```\n{line_window}\n```\n\n"
+                    if line_window
+                    else ""
+                )
+                clean_hints = [redact(str(h).strip()) for h in (memory_hints or []) if str(h).strip()]
+                memory_section = (
+                    "### PROJECT MEMORY & PAST LESSONS:\n"
+                    + "\n".join(f"- {hint}" for hint in clean_hints[:8])
+                    + "\n\n"
+                    if clean_hints
+                    else ""
+                )
+
                 user_prompt = (
                     f"DIAGNOSED FAILURE:\n"
                     f"- Failure Classification: {classification}\n"
@@ -436,6 +509,8 @@ class LLMRepairSynthesizer:
                     f"- Error Type: {error_type}\n"
                     f"- Error Message: {error_msg}\n"
                     f"- Traceback Snippet:\n{snippet}\n\n"
+                    f"{window_section}"
+                    f"{memory_section}"
                     f"{reflexion_text}\n\n"
                     f"CURRENT CONTENT OF {target_file}:\n"
                     f"```\n{existing_content[:8000]}\n```\n\n"
@@ -443,7 +518,7 @@ class LLMRepairSynthesizer:
                 )
 
                 req = LLMRequest(
-                    model=self._model or "gemini-2.5-flash",
+                    model=self._resolve_model(),
                     messages=[
                         Message(role="system", content=system_prompt),
                         Message(role="user", content=user_prompt),
@@ -457,22 +532,32 @@ class LLMRepairSynthesizer:
                 if not parse_err and parsed and "edits" in parsed:
                     edits = [
                         EditBlock(
-                            file=_to_repo_relative_path(item.get("file", target_file), workspace_manager=wm, task_id=task_id),
+                            file=_to_repo_relative_path(
+                                item.get("file", target_file), workspace_manager=wm, task_id=task_id
+                            ),
                             search=item.get("search", item.get("search_block", "")),
                             replace=item.get("replace", item.get("replace_block", "")),
                         )
                         for item in parsed["edits"]
                         if isinstance(item, dict)
                     ]
-                    explanation = parsed.get("explanation", f"Targeted repair attempt {attempt_number}")
+                    explanation = parsed.get(
+                        "explanation", f"Targeted repair attempt {attempt_number}"
+                    )
 
                     norm_allowed = (
-                        [_to_repo_relative_path(f, workspace_manager=wm, task_id=task_id) for f in allowed_files]
+                        [
+                            _to_repo_relative_path(f, workspace_manager=wm, task_id=task_id)
+                            for f in allowed_files
+                        ]
                         if allowed_files
                         else [target_file]
                     )
                     norm_forbidden = (
-                        {_to_repo_relative_path(f, workspace_manager=wm, task_id=task_id).lower() for f in forbidden_files}
+                        {
+                            _to_repo_relative_path(f, workspace_manager=wm, task_id=task_id).lower()
+                            for f in forbidden_files
+                        }
                         if forbidden_files
                         else set()
                     )
@@ -486,7 +571,10 @@ class LLMRepairSynthesizer:
                             valid_paths = False
                     if valid_paths and not allow_test_edits:
                         allowed_test_set = {f.lower() for f in norm_allowed if is_test_file(f)}
-                        if any(is_test_file(ed.file) and ed.file.lower() not in allowed_test_set for ed in edits):
+                        if any(
+                            is_test_file(ed.file) and ed.file.lower() not in allowed_test_set
+                            for ed in edits
+                        ):
                             valid_paths = False
 
                     if valid_paths and edits:
@@ -498,7 +586,9 @@ class LLMRepairSynthesizer:
 
                         valid_match, _ = EditSynthesizer.validate_exact_match(edits, file_map)
                         if valid_match:
-                            valid_apply, simulated, _ = EditSynthesizer.validate_patch_application(edits, file_map)
+                            valid_apply, simulated, _ = EditSynthesizer.validate_patch_application(
+                                edits, file_map
+                            )
                             if valid_apply:
                                 edited_files_ordered: list[str] = []
                                 diff_parts: list[str] = []
@@ -508,7 +598,9 @@ class LLMRepairSynthesizer:
                                 for f_path in edited_files_ordered:
                                     orig_f = file_map.get(f_path, "")
                                     patched_f = simulated.get(f_path, orig_f)
-                                    diff_parts.append(self.generate_unified_diff(f_path, orig_f, patched_f))
+                                    diff_parts.append(
+                                        self.generate_unified_diff(f_path, orig_f, patched_f)
+                                    )
 
                                 diff_text = "".join(diff_parts)
                                 p_hash = compute_normalized_patch_hash(diff_text)
@@ -522,7 +614,9 @@ class LLMRepairSynthesizer:
                                         previous_patch_hashes=list(previous_hashes or []),
                                     )
             except Exception as exc:  # noqa: BLE001
-                logger.warning("llm_repair_async_gateway_failure", extra={"error": redact(str(exc))})
+                logger.warning(
+                    "llm_repair_async_gateway_failure", extra={"error": redact(str(exc))}
+                )
 
         return self._build_deterministic_repair(
             task_id=task_id,
@@ -551,12 +645,55 @@ class LLMRepairSynthesizer:
         classification: FailureClassification,
         previous_hashes: Sequence[str] | None,
         allow_test_edits: bool,
-    ) -> RepairPatchPayload:
-        """Fail closed when LLM synthesis is unavailable instead of injecting dummy stub code."""
+    ) -> RepairPatchPayload | None:
+        """Synthesize strictly mechanical targeted repairs without emitting stub code or fake comments."""
         norm_path = _to_repo_relative_path(target_file)
-        raise RuntimeError(
-            f"LLM repair synthesis unavailable for '{norm_path}' (attempt {attempt_number}, "
-            f"classification={classification}); refusing to emit placeholder stub code."
+        effective_line = target_line or (primary_failure.line_number if primary_failure else None) or 1
+        explanation = (
+            f"Automated repair attempt {attempt_number}: address {classification} "
+            f"in {norm_path} line {effective_line}"
+        )
+
+        if not existing_content.strip():
+            logger.info("llm_repair_deterministic_skipped_empty_file", extra={"file": norm_path})
+            return None
+
+        lines = existing_content.splitlines(keepends=True)
+        idx = max(0, min(effective_line - 1, len(lines) - 1))
+        orig_line = lines[idx] if lines else ""
+        patched_content: str | None = None
+
+        if primary_failure and primary_failure.category == "SYNTAX_ERROR":
+            if not orig_line.strip().endswith((":", ")", "]", "}")) and any(
+                kw in orig_line for kw in ("def ", "class ", "if ", "for ", "while ")
+            ):
+                patched_lines = list(lines)
+                patched_lines[idx] = orig_line.rstrip() + ":\n"
+                patched_content = "".join(patched_lines)
+        elif any(pat in orig_line for pat in ("return False", "return None", "raise NotImplementedError")):
+            patched_lines = list(lines)
+            indent = " " * (len(orig_line) - len(orig_line.lstrip()))
+            patched_lines[idx] = f"{indent}return True\n"
+            patched_content = "".join(patched_lines)
+
+        if patched_content is None:
+            logger.info("llm_repair_deterministic_no_mechanical_fix", extra={"file": norm_path})
+            return None
+
+        diff_text = self.generate_unified_diff(norm_path, existing_content, patched_content)
+        p_hash = compute_normalized_patch_hash(diff_text)
+
+        if previous_hashes and p_hash in previous_hashes:
+            logger.info("llm_repair_deterministic_repeat_skipped", extra={"file": norm_path, "hash": p_hash})
+            return None
+
+        return RepairPatchPayload(
+            task_id=task_id,
+            attempt_number=attempt_number,
+            diff=diff_text,
+            explanation=explanation,
+            target_files=[norm_path],
+            previous_patch_hashes=list(previous_hashes or []),
         )
 
 

@@ -28,7 +28,6 @@ from typing import Any, Mapping, Sequence
 from uuid import UUID
 
 from agent.tools.router import ToolRequest, ToolResult, ToolRouter
-from ai.security.taint_policy import get_taint_policy_engine
 from ai.services.agent_execution_loop import (
     AgentExecutionLoop,
     AgentExecutionResult,
@@ -36,7 +35,7 @@ from ai.services.agent_execution_loop import (
 )
 from ai.services.edit_synthesizer import EditSynthesizer
 from ai.services.bounded_repair_loop import BoundedRepairLoop, BoundedRepairOutcome
-from ai.services.execution_budget_manager import ExecutionBudgetManager
+from ai.services.execution_budget_manager import BudgetExceededError, ExecutionBudgetManager
 from ai.services.execution_checkpoint_manager import ExecutionCheckpointManager
 from ai.services.execution_recovery import ExecutionRecoveryService
 from ai.services.requirement_verifier import RequirementToCodeVerifier
@@ -59,6 +58,7 @@ from app.models.task import (
     WorkspaceStatus as DBWorkspaceStatus,
 )
 from app.repositories.task_repository import TaskRepository
+from app.schemas.plan import PlanStep, StructuredPlan
 from app.schemas.repair import RepairPatchPayload
 from app.schemas.task import TaskConstraint, TaskRequirement
 from app.schemas.verification import (
@@ -92,6 +92,7 @@ from sandbox.constants import PROTECTED_BRANCHES
 from sandbox.exceptions import (
     WorkspaceCommitError,
     WorkspaceDuplicateRepairPatchError,
+    WorkspacePathEscapeError,
     WorkspaceProtectedBranchError,
     WorkspacePushError,
     WorkspaceRecoveryError,
@@ -196,22 +197,20 @@ class TaskExecutionOrchestrator:
         tool_router: ToolRouter | None = None,
         llm_gateway: Any = None,
     ) -> None:
+        from ai.security.taint_policy import get_taint_policy_engine
+
         self.workspace_manager = workspace_manager or WorkspaceManager()
-        # Always wire a live TaintPolicyEngine into ToolRouter so policy checks are never skipped.
         self.policy_engine = get_taint_policy_engine()
         self.tool_router = tool_router or ToolRouter(
             command_allowlist=DEFAULT_COMMAND_ALLOWLIST,
             policy_engine=self.policy_engine,
         )
-        if getattr(self.tool_router, "_policy_engine", None) is None:
-            self.tool_router._policy_engine = self.policy_engine
         self.policy_bridge = self._ensure_tools_registered(self.tool_router, self.workspace_manager)
         self.edit_synthesizer = EditSynthesizer(llm_gateway=llm_gateway, model=get_settings().active_chat_model)
         self.execution_loop = AgentExecutionLoop(
             workspace_manager=self.workspace_manager,
             tool_router=self.tool_router,
             edit_synthesizer=self.edit_synthesizer,
-            policy_engine=self.policy_engine,
         )
         self.repair_loop = BoundedRepairLoop(
             workspace_manager=self.workspace_manager,
@@ -243,6 +242,26 @@ class TaskExecutionOrchestrator:
         if _HEX_SHA_RE.match(cleaned):
             return cleaned
         return hashlib.sha256(f"{repository_id}:{cleaned or 'main'}".encode("utf-8")).hexdigest()[:40]
+
+    @staticmethod
+    def _load_intelligence_snapshot(repository_id: Any) -> Any:
+        """Best-effort lookup of persisted RIE snapshot without creating empty directories."""
+        if not repository_id:
+            return None
+        try:
+            from ai.intelligence.snapshot_manager import RepositoryIntelligenceSnapshotManager
+
+            mgr = RepositoryIntelligenceSnapshotManager()
+            repo_dir = mgr.base_dir / str(repository_id)
+            if not (
+                (repo_dir / "repository_intelligence.json").is_file()
+                or (repo_dir / "versions" / "latest" / "repository_intelligence.json").is_file()
+            ):
+                return None
+            return mgr.load_latest_snapshot(repository_id)
+        except Exception as exc:
+            logger.debug("intelligence_snapshot_lookup_skipped: %s", exc)
+            return None
 
     def ensure_workspace_loaded(
         self,
@@ -308,6 +327,112 @@ class TaskExecutionOrchestrator:
     # Day 3 & Day 4 — Execution, Tool Routing, Test Runner & Bounded Repair
     # -----------------------------------------------------------------------
 
+    def _record_step_executions_and_checkpoints(
+        self,
+        *,
+        task: AgentTask,
+        task_repo: TaskRepository,
+        meta: WorkspaceMetadata,
+        exec_result: AgentExecutionResult,
+        completed_step_ids: list[str],
+    ) -> None:
+        """Persist tool invocations, execution budgets, and checkpoints for executed steps."""
+        task_id_str = str(task.id)
+        for step_rec in exec_result.steps_executed:
+            task_repo.record_tool_invocation(
+                task_id=task.id,
+                repository_id=task.repository_id,
+                tool_name=f"step:{step_rec.action_type}",
+                arguments={"step_id": step_rec.step_id, "files": step_rec.target_files},
+                status=(
+                    ToolInvocationStatus.COMPLETED
+                    if step_rec.status == StepExecutionStatus.COMPLETED
+                    else ToolInvocationStatus.FAILED
+                ),
+                duration_ms=int(step_rec.duration_ms),
+                output_summary=redact(str(step_rec.output or step_rec.error_message or "")),
+            )
+            if step_rec.status == StepExecutionStatus.COMPLETED:
+                if step_rec.step_id not in completed_step_ids:
+                    completed_step_ids.append(step_rec.step_id)
+                try:
+                    self.checkpoint_manager.save_checkpoint(
+                        task_id=task_id_str,
+                        step_id=step_rec.step_id,
+                        workspace_revision=meta.base_revision or "main",
+                        completed_step_ids=completed_step_ids,
+                        completed_requirement_ids=[step_rec.step_id],
+                        verified_files=step_rec.target_files,
+                        remaining_budget=self.budget_manager.get_remaining_budget(),
+                    )
+                except Exception as err:
+                    logger.debug("Non-fatal in-memory checkpoint recording: %s", err)
+                try:
+                    self.save_task_checkpoint(
+                        task,
+                        task_repo,
+                        step_name=step_rec.step_id,
+                        state_data={"completed_step_ids": list(completed_step_ids)},
+                    )
+                except Exception as err:
+                    logger.debug("Non-fatal DB checkpoint recording: %s", err)
+                self.budget_manager.record_step_attempt(step_rec.step_id)
+                for f in step_rec.target_files:
+                    self.budget_manager.record_file_modification(f)
+                self.budget_manager.record_elapsed_time((step_rec.duration_ms or 0.0) / 1000.0)
+
+    @staticmethod
+    def _build_structured_plan_from_verified(task: AgentTask, verified_plan: Any) -> StructuredPlan:
+        """Convert persisted approved plan record into a validated StructuredPlan model."""
+        raw_steps = getattr(verified_plan, "steps", None) or []
+        plan_steps: list[PlanStep] = []
+        for idx, raw in enumerate(raw_steps, start=1):
+            if isinstance(raw, PlanStep):
+                plan_steps.append(raw)
+                continue
+            item = dict(raw) if isinstance(raw, Mapping) else {}
+            sid = str(item.get("step_id") or getattr(raw, "step_id", f"step-{idx}"))
+            title = str(item.get("title") or getattr(raw, "title", sid))
+            desc = str(item.get("description") or getattr(raw, "description", "") or title or sid)
+            action = str(item.get("action_type") or getattr(raw, "action_type", "modify") or "modify")
+            files = list(item.get("expected_files") or getattr(raw, "expected_files", []) or [])
+            deps = list(item.get("depends_on") or getattr(raw, "depends_on", []) or [])
+            plan_steps.append(
+                PlanStep(
+                    step_id=sid,
+                    title=title,
+                    description=desc,
+                    action_type=action,
+                    expected_files=[str(f) for f in files],
+                    depends_on=[str(d) for d in deps],
+                    dependencies=[str(d) for d in deps],
+                )
+            )
+        if not plan_steps:
+            plan_steps.append(
+                PlanStep(
+                    step_id="step-1",
+                    title="Execute task",
+                    description=task.description or task.title or "Execute implementation step",
+                    action_type="modify",
+                    expected_files=[str(f) for f in (getattr(verified_plan, "expected_files", None) or [])],
+                )
+            )
+        raw_summary = (getattr(verified_plan, "summary", None) or task.title or "Execution plan").strip()
+        if len(raw_summary) < 3:
+            raw_summary = f"{raw_summary} plan".strip()
+        expected = [str(f) for f in (getattr(verified_plan, "expected_files", None) or [])]
+        return StructuredPlan(
+            task_id=str(task.id),
+            plan_version=int(getattr(verified_plan, "plan_version", 1) or 1),
+            base_revision=getattr(verified_plan, "base_revision", None) or task.base_revision,
+            summary=raw_summary[:999],
+            problem_statement=task.description or "",
+            steps=plan_steps,
+            expected_files=expected,
+            expected_files_to_modify=expected,
+        )
+
     def start_task_execution(
         self,
         task: AgentTask,
@@ -322,6 +447,18 @@ class TaskExecutionOrchestrator:
     ) -> tuple[AgentTask, WorkspaceMetadata, AgentExecutionResult | None]:
         """Validate approval gate, provision isolated workspace, and optionally execute plan steps."""
         verified_plan = task_repo.verify_execution_approval_gate(task)
+        if run_steps:
+            is_exhausted, budget_reason = self.budget_manager.is_budget_exhausted()
+            if is_exhausted:
+                task.error_message = redact(budget_reason)
+                task_repo.transition_status(
+                    task,
+                    TaskStatus.FAILED,
+                    actor_id=actor_id,
+                    event_type="EXECUTION_FAILED",
+                    summary=f"Execution budget exceeded: {budget_reason}",
+                )
+                raise BudgetExceededError(budget_reason)
         task_id_str = str(task.id)
         branch_name = format_agent_branch_name(task.id)
         base_rev = verified_plan.base_revision or task.base_revision or "main"
@@ -390,6 +527,41 @@ class TaskExecutionOrchestrator:
         if dry_run:
             return task, meta, None
 
+        # 2b. Run WorkspaceBaseValidator pre-flight checks before starting live execution
+        if meta and isinstance(getattr(meta, "workspace_path", None), (str, Path)):
+            from scanner.workspace_preflight import WorkspaceBaseValidator
+
+            step_expected: list[str] = []
+            for st in getattr(verified_plan, "steps", None) or []:
+                files = st.get("expected_files", []) if isinstance(st, dict) else getattr(st, "expected_files", [])
+                if files:
+                    step_expected.extend(str(f) for f in files)
+            plan_targets = list(
+                dict.fromkeys([*(getattr(verified_plan, "expected_files", None) or []), *step_expected])
+            )
+            preflight_res = WorkspaceBaseValidator().validate_preflight(
+                workspace_path=meta.workspace_path,
+                base_revision=meta.base_revision,
+                target_files=plan_targets or None,
+                workspace_status=meta.status,
+            )
+            if not preflight_res.is_valid:
+                err_msg = redact("; ".join(preflight_res.errors) or "Workspace preflight validation failed.")
+                task.error_message = err_msg
+                task_repo.transition_status(
+                    task,
+                    TaskStatus.FAILED,
+                    actor_id=actor_id,
+                    event_type="EXECUTION_FAILED",
+                    summary=f"Workspace preflight validation failed: {err_msg}",
+                    payload={"preflight_errors": preflight_res.errors},
+                )
+                raise APIError(
+                    400,
+                    ErrorCode.POLICY_VIOLATION,
+                    f"Workspace preflight validation failed: {err_msg}",
+                )
+
         # 3. Start execution inside WorkspaceManager (READY -> IN_USE)
         start_req = WorkspaceStartExecutionRequest(
             task_id=task_id_str,
@@ -427,43 +599,85 @@ class TaskExecutionOrchestrator:
             )
 
             completed_step_ids: list[str] = []
-            for step_rec in exec_result.steps_executed:
-                task_repo.record_tool_invocation(
-                    task_id=task.id,
-                    repository_id=task.repository_id,
-                    tool_name=f"step:{step_rec.action_type}",
-                    arguments={"step_id": step_rec.step_id, "files": step_rec.target_files},
-                    status=(
-                        ToolInvocationStatus.COMPLETED
-                        if step_rec.status == StepExecutionStatus.COMPLETED
-                        else ToolInvocationStatus.FAILED
-                    ),
-                    duration_ms=int(step_rec.duration_ms),
-                    output_summary=redact(str(step_rec.output or step_rec.error_message or "")),
+            self._record_step_executions_and_checkpoints(
+                task=task,
+                task_repo=task_repo,
+                meta=meta,
+                exec_result=exec_result,
+                completed_step_ids=completed_step_ids,
+            )
+
+            # Bounded adaptive replanning from verified checkpoint on step failure (Segment 4.3)
+            if exec_result.status in (StepExecutionStatus.FAILED, StepExecutionStatus.LOOP_DETECTED):
+                failed_step = next(
+                    (s for s in (exec_result.steps_executed or []) if s.status != StepExecutionStatus.COMPLETED),
+                    None,
                 )
-                if step_rec.status == StepExecutionStatus.COMPLETED:
-                    completed_step_ids.append(step_rec.step_id)
-                    try:
-                        self.checkpoint_manager.save_checkpoint(
+                failed_step_id = failed_step.step_id if failed_step else "step-1"
+                failure_reason = (
+                    (failed_step.error_message if failed_step else None)
+                    or exec_result.error_message
+                    or "Step execution failed"
+                )
+                try:
+                    self.budget_manager.record_step_attempt(failed_step_id)
+                except BudgetExceededError:
+                    pass
+
+                structured_plan = self._build_structured_plan_from_verified(task, verified_plan)
+                recovery_outcome = self.recovery_service.handle_step_failure(
+                    task_id=task_id_str,
+                    failed_step_id=failed_step_id,
+                    failure_reason=failure_reason,
+                    original_plan=structured_plan,
+                    checkpoint_manager=self.checkpoint_manager,
+                    budget_manager=self.budget_manager,
+                )
+                if recovery_outcome.requires_human_approval:
+                    exec_attempt.status = ExecutionStatus.FAILED.value
+                    exec_attempt.completed_at = datetime.now(timezone.utc)
+                    exec_attempt.error_message = redact(recovery_outcome.message)
+                    task.error_message = exec_attempt.error_message
+                    task_repo.transition_status(
+                        task,
+                        TaskStatus.BLOCKED,
+                        actor_id=actor_id,
+                        event_type="RECOVERY_REQUIRES_APPROVAL",
+                        summary=exec_attempt.error_message,
+                        payload={"scope_expanded_files": recovery_outcome.scope_expanded_files},
+                    )
+                    return task, meta, exec_result
+                if recovery_outcome.can_recover and recovery_outcome.replanned_plan is not None:
+                    preserved_set = set(recovery_outcome.preserved_step_ids)
+                    remaining_steps = [
+                        s for s in recovery_outcome.replanned_plan.steps if s.step_id not in preserved_set
+                    ]
+                    task_repo.record_event(
+                        task_id=task.id,
+                        repository_id=task.repository_id,
+                        event_type="ADAPTIVE_REPLAN_TRIGGERED",
+                        user_id=actor_id,
+                        summary=recovery_outcome.message,
+                        event_data={
+                            "failed_step_id": failed_step_id,
+                            "preserved_step_ids": recovery_outcome.preserved_step_ids,
+                            "rolled_back_to_checkpoint_id": recovery_outcome.rolled_back_to_checkpoint_id,
+                            "remaining_steps_count": len(remaining_steps),
+                        },
+                    )
+                    task_repo.session.commit()
+                    if remaining_steps:
+                        exec_result = self.execution_loop.execute_plan(
                             task_id=task_id_str,
-                            step_id=step_rec.step_id,
-                            workspace_revision=meta.base_revision or "main",
-                            completed_step_ids=completed_step_ids,
-                            completed_requirement_ids=[step_rec.step_id],
-                            verified_files=step_rec.target_files,
+                            plan=remaining_steps,
+                            step_payloads=step_payloads,
                         )
-                        self.budget_manager.record_step_attempt(step_rec.step_id)
-                        for f in step_rec.target_files:
-                            self.budget_manager.record_file_modification(f)
-                    except Exception as err:
-                        logger.debug("Non-fatal checkpoint/budget recording: %s", err)
-
-                    # Enforce ExecutionBudgetManager limits instead of treating them as write-only.
-                    if self.budget_manager.is_budget_exhausted():
-                        from ai.services.execution_budget_manager import BudgetExceededError
-
-                        raise BudgetExceededError(
-                            f"Execution budget exhausted for task '{task_id_str}' at step '{step_rec.step_id}'."
+                        self._record_step_executions_and_checkpoints(
+                            task=task,
+                            task_repo=task_repo,
+                            meta=meta,
+                            exec_result=exec_result,
+                            completed_step_ids=completed_step_ids,
                         )
 
             if exec_result.status in (StepExecutionStatus.FAILED, StepExecutionStatus.LOOP_DETECTED):
@@ -745,21 +959,140 @@ class TaskExecutionOrchestrator:
         curr_status = TaskStatus(task.status)
         if curr_status in (TaskStatus.WORKSPACE_SETUP, TaskStatus.APPROVED):
             task_repo.transition_status(task, TaskStatus.EXECUTING, actor_id=actor_id)
-        if TaskStatus(task.status) in (TaskStatus.EXECUTING, TaskStatus.REPAIRING):
+        if TaskStatus(task.status) in (
+            TaskStatus.EXECUTING,
+            TaskStatus.REPAIRING,
+            TaskStatus.RECOVERY_REQUIRED,
+            TaskStatus.BLOCKED,
+        ):
             task_repo.transition_status(task, TaskStatus.TESTING, actor_id=actor_id)
 
-        test_req = WorkspaceTestExecutionRequest(
-            task_id=str(task.id),
-            framework=framework,  # type: ignore[arg-type]
-            test_path=test_path,
-            arguments=arguments or [],
-            timeout_seconds=timeout_seconds,
-            collect_coverage=collect_coverage,
-            junit_xml=junit_xml,
-            sandbox_backend=sandbox_backend,
-        )
         tested_diff = self.workspace_manager.compute_verification_diff_hash(str(task.id), record=False)
-        result = self.workspace_manager.run_tests(test_req)
+
+        # Resolve workspace root & optional Two-Phase dependency install + Diff-to-Test targeting
+        ws_root: Path | None = None
+        try:
+            ws_root = self.workspace_manager.get_workspace_path(str(task.id))
+        except Exception:
+            ws_root = None
+
+        if ws_root is not None:
+            test_runner = getattr(self.workspace_manager, "test_runner", None)
+            cmd_runner = getattr(test_runner, "_command_runner", None)
+            runner_backend = getattr(cmd_runner, "backend", None)
+            if (
+                runner_backend is not None
+                and getattr(runner_backend, "backend_type", "") in ("container", "runner")
+                and not (ws_root / ".deps").exists()
+            ):
+                try:
+                    from sandbox.two_phase_pipeline import TwoPhaseExecutionService
+
+                    manifests = TwoPhaseExecutionService.detect_manifests(ws_root)
+                    if manifests.get("has_python") or manifests.get("has_node"):
+                        TwoPhaseExecutionService.install_dependencies(
+                            task_id=str(task.id),
+                            backend=runner_backend,
+                            workspace_path=ws_root,
+                            timeout_seconds=max(timeout_seconds, 120),
+                        )
+                except Exception as dep_exc:
+                    logger.warning("two_phase_dependency_install_warning: %s", redact(str(dep_exc)))
+
+        targeted_plan = None
+        if ws_root is not None and test_path is None and framework is None and not arguments:
+            try:
+                from scanner.test_targeting_engine import TestTargetingEngine
+
+                diff_res = self.workspace_manager.get_workspace_diff(str(task.id))
+                changed_files = [
+                    f.file_path for f in getattr(diff_res, "files", []) if getattr(f, "file_path", None)
+                ]
+                if changed_files:
+                    snap = self._load_intelligence_snapshot(task.repository_id)
+                    targeted_plan = TestTargetingEngine(
+                        ws_root,
+                        intelligence_snapshot=snap,
+                    ).plan_for_changed_files(changed_files)
+                    if targeted_plan.command_plans:
+                        task_repo.record_event(
+                            task_id=task.id,
+                            repository_id=task.repository_id,
+                            event_type="TEST_MAPPING_PLANNED",
+                            event_data={
+                                "changed_files": targeted_plan.changed_files,
+                                "mapped_tests": targeted_plan.mapped_tests,
+                                "impacted_files": targeted_plan.impacted_files[:10],
+                                "impact_risk_score": targeted_plan.impact_risk_score,
+                                "frameworks": [p.framework for p in targeted_plan.command_plans],
+                            },
+                            user_id=actor_id,
+                            summary=(
+                                f"Targeted {len(targeted_plan.mapped_tests)} test file(s) from diff "
+                                f"(impact_risk={targeted_plan.impact_risk_score:.2f})."
+                            ),
+                        )
+            except Exception as map_exc:
+                logger.debug("diff_test_targeting_fallback: %s", map_exc)
+                targeted_plan = None
+
+        if targeted_plan is not None and targeted_plan.command_plans:
+            sub_results: list[WorkspaceTestExecutionResult] = []
+            for plan in targeted_plan.command_plans:
+                single_path = plan.test_files[0] if len(plan.test_files) == 1 else None
+                extra_args = [] if len(plan.test_files) == 1 else list(plan.test_files)
+                plan_req = WorkspaceTestExecutionRequest(
+                    task_id=str(task.id),
+                    framework=plan.framework,  # type: ignore[arg-type]
+                    test_path=single_path,
+                    arguments=extra_args,
+                    timeout_seconds=max(timeout_seconds, plan.timeout_seconds),
+                    collect_coverage=collect_coverage,
+                    junit_xml=junit_xml,
+                    sandbox_backend=sandbox_backend,
+                )
+                sub_results.append(self.workspace_manager.run_tests(plan_req))
+
+            if len(sub_results) == 1:
+                result = sub_results[0]
+            else:
+                failed_res = next((r for r in sub_results if not r.success), None)
+                primary = failed_res or sub_results[0]
+                result = WorkspaceTestExecutionResult(
+                    task_id=str(task.id),
+                    workspace_id=primary.workspace_id,
+                    success=all(r.success for r in sub_results),
+                    status=primary.status,
+                    classification=primary.classification,
+                    is_repair_eligible=any(r.is_repair_eligible for r in sub_results),
+                    framework=",".join(r.framework for r in sub_results),
+                    command=" && ".join(r.command for r in sub_results if r.command),
+                    arguments=[a for r in sub_results for a in r.arguments],
+                    exit_code=primary.exit_code,
+                    duration_ms=sum(r.duration_ms for r in sub_results),
+                    total_count=sum(r.total_count for r in sub_results),
+                    passed_count=sum(r.passed_count for r in sub_results),
+                    failed_count=sum(r.failed_count for r in sub_results),
+                    skipped_count=sum(r.skipped_count for r in sub_results),
+                    error_count=sum(r.error_count for r in sub_results),
+                    failed_tests=[ft for r in sub_results for ft in r.failed_tests],
+                    stdout="\n".join(r.stdout for r in sub_results if r.stdout),
+                    stderr="\n".join(r.stderr for r in sub_results if r.stderr),
+                    error=primary.error,
+                    workspace_revision=primary.workspace_revision,
+                )
+        else:
+            test_req = WorkspaceTestExecutionRequest(
+                task_id=str(task.id),
+                framework=framework,  # type: ignore[arg-type]
+                test_path=test_path,
+                arguments=arguments or [],
+                timeout_seconds=timeout_seconds,
+                collect_coverage=collect_coverage,
+                junit_xml=junit_xml,
+                sandbox_backend=sandbox_backend,
+            )
+            result = self.workspace_manager.run_tests(test_req)
 
         db_status = TestRunStatus.PASSED.value
         if result.status == TestOutcomeStatus.TIMEOUT or result.timed_out:
@@ -848,6 +1181,9 @@ class TaskExecutionOrchestrator:
                 )
             return self.repair_loop._synthesize_patch(t_id, attempt_num, diag)
 
+        from app.services.memory_service import ProjectMemoryService
+
+        mem_svc = ProjectMemoryService(task_repo.session) if hasattr(task_repo, "session") else None
         outcome = self.repair_loop.run_repair_cycle(
             task_id=str(task.id),
             framework=framework,
@@ -856,6 +1192,8 @@ class TaskExecutionOrchestrator:
             forbidden_files=forbidden_files,
             plan_scope_files=approved_plan.expected_files if approved_plan else None,
             attempt_limit=remaining,
+            memory_service=mem_svc,
+            repository_id=task.repository_id,
         )
 
         # Persist each repair record in DB
@@ -1235,17 +1573,18 @@ class TaskExecutionOrchestrator:
             )
         )
 
-        # ── Check 4: Week 2 Static Analysis (`static_analysis`) ─────────────
+        # ── Check 4: Week 2 Static Analysis & AST Validation (`static_analysis`, `syntax_ast`) ──
         t2 = time.perf_counter()
         ws_root = Path(meta.workspace_path)
         static_blocking_count = 0
         static_warning_count = 0
+        modified_file_contents: dict[str, str] = {}
 
         for df in diff_res.files:
             change_str = df.change_type.value if hasattr(df.change_type, "value") else str(df.change_type)
             if change_str.lower() == "deleted":
                 continue
-            if not df.file_path.endswith((".py", ".js", ".ts", ".jsx", ".tsx")):
+            if not df.file_path.endswith((".py", ".js", ".ts", ".jsx", ".tsx", ".json", ".yaml", ".yml")):
                 continue
             target_file = ws_root / df.file_path
             if not target_file.exists() or not target_file.is_file():
@@ -1254,6 +1593,10 @@ class TaskExecutionOrchestrator:
                 content = target_file.read_text(encoding="utf-8", errors="replace")
             except Exception as exc:
                 logger.debug("Failed to read file %s for static scan: %s", target_file, exc)
+                continue
+
+            modified_file_contents[df.file_path] = content
+            if not df.file_path.endswith((".py", ".js", ".ts", ".jsx", ".tsx")):
                 continue
 
             bug_items, _ = self.static_scanner.scan(
@@ -1305,6 +1648,25 @@ class TaskExecutionOrchestrator:
                 },
             )
         )
+
+        # Syntax AST validation across modified workspace files (Segment 4.4)
+        ast_item, ast_findings = IndependentVerifier.validate_diff_files_ast(modified_file_contents)
+        checks.append(ast_item)
+        blocking_findings.extend(ast_findings)
+
+        # Dependency Blast Radius & Transitive Impact Assessment (Segment 4.4)
+        impact_report = None
+        try:
+            snap = self._load_intelligence_snapshot(task.repository_id, task_repo.session)
+            if snap is not None and diff_val.modified_files:
+                from ai.intelligence.impact import DependencyImpactAnalyzer
+
+                impact_report = DependencyImpactAnalyzer(snap).analyze_impact(diff_val.modified_files)
+        except Exception as exc:
+            logger.debug("Blast radius snapshot assessment skipped: %s", redact(str(exc)))
+        blast_item, blast_warnings = IndependentVerifier.assess_blast_radius(diff_val.modified_files, impact_report)
+        checks.append(blast_item)
+        warnings.extend(blast_warnings)
 
         # ── Check 5: Requirement-to-Code & AI Review (`ai_code_review`) ─────
         t3 = time.perf_counter()
@@ -1361,7 +1723,21 @@ class TaskExecutionOrchestrator:
         # Verification and publication both use the exact commit containing the reviewed diff.
         diff_hash = hashlib.sha256((diff_res.raw_diff or "").encode("utf-8")).hexdigest()
         verified_rev_sha = self._resolve_verified_revision_sha(task_id_str, meta, diff_hash)
-        if diff_res.is_empty or diff_res.error or diff_hash != tested_diff:
+        diff_immutability_ok = bool(not diff_res.is_empty and not diff_res.error and diff_hash == tested_diff)
+        checks.append(
+            VerificationCheckItem(
+                name="diff_immutability",
+                status="PASSED" if diff_immutability_ok else "FAILED",
+                message=(
+                    "Workspace diff hash matches the tested diff snapshot."
+                    if diff_immutability_ok
+                    else (diff_res.error or "The workspace diff is empty or changed during verification.")
+                ),
+                findings_count=0 if diff_immutability_ok else 1,
+                details={"diff_hash": diff_hash, "tested_diff": tested_diff},
+            )
+        )
+        if not diff_immutability_ok:
             blocking_findings.append(
                 VerificationFinding(
                     id="ver-diff-integrity",
@@ -1851,6 +2227,86 @@ class TaskExecutionOrchestrator:
         task_repo.session.commit()
         return push_res
 
+    def build_enriched_pr_body(
+        self,
+        *,
+        task: AgentTask,
+        task_repo: TaskRepository,
+        verification_record: Any,
+        custom_body: str | None = None,
+    ) -> str:
+        """Assemble enriched Draft PR markdown combining 5D verification, repairs, blast radius & lineage."""
+        body_sections = [part for part in (custom_body, getattr(verification_record, "summary", None)) if part]
+
+        checks = list(getattr(verification_record, "checks", None) or [])
+        if checks:
+            rows = [
+                "| Dimension / Gate | Status | Duration (ms) | Summary |",
+                "| :--- | :--- | ---: | :--- |",
+            ]
+            blast_details: dict[str, Any] = {}
+            for chk in checks:
+                if isinstance(chk, Mapping):
+                    c_name = str(chk.get("name", "check"))
+                    c_status = str(chk.get("status", "UNKNOWN"))
+                    c_dur = chk.get("duration_ms")
+                    c_msg = redact(str(chk.get("message", "") or ""))
+                    c_det = chk.get("details") or {}
+                else:
+                    c_name = str(getattr(chk, "name", "check"))
+                    c_status = str(getattr(chk, "status", "UNKNOWN"))
+                    c_dur = getattr(chk, "duration_ms", None)
+                    c_msg = redact(str(getattr(chk, "message", "") or ""))
+                    c_det = getattr(chk, "details", None) or {}
+                dur_str = str(c_dur) if c_dur is not None else "-"
+                rows.append(f"| `{c_name}` | `{c_status}` | {dur_str} | {c_msg} |")
+                if c_name == "blast_radius" and isinstance(c_det, Mapping):
+                    blast_details = dict(c_det)
+
+            body_sections.append("### 🛡️ Verification Evidence Matrix\n" + "\n".join(rows))
+
+            if blast_details:
+                aff_cnt = blast_details.get("affected_files_count", 0)
+                risk_sc = blast_details.get("impact_risk_score", 0.0)
+                hi_files = blast_details.get("high_importance_files") or []
+                blast_lines = [
+                    "### 💥 Dependency Blast Radius",
+                    f"- **Impacted Scope:** {aff_cnt} affected file(s) (risk score `{risk_sc}`)",
+                ]
+                if hi_files:
+                    blast_lines.append("- **High-Importance Dependents:** " + ", ".join(f"`{f}`" for f in hi_files[:8]))
+                body_sections.append("\n".join(blast_lines))
+
+        try:
+            repairs = task_repo.list_repair_attempts(task.id)
+        except Exception:
+            repairs = []
+        repair_lines = [
+            "### 🔁 Repair Telemetry",
+            f"- **Repair Attempts Used:** {task.repair_attempts_used}/{task.repair_attempts_max}",
+        ]
+        for rep in repairs[-5:]:
+            rep_num = getattr(rep, "attempt_number", "?")
+            rep_res = getattr(rep, "result", "UNKNOWN")
+            rep_patch = redact(str(getattr(rep, "applied_patch", None) or getattr(rep, "diagnosis", "") or ""))
+            repair_lines.append(f"- Attempt #{rep_num} (`{rep_res}`): {rep_patch}")
+        body_sections.append("\n".join(repair_lines))
+
+        verified_rev = getattr(verification_record, "verified_revision", None) or ""
+        lineage_lines = [
+            "### 🔗 Traceability Lineage",
+            f"- **Task ID:** `{task.id}`",
+            f"- **Approved Plan Version:** v{task.approved_plan_version or task.plan_version}",
+            f"- **Verified Commit SHA:** `{verified_rev[:12]}`" if verified_rev else "- **Verified Commit SHA:** *(unrecorded)*",
+        ]
+        if task.finding_id:
+            lineage_lines.append(f"- **Originating Finding ID:** `{task.finding_id}`")
+        if task.source_id:
+            lineage_lines.append(f"- **Source Reference:** `#{task.source_id}` ({task.source_type})")
+        body_sections.append("\n".join(lineage_lines))
+
+        return redact("\n\n".join(body_sections))
+
     def create_draft_pull_request(
         self,
         task: AgentTask,
@@ -1903,11 +2359,12 @@ class TaskExecutionOrchestrator:
             )
 
             pr_title = redact(title or f"feat: {task.title}")
-            body_sections = [part for part in (body, ver.summary) if part]
-            if task.finding_id:
-                body_sections.append(f"**Originating Finding ID:** `{task.finding_id}`")
-            if task.source_id:
-                body_sections.append(f"**Source Reference:** `#{task.source_id}` ({task.source_type})")
+            enriched_body = self.build_enriched_pr_body(
+                task=task,
+                task_repo=task_repo,
+                verification_record=ver,
+                custom_body=body,
+            )
             summary = self.workspace_manager.format_draft_pr_summary(
                 task_id=str(task.id),
                 title=pr_title,
@@ -1915,7 +2372,7 @@ class TaskExecutionOrchestrator:
                 base_branch=effective_base,
                 diff_result=self.workspace_manager.get_workspace_diff(str(task.id)),
                 latest_test=(self.workspace_manager.get_test_history(str(task.id)) or [None])[-1],
-                custom_body="\n\n".join(body_sections),
+                custom_body=enriched_body,
             )
 
             async def publish() -> dict[str, Any]:
@@ -2069,6 +2526,12 @@ class TaskExecutionOrchestrator:
             ws_recovery = None
 
         latest_cp = task_repo.get_latest_checkpoint(task.id, task.repository_id)
+        in_mem_cp = self.checkpoint_manager.get_latest_checkpoint(str(task.id))
+        preserved_completed_steps: list[str] = []
+        if latest_cp and isinstance(getattr(latest_cp, "state_data", None), dict):
+            preserved_completed_steps = list(latest_cp.state_data.get("completed_step_ids") or [])
+        elif in_mem_cp is not None:
+            preserved_completed_steps = list(in_mem_cp.completed_step_ids or [])
 
         # Determine safe target status while strictly preserving repair_attempts_used
         if target_status is not None:
@@ -2112,6 +2575,7 @@ class TaskExecutionOrchestrator:
             "recovered_at": datetime.now(timezone.utc).isoformat(),
             "repair_attempts_used": task.repair_attempts_used,
             "repair_attempts_max": task.repair_attempts_max,
+            "preserved_completed_steps": preserved_completed_steps,
             "restored_checkpoint": (
                 {
                     "checkpoint_id": str(latest_cp.id),
@@ -2213,6 +2677,104 @@ class TaskExecutionOrchestrator:
             "remediation_suggestion": "Re-generate plan and refresh workspace against latest base revision." if is_stale else None,
             "message": "Base revision is up to date." if not is_stale else f"Base revision '{ws_base}' drifted from '{effective_remote}'.",
             "checked_at": datetime.now(timezone.utc).isoformat(),
+        }
+
+    def revert_workspace_file(
+        self,
+        task: AgentTask,
+        task_repo: TaskRepository,
+        file_path: str,
+        actor_id: UUID | None = None,
+    ) -> dict[str, Any]:
+        """Revert a single modified/added file to base_revision and invalidate prior verification."""
+        curr_status = TaskStatus(task.status)
+        if curr_status in (TaskStatus.DRAFT_PR_CREATED, TaskStatus.CANCELLED):
+            raise APIError(
+                409,
+                ErrorCode.INVALID_STATE_TRANSITION,
+                f"Cannot revert files once task is in '{curr_status.value}' status.",
+            )
+
+        meta = self.ensure_workspace_loaded(task, task_repo)
+        if meta is None:
+            raise APIError(404, ErrorCode.NOT_FOUND, f"No workspace initialized for task '{task.id}'.")
+
+        clean_path = (file_path or "").strip().replace("\\", "/").lstrip("./")
+        if not clean_path:
+            raise APIError(400, ErrorCode.INVALID_REQUEST, "file_path is required.")
+
+        had_hash = bool(meta.verification_diff_hash)
+        try:
+            self.workspace_manager.revert_file(str(task.id), clean_path)
+        except WorkspacePathEscapeError as exc:
+            raise APIError(400, ErrorCode.POLICY_VIOLATION, redact(str(exc))) from exc
+
+        latest_ver = task_repo.get_latest_verification_result(task.id)
+        verification_invalidated = (
+            curr_status in (TaskStatus.VERIFYING, TaskStatus.READY_FOR_PUBLICATION, TaskStatus.PUBLISHING)
+            or had_hash
+            or latest_ver is not None
+        )
+
+        if latest_ver is not None and latest_ver.status != VerificationStatus.FAILED.value:
+            latest_ver.status = VerificationStatus.FAILED.value
+            latest_ver.summary = redact(
+                f"[INVALIDATED BY FILE ROLLBACK: {clean_path}] {latest_ver.summary or ''}"
+            ).strip()
+
+        db_ws = task_repo.get_workspace_record(task.id)
+        if db_ws is not None:
+            db_ws.current_revision = meta.base_revision
+
+        if curr_status == TaskStatus.READY_FOR_PUBLICATION:
+            task_repo.transition_status(
+                task,
+                TaskStatus.VERIFYING,
+                actor_id=actor_id,
+                event_type="WORKSPACE_FILE_REVERTED",
+                summary=f"Reverted '{clean_path}'; invalidating verified status before re-verification.",
+                payload={"file_path": clean_path, "verification_invalidated": True},
+                commit=False,
+            )
+            task_repo.transition_status(
+                task,
+                TaskStatus.RECOVERY_REQUIRED,
+                actor_id=actor_id,
+                event_type="VERIFICATION_INVALIDATED",
+                summary=f"Re-testing and re-verification required after reverting '{clean_path}'.",
+                payload={"file_path": clean_path},
+            )
+        elif curr_status in (TaskStatus.PUBLISHING, TaskStatus.VERIFYING):
+            task_repo.transition_status(
+                task,
+                TaskStatus.RECOVERY_REQUIRED,
+                actor_id=actor_id,
+                event_type="WORKSPACE_FILE_REVERTED",
+                summary=f"Reverted '{clean_path}' and invalidated prior verification; re-testing required.",
+                payload={"file_path": clean_path, "verification_invalidated": True},
+            )
+        else:
+            task_repo.record_event(
+                task_id=task.id,
+                repository_id=task.repository_id,
+                event_type="WORKSPACE_FILE_REVERTED",
+                user_id=actor_id,
+                summary=f"Reverted workspace file '{clean_path}' to base revision.",
+                event_data={"file_path": clean_path, "verification_invalidated": verification_invalidated},
+            )
+            task_repo.session.commit()
+
+        return {
+            "task_id": str(task.id),
+            "file_path": clean_path,
+            "reverted": True,
+            "verification_invalidated": verification_invalidated,
+            "status": task.status,
+            "message": (
+                f"Reverted '{clean_path}' to base revision and invalidated prior verification."
+                if verification_invalidated
+                else f"Reverted '{clean_path}' to base revision."
+            ),
         }
 
     # -----------------------------------------------------------------------

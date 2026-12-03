@@ -38,17 +38,15 @@ class RunnerClient(SandboxBackend):
         timeout: float | None = None,
         transport: httpx.BaseTransport | None = None,
     ) -> None:
-        raw_base_url = base_url or getattr(settings, "runner_base_url", None)
-        raw_secret = auth_secret or getattr(settings, "runner_auth_secret", "") or ""
-        # Fail closed in production if runner URL or shared secret are missing.
-        if getattr(settings, "is_production", False) and (not raw_base_url or not raw_secret.strip()):
-            from sandbox.exceptions import SandboxSecurityError
-
-            raise SandboxSecurityError(
-                "RUNNER_BASE_URL and RUNNER_AUTH_SECRET must be explicitly configured in production."
-            )
+        raw_base_url = base_url if base_url is not None else getattr(settings, "runner_base_url", None)
+        raw_secret = auth_secret if auth_secret is not None else getattr(settings, "runner_auth_secret", None)
+        if getattr(settings, "is_production", False):
+            if not raw_base_url or not str(raw_base_url).strip() or not raw_secret or not str(raw_secret).strip():
+                raise SandboxSecurityError(
+                    "RunnerClient requires RUNNER_BASE_URL and RUNNER_AUTH_SECRET in production."
+                )
         self._base_url = (raw_base_url or "http://localhost:8080").rstrip("/")
-        self._auth_secret = raw_secret
+        self._auth_secret = (raw_secret or "").strip()
         self._timeout = timeout or getattr(settings, "runner_request_timeout", 60.0)
         self._transport = transport
         self._client = httpx.Client(
@@ -65,6 +63,10 @@ class RunnerClient(SandboxBackend):
     @property
     def backend_type(self) -> str:
         return "runner"
+
+    def close(self) -> None:
+        """Close the underlying HTTP client connection pool."""
+        self._client.close()
 
     def _handle_http_error(self, exc: Exception, action: str) -> None:
         """Map HTTP and connection exceptions to sandbox architecture error types."""
@@ -115,6 +117,11 @@ class RunnerClient(SandboxBackend):
         network_enabled: bool = False,
     ) -> WorkspaceCommandResult:
         try:
+            effective_timeout = (
+                max(float(self._timeout), float(timeout_seconds) + 10.0)
+                if timeout_seconds and timeout_seconds > 0
+                else self._timeout
+            )
             resp = self._client.post(
                 f"/internal/v1/workspaces/{task_id}/exec",
                 json={
@@ -125,6 +132,7 @@ class RunnerClient(SandboxBackend):
                     "custom_env": dict(custom_env or {}),
                     "network_enabled": network_enabled,
                 },
+                timeout=effective_timeout,
             )
             resp.raise_for_status()
             return WorkspaceCommandResult.model_validate(resp.json())

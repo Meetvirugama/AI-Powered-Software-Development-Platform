@@ -52,15 +52,19 @@ class RedactionResult:
 # "KEY = value" pattern so a value is only reported once.
 _PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     # -----BEGIN RSA PRIVATE KEY----- ... -----END RSA PRIVATE KEY----- (whole block)
-    ("private_key_block", re.compile(
-        r"-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----.*?(?:-----END (?:[A-Z]+ )?PRIVATE KEY-----|\Z)",
-        re.DOTALL,
-    )),
+    (
+        "private_key_block",
+        re.compile(
+            r"-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----.*?(?:-----END (?:[A-Z]+ )?PRIVATE KEY-----|\Z)",
+            re.DOTALL,
+        ),
+    ),
     ("openai_key", re.compile(r"\bsk-(?:proj-|ant-)?[A-Za-z0-9_\-]{20,}")),
     ("github_token", re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,})")),
     ("aws_access_key_id", re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b")),
     ("google_api_key", re.compile(r"\bAIza[0-9A-Za-z_\-]{35}\b")),
     ("groq_api_key", re.compile(r"\bgsk_[A-Za-z0-9]{20,}\b")),
+    ("jina_api_key", re.compile(r"\bjina_[A-Za-z0-9_\-]{20,}\b")),
     ("slack_token", re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b")),
     ("jwt", re.compile(r"\beyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\b")),
     # https://user:password@host  (e.g. git clone URLs with x-access-token)
@@ -99,7 +103,9 @@ def redact_secrets(text: str | None) -> RedactionResult:
         current = text
 
         def _sub(match: re.Match[str], _name: str = name, _current: str = current) -> str:
-            if match.group(0) == REDACTED or (_name == "private_key_block" and REDACTED in match.group(0)):
+            if match.group(0) == REDACTED or (
+                _name == "private_key_block" and REDACTED in match.group(0)
+            ):
                 return match.group(0)
             findings.append(SecretFinding(_name, _line_of(_current, match.start())))
             if _name == "private_key_block":
@@ -107,18 +113,25 @@ def redact_secrets(text: str | None) -> RedactionResult:
                 newlines = "\n" * match.group(0).count("\n")
                 return f"-----BEGIN PRIVATE KEY-----{REDACTED}{newlines}-----END PRIVATE KEY-----"
             return REDACTED
+
         text = pattern.sub(_sub, text)
 
-    for name, pattern in (("credential_assignment", _QUOTED_ASSIGNMENT), ("env_assignment", _ENV_ASSIGNMENT)):
+    for name, pattern in (
+        ("credential_assignment", _QUOTED_ASSIGNMENT),
+        ("env_assignment", _ENV_ASSIGNMENT),
+    ):
         current = text
 
-        def _sub_assignment(match: re.Match[str], _name: str = name, _current: str = current) -> str:
+        def _sub_assignment(
+            match: re.Match[str], _name: str = name, _current: str = current
+        ) -> str:
             value = match.group("value")
             if REDACTED in value:
                 return match.group(0)
             findings.append(SecretFinding(_name, _line_of(_current, match.start())))
             quote = match.groupdict().get("q") or ""
             return f"{match.group('key')}{match.group('sep')}{quote}{REDACTED}{quote}"
+
         text = pattern.sub(_sub_assignment, text)
 
     findings.sort(key=lambda f: f.line)
@@ -147,7 +160,10 @@ def redact_obj(value: object) -> object:
 # Logging
 # ---------------------------------------------------------------------------
 
-_STANDARD_RECORD_ATTRS = set(vars(logging.LogRecord("", 0, "", 0, "", None, None))) | {"message", "asctime"}
+_STANDARD_RECORD_ATTRS = set(vars(logging.LogRecord("", 0, "", 0, "", None, None))) | {
+    "message",
+    "asctime",
+}
 
 
 class SecretRedactingFilter(logging.Filter):

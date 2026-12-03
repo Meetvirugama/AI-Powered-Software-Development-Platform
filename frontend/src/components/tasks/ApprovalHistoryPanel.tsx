@@ -15,7 +15,6 @@ import {
   useTaskApprovals,
   useApproveTool,
   useRejectTool,
-  useRespondMCPElicitation,
 } from '../../hooks/useTasks';
 import type { TaskDetailResponse, TaskApproval } from '../../types/task';
 import { LoadingSpinner } from '../shared/LoadingSpinner';
@@ -64,9 +63,6 @@ export function ApprovalHistoryPanel({
     error: approvalsError,
     refetch: refetchApprovals,
   } = useTaskApprovals(taskId);
-
-  const respondMcpMutation = useRespondMCPElicitation(taskId);
-  const [mcpInputs, setMcpInputs] = useState<Record<string, string>>({});
 
   const approveToolMutation = useApproveTool(taskId);
   const rejectToolMutation = useRejectTool(taskId);
@@ -455,70 +451,13 @@ export function ApprovalHistoryPanel({
                     </div>
                   )}
 
-                  {/* Interactive MCP Elicitation Form / Decline Controls */}
+                  {/* Non-equivalence Notice */}
                   {isPending && (
-                    <div className="space-y-2">
-                      <div className="flex flex-col sm:flex-row gap-2">
-                        <input
-                          type="text"
-                          value={mcpInputs[elic.approval_id || elic.id || ''] || ''}
-                          onChange={(e) => {
-                            const key = elic.approval_id || elic.id || '';
-                            setMcpInputs((prev) => ({ ...prev, [key]: e.target.value }));
-                          }}
-                          placeholder="Optional JSON or text response..."
-                          className="flex-1 px-2.5 py-1.5 rounded border border-border bg-background text-xs text-foreground"
-                        />
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            disabled={respondMcpMutation.isPending}
-                            onClick={() => {
-                              const eid = elic.approval_id || elic.id || '';
-                              const rawVal = (mcpInputs[eid] || '').trim();
-                              let parsed: Record<string, unknown> = {};
-                              if (rawVal) {
-                                try {
-                                  const obj = JSON.parse(rawVal);
-                                  parsed = typeof obj === 'object' && obj !== null ? obj : { value: obj };
-                                } catch {
-                                  parsed = { value: rawVal };
-                                }
-                              }
-                              respondMcpMutation.mutate({
-                                elicitationId: eid,
-                                sessionId: elic.session_id || 'active',
-                                action: 'accept',
-                                data: parsed,
-                              });
-                            }}
-                            className="px-2.5 py-1.5 rounded bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-semibold cursor-pointer disabled:opacity-50"
-                          >
-                            Submit Response
-                          </button>
-                          <button
-                            type="button"
-                            disabled={respondMcpMutation.isPending}
-                            onClick={() => {
-                              const eid = elic.approval_id || elic.id || '';
-                              respondMcpMutation.mutate({
-                                elicitationId: eid,
-                                sessionId: elic.session_id || 'active',
-                                action: 'decline',
-                              });
-                            }}
-                            className="px-2.5 py-1.5 rounded border border-rose-500/40 text-rose-400 hover:bg-rose-500/10 text-[11px] font-semibold cursor-pointer disabled:opacity-50"
-                          >
-                            Decline
-                          </button>
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-1 text-[11px] text-amber-800 dark:text-amber-400 bg-amber-500/10 p-2 rounded border border-amber-500/20">
-                        <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                        <span>
-                          An elicitation response provides required parameters only. It does not authorize tool execution.
-                        </span>
-                      </div>
+                    <div className="flex items-center gap-1 text-[11px] text-amber-800 dark:text-amber-400 bg-amber-500/10 p-2 rounded border border-amber-500/20">
+                      <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                      <span>
+                        An elicitation response provides required parameters only. It does not authorize tool execution.
+                      </span>
                     </div>
                   )}
                 </div>

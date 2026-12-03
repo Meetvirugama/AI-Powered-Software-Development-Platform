@@ -6,7 +6,7 @@ Reference: Docs/week2.md §6 (CodeExplanationService Requirements)
 Responsibilities:
 1. Accept validated source target and optional IntelligenceContext.
 2. Structure prompts using dedicated explanation templates, depth-mode instructions, and prompt fencing.
-3. Call configured LLMGateway (Gemini/Groq) with strict temperature and token bounds.
+3. Call configured LLMGateway (Groq) with strict temperature and token bounds.
 4. Validate structured output against `CodeExplanation` schema and attach redaction/depth metadata.
 5. Provide bounded self-healing repair loop (max 2 attempts) for malformed JSON.
 6. Enforce that invalid AI output is rejected or repaired; never silently empty.
@@ -38,7 +38,7 @@ from app.schemas.analysis import CodeExplanation, ExplainCodeRequest
 
 logger = logging.getLogger(__name__)
 
-_DEFAULT_MODEL = "gemini-3.8-flash"
+_DEFAULT_MODEL = "openai/gpt-oss-120b"
 _MAX_REPAIR_ATTEMPTS = 2
 
 # ---------------------------------------------------------------------------
@@ -130,20 +130,22 @@ def _resolve_level_key(level: str | None, depth_enabled: bool) -> str:
     if level == "deep_technical" or depth_enabled:
         return "deep"
     return "detailed"
+
+
 _REDACTED_RE = re.compile(r"\[REDACTED(?:_[A-Z0-9_]+)?\]")
 
 
 def _resolve_engine_model(model: str | None, llm: Any) -> str:
     """Resolve active model from gateway provider default or central settings."""
     if model and model != _DEFAULT_MODEL:
-        from ai.llm.gemini_provider import _GEMINI_MODEL_ALIASES
-        return _GEMINI_MODEL_ALIASES.get(model, model)
+        return model
     try:
         prov_model = getattr(getattr(llm, "provider", None), "default_model", None)
         if isinstance(prov_model, str) and prov_model.strip():
             return prov_model
-        from app.core.config import settings
-        return settings.active_chat_model
+        from app.core.config import get_settings
+
+        return get_settings().active_chat_model
     except Exception:  # noqa: BLE001
         return model or _DEFAULT_MODEL
 
@@ -184,14 +186,18 @@ class CodeExplanationService(CodeExplanationServiceProtocol):
         if gateway is None:
             return
         provider = getattr(gateway, "provider", None)
-        provider_name = getattr(provider, "provider_name", None) or getattr(provider, "name", None)
+        provider_name = (
+            getattr(provider, "provider_name", None)
+            or getattr(provider, "name", None)
+            or getattr(gateway, "provider_name", None)
+        )
         if isinstance(provider_name, str):
             normalized = provider_name.strip().lower()
-            if normalized not in ("gemini", "groq", "mock", "test"):
+            if normalized not in ("groq", "mock", "test"):
                 raise APIError(
                     400,
                     ErrorCode.INVALID_REQUEST,
-                    f"Provider '{provider_name}' is not permitted by policy. Only Gemini and Groq are allowed.",
+                    f"Provider '{provider_name}' is not permitted by policy. Only Groq is allowed.",
                 )
 
     async def explain(
@@ -291,14 +297,14 @@ class CodeExplanationService(CodeExplanationServiceProtocol):
                     explanation = explanation.model_copy(
                         update={
                             "has_redacted_content": True,
-                            "redacted_occurrences": max(explanation.redacted_occurrences, redacted_count),
+                            "redacted_occurrences": max(
+                                explanation.redacted_occurrences, redacted_count
+                            ),
                             "redaction_notice": explanation.redaction_notice or redaction_notice,
                         }
                     )
                 if depth_enabled:
-                    explanation = explanation.model_copy(
-                        update={"call_graph_depth_expanded": True}
-                    )
+                    explanation = explanation.model_copy(update={"call_graph_depth_expanded": True})
                 logger.info(
                     "code_explanation_succeeded",
                     extra={
@@ -310,7 +316,13 @@ class CodeExplanationService(CodeExplanationServiceProtocol):
                     },
                 )
                 return explanation
-            except (LLMValidationError, json.JSONDecodeError, ValidationError, ValueError, TypeError) as err:
+            except (
+                LLMValidationError,
+                json.JSONDecodeError,
+                ValidationError,
+                ValueError,
+                TypeError,
+            ) as err:
                 logger.warning(
                     "code_explanation_validation_failed",
                     extra={"attempt": attempt, "error": str(err)},

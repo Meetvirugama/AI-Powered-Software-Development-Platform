@@ -65,6 +65,26 @@ os.environ.setdefault("DISABLE_EMBEDDED_WEBHOOK_WORKER", "true")
 os.environ.setdefault("RUN_STARTUP_RECONCILIATION", "false")
 os.environ["ENABLE_DEV_LOGIN"] = "false"
 
+# Enforce Groq-only + Jina-only env defaults during test bootstrap so any local
+# untracked .env file with legacy provider settings cannot break test collection.
+os.environ["AI_PRIMARY_PROVIDER"] = "groq"
+os.environ["AI_FALLBACK_PROVIDER"] = ""
+os.environ["GROQ_CHAT_MODEL"] = "openai/gpt-oss-120b"
+os.environ["AGENT_PRIMARY_PROVIDER"] = "groq"
+os.environ["AGENT_MODEL"] = "openai/gpt-oss-120b"
+os.environ["AGENT_FALLBACK_ENABLED"] = "false"
+os.environ["AGENT_FALLBACK_PROVIDER"] = ""
+os.environ["AI_EMBEDDING_PROVIDER"] = "jina"
+os.environ["JINA_EMBEDDING_MODEL"] = "jina-embeddings-v2-base-code"
+os.environ["EMBEDDING_DIMENSIONS"] = "768"
+os.environ["EMBEDDING_PROFILE_VERSION"] = "jina-code-v1"
+os.environ["EMBEDDING_DOCUMENT_TASK_TYPE"] = "retrieval.passage"
+os.environ["EMBEDDING_QUERY_TASK_TYPE"] = "retrieval.query"
+if not os.environ.get("GROQ_API_KEY") and not os.environ.get("GROQ_API_KEYS"):
+    os.environ["GROQ_API_KEY"] = "gsk_test_dummy_key_for_unit_tests"
+if not os.environ.get("JINA_API_KEY") and not os.environ.get("JINA_API_KEYS"):
+    os.environ["JINA_API_KEY"] = "jina_test_dummy_key_for_unit_tests"
+
 from app.core.config import get_settings
 from app.core.database import Base, get_db
 from app.main import app

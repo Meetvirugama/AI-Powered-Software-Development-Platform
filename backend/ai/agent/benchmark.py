@@ -22,6 +22,7 @@ from typing import Literal
 @dataclasses.dataclass(frozen=True)
 class BenchmarkQuestion:
     """Benchmark evaluation case."""
+
     id: str
     category: Literal[
         "symbol_lookup",
@@ -41,59 +42,264 @@ class BenchmarkQuestion:
 # 35 Curated, manually verified repository benchmark questions
 BENCHMARK_DATASET: list[BenchmarkQuestion] = [
     # 1. Symbol lookup
-    BenchmarkQuestion("Q01", "symbol_lookup", "Where is the function `verify_token` defined and what parameters does it take?", ["backend/app/core/auth.py"], ["verify_token"]),
-    BenchmarkQuestion("Q02", "symbol_lookup", "What is the definition of `CodeChunk` model?", ["backend/app/models/code_chunk.py"], ["CodeChunk"]),
-    BenchmarkQuestion("Q03", "symbol_lookup", "Find the class definition for `AgentBudget`.", ["backend/ai/agent/budget.py"], ["AgentBudget"]),
-    BenchmarkQuestion("Q04", "symbol_lookup", "Where is `create_default_registry` implemented?", ["backend/ai/agent/tool_registry.py"], ["create_default_registry"]),
-    BenchmarkQuestion("Q05", "symbol_lookup", "What fields exist on `RepositoryChatRequest`?", ["backend/app/schemas/repository.py"], ["RepositoryChatRequest"]),
-
+    BenchmarkQuestion(
+        "Q01",
+        "symbol_lookup",
+        "Where is the function `verify_token` defined and what parameters does it take?",
+        ["backend/app/core/auth.py"],
+        ["verify_token"],
+    ),
+    BenchmarkQuestion(
+        "Q02",
+        "symbol_lookup",
+        "What is the definition of `CodeChunk` model?",
+        ["backend/app/models/code_chunk.py"],
+        ["CodeChunk"],
+    ),
+    BenchmarkQuestion(
+        "Q03",
+        "symbol_lookup",
+        "Find the class definition for `AgentBudget`.",
+        ["backend/ai/agent/budget.py"],
+        ["AgentBudget"],
+    ),
+    BenchmarkQuestion(
+        "Q04",
+        "symbol_lookup",
+        "Where is `create_default_registry` implemented?",
+        ["backend/ai/agent/tool_registry.py"],
+        ["create_default_registry"],
+    ),
+    BenchmarkQuestion(
+        "Q05",
+        "symbol_lookup",
+        "What fields exist on `RepositoryChatRequest`?",
+        ["backend/app/schemas/repository.py"],
+        ["RepositoryChatRequest"],
+    ),
     # 2. File location
-    BenchmarkQuestion("Q06", "file_location", "Which file defines the FastAPI chat route for repositories?", ["backend/app/api/v1/chat.py"], ["chat"]),
-    BenchmarkQuestion("Q07", "file_location", "Where are the LLM tool schemas defined?", ["backend/ai/llm/schemas.py"], ["LLMToolDefinition"]),
-    BenchmarkQuestion("Q08", "file_location", "In what module is hybrid vector and keyword retrieval implemented?", ["backend/ai/retrieval/hybrid.py"], ["HybridRetriever"]),
-    BenchmarkQuestion("Q09", "file_location", "Where is the database engine and async session maker initialized?", ["backend/app/core/database.py"], ["async_session_maker"]),
-    BenchmarkQuestion("Q10", "file_location", "Where is the frontend repository chat hook located?", ["frontend/src/hooks/useRepositoryChat.ts"], ["useRepositoryChat"]),
-
+    BenchmarkQuestion(
+        "Q06",
+        "file_location",
+        "Which file defines the FastAPI chat route for repositories?",
+        ["backend/app/api/v1/chat.py"],
+        ["chat"],
+    ),
+    BenchmarkQuestion(
+        "Q07",
+        "file_location",
+        "Where are the LLM tool schemas defined?",
+        ["backend/ai/llm/schemas.py"],
+        ["LLMToolDefinition"],
+    ),
+    BenchmarkQuestion(
+        "Q08",
+        "file_location",
+        "In what module is hybrid vector and keyword retrieval implemented?",
+        ["backend/ai/retrieval/hybrid.py"],
+        ["HybridRetriever"],
+    ),
+    BenchmarkQuestion(
+        "Q09",
+        "file_location",
+        "Where is the database engine and async session maker initialized?",
+        ["backend/app/core/database.py"],
+        ["async_session_maker"],
+    ),
+    BenchmarkQuestion(
+        "Q10",
+        "file_location",
+        "Where is the frontend repository chat hook located?",
+        ["frontend/src/hooks/useRepositoryChat.ts"],
+        ["useRepositoryChat"],
+    ),
     # 3. Function behavior
-    BenchmarkQuestion("Q11", "function_behavior", "How does `sanitize_relative_path` prevent directory traversal attacks?", ["backend/ai/agent/policy.py"], ["sanitize_relative_path"]),
-    BenchmarkQuestion("Q12", "function_behavior", "What happens when `validate_line_range` is passed a range exceeding 150 lines?", ["backend/ai/agent/policy.py"], ["validate_line_range"]),
-    BenchmarkQuestion("Q13", "function_behavior", "Explain how `AgentBudget.record_tool_call` handles duplicate calls.", ["backend/ai/agent/budget.py"], ["record_tool_call"]),
-    BenchmarkQuestion("Q14", "function_behavior", "How does `sanitize_and_redact` mask GitHub and AWS tokens?", ["backend/ai/agent/policy.py"], ["sanitize_and_redact"]),
-    BenchmarkQuestion("Q15", "function_behavior", "How does `ToolExecutor` enforce timeout and output truncation?", ["backend/ai/agent/tool_executor.py"], ["ToolExecutor"]),
-
+    BenchmarkQuestion(
+        "Q11",
+        "function_behavior",
+        "How does `sanitize_relative_path` prevent directory traversal attacks?",
+        ["backend/ai/agent/policy.py"],
+        ["sanitize_relative_path"],
+    ),
+    BenchmarkQuestion(
+        "Q12",
+        "function_behavior",
+        "What happens when `validate_line_range` is passed a range exceeding 150 lines?",
+        ["backend/ai/agent/policy.py"],
+        ["validate_line_range"],
+    ),
+    BenchmarkQuestion(
+        "Q13",
+        "function_behavior",
+        "Explain how `AgentBudget.record_tool_call` handles duplicate calls.",
+        ["backend/ai/agent/budget.py"],
+        ["record_tool_call"],
+    ),
+    BenchmarkQuestion(
+        "Q14",
+        "function_behavior",
+        "How does `sanitize_and_redact` mask GitHub and AWS tokens?",
+        ["backend/ai/agent/policy.py"],
+        ["sanitize_and_redact"],
+    ),
+    BenchmarkQuestion(
+        "Q15",
+        "function_behavior",
+        "How does `ToolExecutor` enforce timeout and output truncation?",
+        ["backend/ai/agent/tool_executor.py"],
+        ["ToolExecutor"],
+    ),
     # 4. Authentication flow
-    BenchmarkQuestion("Q16", "authentication_flow", "Trace the GitHub OAuth login and callback flow to JWT issuance.", ["backend/app/api/v1/auth.py", "backend/app/core/auth.py"], ["github_callback", "create_access_token"]),
-    BenchmarkQuestion("Q17", "authentication_flow", "How does `get_current_user` validate incoming requests?", ["backend/app/api/v1/dependencies.py"], ["get_current_user"]),
-    BenchmarkQuestion("Q18", "authentication_flow", "Where are JWT access tokens stored on the client side?", ["frontend/src/services/api.ts"], ["withCredentials"]),
-    BenchmarkQuestion("Q19", "authentication_flow", "What scopes are requested during GitHub app installation?", ["backend/app/core/config.py"], ["Settings"]),
-    BenchmarkQuestion("Q20", "authentication_flow", "How are unauthorized 401 API responses handled in the frontend?", ["frontend/src/services/api.ts"], ["interceptors"]),
-
+    BenchmarkQuestion(
+        "Q16",
+        "authentication_flow",
+        "Trace the GitHub OAuth login and callback flow to JWT issuance.",
+        ["backend/app/api/v1/auth.py", "backend/app/core/auth.py"],
+        ["github_callback", "create_access_token"],
+    ),
+    BenchmarkQuestion(
+        "Q17",
+        "authentication_flow",
+        "How does `get_current_user` validate incoming requests?",
+        ["backend/app/api/v1/dependencies.py"],
+        ["get_current_user"],
+    ),
+    BenchmarkQuestion(
+        "Q18",
+        "authentication_flow",
+        "Where are JWT access tokens stored on the client side?",
+        ["frontend/src/services/api.ts"],
+        ["withCredentials"],
+    ),
+    BenchmarkQuestion(
+        "Q19",
+        "authentication_flow",
+        "What scopes are requested during GitHub app installation?",
+        ["backend/app/core/config.py"],
+        ["Settings"],
+    ),
+    BenchmarkQuestion(
+        "Q20",
+        "authentication_flow",
+        "How are unauthorized 401 API responses handled in the frontend?",
+        ["frontend/src/services/api.ts"],
+        ["interceptors"],
+    ),
     # 5. Data flow
-    BenchmarkQuestion("Q21", "data_flow", "How does code from repository indexing turn into `CodeChunk` records in PostgreSQL?", ["backend/app/services/repository_sync.py", "backend/app/models/code_chunk.py"], ["index_repository"]),
-    BenchmarkQuestion("Q22", "data_flow", "Trace how user query turns into retrieval candidates in `HybridRetriever`.", ["backend/ai/retrieval/hybrid.py"], ["retrieve"]),
-    BenchmarkQuestion("Q23", "data_flow", "How does `AgentOrchestrator` transform tool evidence into RAG input chunks?", ["backend/ai/agent/orchestrator.py"], ["run"]),
-    BenchmarkQuestion("Q24", "data_flow", "How does `RAGPipeline.finalize_agent_chat` ground answers and citations?", ["backend/ai/pipeline.py"], ["finalize_agent_chat"]),
-    BenchmarkQuestion("Q25", "data_flow", "How does the frontend chat hook dispatch and receive agent metadata?", ["frontend/src/hooks/useRepositoryChat.ts"], ["askRepositoryQuestion"]),
-
+    BenchmarkQuestion(
+        "Q21",
+        "data_flow",
+        "How does code from repository indexing turn into `CodeChunk` records in PostgreSQL?",
+        ["backend/app/services/repository_sync.py", "backend/app/models/code_chunk.py"],
+        ["index_repository"],
+    ),
+    BenchmarkQuestion(
+        "Q22",
+        "data_flow",
+        "Trace how user query turns into retrieval candidates in `HybridRetriever`.",
+        ["backend/ai/retrieval/hybrid.py"],
+        ["retrieve"],
+    ),
+    BenchmarkQuestion(
+        "Q23",
+        "data_flow",
+        "How does `AgentOrchestrator` transform tool evidence into RAG input chunks?",
+        ["backend/ai/agent/orchestrator.py"],
+        ["run"],
+    ),
+    BenchmarkQuestion(
+        "Q24",
+        "data_flow",
+        "How does `RAGPipeline.finalize_agent_chat` ground answers and citations?",
+        ["backend/ai/pipeline.py"],
+        ["finalize_agent_chat"],
+    ),
+    BenchmarkQuestion(
+        "Q25",
+        "data_flow",
+        "How does the frontend chat hook dispatch and receive agent metadata?",
+        ["frontend/src/hooks/useRepositoryChat.ts"],
+        ["askRepositoryQuestion"],
+    ),
     # 6. Dependency questions
-    BenchmarkQuestion("Q26", "dependency", "What database client library is used for async PostgreSQL connections?", ["backend/requirements.txt", "backend/app/core/database.py"], ["asyncpg"]),
-    BenchmarkQuestion("Q27", "dependency", "Which library powers vector embeddings in the retrieval pipeline?", ["backend/ai/embeddings/client.py"], ["fastembed"]),
-    BenchmarkQuestion("Q28", "dependency", "Which LLM SDKs are used for provider tool calling?", ["backend/ai/llm/gemini_provider.py", "backend/ai/llm/groq_provider.py"], ["google-genai", "groq"]),
-    BenchmarkQuestion("Q29", "dependency", "What test framework and mocking utilities are used in the backend?", ["backend/requirements-dev.txt", "pytest.ini"], ["pytest", "pytest-asyncio"]),
-    BenchmarkQuestion("Q30", "dependency", "What state management and query libraries are used in the frontend?", ["frontend/package.json"], ["@tanstack/react-query"]),
-
+    BenchmarkQuestion(
+        "Q26",
+        "dependency",
+        "What database client library is used for async PostgreSQL connections?",
+        ["backend/requirements.txt", "backend/app/core/database.py"],
+        ["asyncpg"],
+    ),
+    BenchmarkQuestion(
+        "Q27",
+        "dependency",
+        "Which library/provider powers vector embeddings in the retrieval pipeline?",
+        ["backend/ai/embeddings/jina_provider.py", "backend/ai/embeddings/factory.py"],
+        ["jina"],
+    ),
+    BenchmarkQuestion(
+        "Q28",
+        "dependency",
+        "Which LLM provider is used for tool calling?",
+        ["backend/ai/llm/groq_provider.py", "backend/ai/llm/client.py"],
+        ["groq"],
+    ),
+    BenchmarkQuestion(
+        "Q29",
+        "dependency",
+        "What test framework and mocking utilities are used in the backend?",
+        ["backend/requirements-dev.txt", "pytest.ini"],
+        ["pytest", "pytest-asyncio"],
+    ),
+    BenchmarkQuestion(
+        "Q30",
+        "dependency",
+        "What state management and query libraries are used in the frontend?",
+        ["frontend/package.json"],
+        ["@tanstack/react-query"],
+    ),
     # 7. Caller / callee questions
-    BenchmarkQuestion("Q31", "caller_callee", "What services call `ToolRegistry.get_handler` during agent chat?", ["backend/ai/agent/tool_executor.py"], ["ToolExecutor"]),
-    BenchmarkQuestion("Q32", "caller_callee", "Which endpoint handlers call `agent_orchestrator.run`?", ["backend/app/api/v1/chat.py"], ["repository_chat"]),
-    BenchmarkQuestion("Q33", "caller_callee", "Where is `find_callers` used to look up SymbolEdge caller relationships?", ["backend/ai/agent/tools/find_callers.py"], ["run_find_callers"]),
-    BenchmarkQuestion("Q34", "caller_callee", "Which functions invoke `sanitize_and_redact`?", ["backend/ai/agent/tool_executor.py", "backend/ai/agent/policy.py"], ["execute"]),
-    BenchmarkQuestion("Q35", "caller_callee", "What methods call `AgentBudget.can_continue`?", ["backend/ai/agent/orchestrator.py"], ["run"]),
+    BenchmarkQuestion(
+        "Q31",
+        "caller_callee",
+        "What services call `ToolRegistry.get_handler` during agent chat?",
+        ["backend/ai/agent/tool_executor.py"],
+        ["ToolExecutor"],
+    ),
+    BenchmarkQuestion(
+        "Q32",
+        "caller_callee",
+        "Which endpoint handlers call `agent_orchestrator.run`?",
+        ["backend/app/api/v1/chat.py"],
+        ["repository_chat"],
+    ),
+    BenchmarkQuestion(
+        "Q33",
+        "caller_callee",
+        "Where is `find_callers` used to look up SymbolEdge caller relationships?",
+        ["backend/ai/agent/tools/find_callers.py"],
+        ["run_find_callers"],
+    ),
+    BenchmarkQuestion(
+        "Q34",
+        "caller_callee",
+        "Which functions invoke `sanitize_and_redact`?",
+        ["backend/ai/agent/tool_executor.py", "backend/ai/agent/policy.py"],
+        ["execute"],
+    ),
+    BenchmarkQuestion(
+        "Q35",
+        "caller_callee",
+        "What methods call `AgentBudget.can_continue`?",
+        ["backend/ai/agent/orchestrator.py"],
+        ["run"],
+    ),
 ]
 
 
 @dataclasses.dataclass
 class EvaluationMetric:
     """Aggregated benchmark metric comparison."""
+
     mode: str
     total_questions: int
     successful_answers: int

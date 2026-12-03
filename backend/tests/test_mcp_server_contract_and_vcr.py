@@ -12,7 +12,7 @@ import pytest
 from agent.tools.adapters.mcp import MCPToolAdapter
 from agent.tools.models import ToolDefinition
 from ai.llm.client import LLMGateway
-from ai.llm.gemini_provider import GeminiProvider
+from ai.llm.groq_provider import GroqProvider
 from ai.llm.schemas import LLMRequest, Message
 from ai.retrieval.cache import RetrievalResultCache, TwoLevelRetrievalCache
 from ai.retrieval.cache_keys import get_repository_index_version
@@ -95,8 +95,8 @@ def test_teammate_commits_fixes_batch_slicing_langfuse_cache_and_taint() -> None
     synth_gh_token = "ghp_" + "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
     lf.record_generation(
         trace_id="t1",
-        model="gemini-2.5-pro",
-        provider="gemini",
+        model="openai/gpt-oss-120b",
+        provider="groq",
         prompt=f"token={synth_gh_token}",
         completion=synth_openai_secret,
     )
@@ -235,8 +235,8 @@ async def test_vcr_cassette_record_replay_gateway_and_drift_diagnostic(tmp_path:
         return {"content": "SSE stream via Redis Streams", "api_key": synth_gemini_key}
 
     recorded = await rec.execute_or_replay(
-        provider="gemini",
-        model="gemini-2.5-flash",
+        provider="groq",
+        model="openai/gpt-oss-120b",
         messages=[{"role": "user", "content": "Explain events.py"}],
         live_callable=_live,
     )
@@ -244,23 +244,23 @@ async def test_vcr_cassette_record_replay_gateway_and_drift_diagnostic(tmp_path:
 
     rep = VCRLLMCassette(cassette_path=cassette_path, mode="replay")
     hit = await rep.execute_or_replay(
-        provider="gemini",
-        model="gemini-2.5-flash",
+        provider="groq",
+        model="openai/gpt-oss-120b",
         messages=[{"role": "user", "content": "Explain events.py"}],
     )
     assert hit["content"] == "SSE stream via Redis Streams"
     hit["content"] = "MUTATED"
     hit_again = await rep.execute_or_replay(
-        provider="gemini",
-        model="gemini-2.5-flash",
+        provider="groq",
+        model="openai/gpt-oss-120b",
         messages=[{"role": "user", "content": "Explain events.py"}],
     )
     assert hit_again["content"] == "SSE stream via Redis Streams"
 
     with pytest.raises(VCRCacheMissError, match="Prompt drift vs closest cassette entry"):
         await rep.execute_or_replay(
-            provider="gemini",
-            model="gemini-2.5-flash",
+            provider="groq",
+            model="openai/gpt-oss-120b",
             messages=[{"role": "user", "content": "Explain events.py with drift"}],
         )
 
@@ -270,12 +270,12 @@ async def test_vcr_cassette_record_replay_gateway_and_drift_diagnostic(tmp_path:
     )
     platform_cassette = VCRLLMCassette(cassette_path=committed_cassette_path, mode="replay")
     gateway = LLMGateway(
-        provider=GeminiProvider(api_keys=["test-key"]),
+        provider=GroqProvider(api_keys=["gsk_test_key"]),
         vcr_cassette=platform_cassette,
     )
     gw_resp = await gateway.generate(
         LLMRequest(
-            model="gemini-flash-lite-latest",
+            model="openai/gpt-oss-120b",
             messages=[Message(role="user", content="Explain backend/app/api/v1/events.py")],
             temperature=0.0,
         )

@@ -1,8 +1,8 @@
 """
 Abstract LLM Provider Interface.
 
-Defines the contract for all underlying LLM provider SDK adapters (Gemini, Groq,
-etc.). Concrete providers encapsulate network transport, provider-specific
+Defines the contract for all underlying LLM provider SDK adapters (Groq).
+Concrete providers encapsulate network transport, provider-specific
 parameter mapping, and transient retries. High-level routing, telemetry, and structured
 output validation are governed by LLMGateway.
 """
@@ -49,9 +49,7 @@ class LLMProvider(ABC):
         """
         ...
 
-    async def generate_stream(
-        self, request: LLMRequest
-    ) -> AsyncIterator[LLMResponseChunk]:
+    async def generate_stream(self, request: LLMRequest) -> AsyncIterator[LLMResponseChunk]:
         """
         Execute streaming chat completion, yielding LLMResponseChunk tokens as they arrive.
 
@@ -105,7 +103,7 @@ class LLMProvider(ABC):
     @property
     @abstractmethod
     def provider_name(self) -> str:
-        """Canonical identifier for the provider (e.g. 'gemini', 'groq')."""
+        """Canonical identifier for the provider (e.g. 'groq')."""
         ...
 
     @property

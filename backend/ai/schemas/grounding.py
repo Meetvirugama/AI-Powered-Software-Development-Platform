@@ -144,14 +144,11 @@ class _EvidenceIndex:
             overlapping = [
                 ch for c_start, c_end, ch in exact_entries if spans_overlap(start_line, end_line, c_start, c_end)
             ]
-            if overlapping:
-                return True, True, overlapping
+            return True, bool(overlapping), overlapping
 
-        path_matched = exact_entries is not None
+        path_matched = False
         overlapping_all: list[Any] = []
         for chunk_path, entries in self.by_path.items():
-            if chunk_path == norm_cited:
-                continue
             if not citation_paths_match(norm_cited, chunk_path):
                 continue
             path_matched = True

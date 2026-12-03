@@ -88,8 +88,8 @@ async def test_concurrent_agent_requests_isolation():
         user_msg = next((m.content for m in req.messages if m.role == "user"), "")
         return LLMToolResponse(
             content=f"Answer for {user_msg}",
-            model="gemini-2.5-flash",
-            provider="gemini",
+            model="openai/gpt-oss-120b",
+            provider="groq",
             prompt_tokens=100,
             completion_tokens=50,
             tool_calls=[],

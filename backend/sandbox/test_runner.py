@@ -560,9 +560,8 @@ class WorkspaceTestRunner:
             if getattr(request, "junit_xml", True) and not any(a.startswith("--junitxml") for a in all_args):
                 all_args.extend(["--junitxml=.test_reports/junit.xml", "-o", "junit_family=xunit2"])
             if getattr(request, "collect_coverage", True) and not any(a.startswith("--cov") for a in all_args):
-                # Only probe host pytest_cov when running directly on host; container images manage their own plugins.
                 backend_type = getattr(self._command_runner.backend, "backend_type", "local")
-                if backend_type == "local":
+                if self._command_runner.backend is None or backend_type == "local":
                     import importlib.util
                     if importlib.util.find_spec("pytest_cov") is not None:
                         all_args.extend(["--cov=.", "--cov-report=json:.test_reports/coverage.json"])

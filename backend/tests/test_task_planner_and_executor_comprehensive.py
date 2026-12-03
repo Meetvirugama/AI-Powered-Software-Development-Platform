@@ -462,6 +462,29 @@ class TestSection76TestPlannerAndEvidenceHierarchy:
         )
         assert "authenticate" not in untested
 
+    def test_tst_05b_propose_new_tests_with_canonical_symbol_edges(self):
+        """Canonical SymbolEdge source_id/target_id attributes also link test callers."""
+        from types import SimpleNamespace
+        planner = TaskTestPlanner()
+        sym = AffectedSymbol(
+            name="authenticate",
+            kind="function",
+            file_path="src/auth.py",
+            start_line=1,
+            end_line=10,
+        )
+        edge = SimpleNamespace(
+            source_id="test_login",
+            target_id="authenticate",
+        )
+        untested, _ = planner.propose_new_tests(
+            directly_modified=[sym],
+            existing_test_cases=["test_login"],
+            framework="pytest",
+            symbol_edges=[edge],
+        )
+        assert "authenticate" not in untested
+
     def test_tst_01_framework_detection_pytest(self):
         """TST-01 & TST-15: Detects pytest framework from repository configuration."""
         planner = TaskTestPlanner()

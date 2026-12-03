@@ -433,6 +433,105 @@ async def publish_chat_token(
     )
 
 
+async def publish_task_status_event(
+    *,
+    user_id: str,
+    task_id: str,
+    status: str,
+    previous_status: Optional[str] = None,
+    workflow_id: Optional[str] = None,
+    current_step: Optional[str] = None,
+    message: Optional[str] = None,
+    channel: str = "platform_events",
+    broker: Optional[RedisStreamEventBroker] = None,
+) -> SSEEnvelope:
+    """Publish a validated `task.status.updated` SSE envelope."""
+    from app.schemas.realtime_events import TaskStatusUpdatedEvent
+
+    active = broker or _GLOBAL_SSE_BROKER
+    event = TaskStatusUpdatedEvent(
+        task_id=str(task_id),
+        status=str(status),
+        previous_status=previous_status,
+        workflow_id=workflow_id,
+        current_step=current_step,
+        message=message,
+    )
+    return await active.publish(
+        user_id=user_id,
+        channel=channel,
+        event_type="task.status.updated",
+        payload=event.model_dump(mode="json"),
+    )
+
+
+async def publish_task_step_event(
+    *,
+    user_id: str,
+    task_id: str,
+    step_name: str,
+    step_status: str,
+    workflow_id: Optional[str] = None,
+    output: Optional[Dict[str, Any]] = None,
+    error: Optional[str] = None,
+    channel: str = "platform_events",
+    broker: Optional[RedisStreamEventBroker] = None,
+) -> SSEEnvelope:
+    """Publish a validated `task.step.updated` SSE envelope."""
+    from app.schemas.realtime_events import TaskStepUpdatedEvent
+
+    active = broker or _GLOBAL_SSE_BROKER
+    event = TaskStepUpdatedEvent(
+        task_id=str(task_id),
+        workflow_id=workflow_id,
+        step_name=str(step_name),
+        step_status=str(step_status),
+        output=output or {},
+        error=error,
+    )
+    return await active.publish(
+        user_id=user_id,
+        channel=channel,
+        event_type="task.step.updated",
+        payload=event.model_dump(mode="json"),
+    )
+
+
+async def publish_tool_approval_event(
+    *,
+    user_id: str,
+    task_id: str,
+    approval_id: str,
+    tool_name: str,
+    decision: str,
+    resolved: bool = False,
+    risk_tier: Optional[str] = None,
+    arguments_preview: Optional[Dict[str, Any]] = None,
+    reason: Optional[str] = None,
+    channel: str = "platform_events",
+    broker: Optional[RedisStreamEventBroker] = None,
+) -> SSEEnvelope:
+    """Publish a validated `tool.approval.requested` or `tool.approval.resolved` SSE envelope."""
+    from app.schemas.realtime_events import ToolApprovalEvent
+
+    active = broker or _GLOBAL_SSE_BROKER
+    event = ToolApprovalEvent(
+        task_id=str(task_id),
+        approval_id=str(approval_id),
+        tool_name=str(tool_name),
+        decision=str(decision),
+        risk_tier=risk_tier,
+        arguments_preview=arguments_preview or {},
+        reason=reason,
+    )
+    return await active.publish(
+        user_id=user_id,
+        channel=channel,
+        event_type="tool.approval.resolved" if resolved else "tool.approval.requested",
+        payload=event.model_dump(mode="json"),
+    )
+
+
 async def publish_tool_progress(
     *,
     user_id: str,

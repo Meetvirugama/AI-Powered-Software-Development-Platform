@@ -24,6 +24,7 @@ import stat
 import subprocess
 import threading
 import time
+from collections import OrderedDict
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -104,6 +105,9 @@ from sandbox.test_runner import WorkspaceTestRunner
 
 logger = logging.getLogger(__name__)
 
+MAX_CACHED_WORKSPACES = 500
+MAX_TIMELINE_EVENTS_PER_TASK = 500
+
 
 def _validate_ref_or_option(val: str | None, name: str = "ref") -> None:
     if not val or not isinstance(val, str):
@@ -122,12 +126,14 @@ class WorkspaceManager:
         self,
         base_workspaces_dir: str | Path | None = None,
         backend: SandboxBackend | None = None,
+        max_cached_workspaces: int = MAX_CACHED_WORKSPACES,
     ) -> None:
         """Initialize the workspace manager.
 
         Args:
             base_workspaces_dir: Custom root for workspace sandboxes. Defaults to PROJECT_ROOT / .workspaces.
             backend: Optional isolated sandbox execution backend (ContainerBackend, LocalSubprocessBackend, RunnerClient).
+            max_cached_workspaces: Maximum in-memory workspace entries before evicting oldest records.
         """
         if base_workspaces_dir is not None:
             self._base_dir = Path(base_workspaces_dir).resolve()
@@ -136,16 +142,47 @@ class WorkspaceManager:
             self._base_dir = Path(configured_root or (PROJECT_ROOT / DEFAULT_WORKSPACE_SUBDIR)).resolve()
 
         self._backend = backend
-        self._workspaces: dict[str, WorkspaceMetadata] = {}
-        self._monitors: dict[str, WorkspaceResourceMonitor] = {}
-        self._timeline: dict[str, list[WorkspaceExecutionEvent]] = {}
+        self._max_cached_workspaces = max(1, int(max_cached_workspaces))
+        self._workspaces: OrderedDict[str, WorkspaceMetadata] = OrderedDict()
+        self._monitors: OrderedDict[str, WorkspaceResourceMonitor] = OrderedDict()
+        self._timeline: OrderedDict[str, list[WorkspaceExecutionEvent]] = OrderedDict()
         self._command_runner = WorkspaceCommandRunner(backend=self._backend)
         self._test_runner = WorkspaceTestRunner(command_runner=self._command_runner, backend=self._backend)
-        self._test_history: dict[str, list[WorkspaceTestExecutionResult]] = {}
+        self._test_history: OrderedDict[str, list[WorkspaceTestExecutionResult]] = OrderedDict()
         self._diff_verifier = WorkspaceDiffVerifier()
-        self._repo_roots: dict[str, Path] = {}
-        self._task_locks: dict[str, threading.Lock] = {}
+        self._repo_roots: OrderedDict[str, Path] = OrderedDict()
+        self._task_locks: OrderedDict[str, threading.Lock] = OrderedDict()
         self._global_lock = threading.Lock()
+
+    def _evict_oldest_from_map(self, mapping: OrderedDict[str, Any], max_size: int) -> None:
+        """Evict oldest entries from an OrderedDict down to max_size."""
+        while len(mapping) > max_size:
+            mapping.popitem(last=False)
+
+    def _record_workspace_meta(self, task_id: str, metadata: WorkspaceMetadata) -> None:
+        """Insert or update workspace metadata while bounding total cached workspaces."""
+        with self._global_lock:
+            self._workspaces[task_id] = metadata
+            self._workspaces.move_to_end(task_id)
+            while len(self._workspaces) > self._max_cached_workspaces:
+                terminal_key = next(
+                    (
+                        k
+                        for k, v in self._workspaces.items()
+                        if v.status
+                        in (
+                            WorkspaceStatus.CLEANED,
+                            WorkspaceStatus.FAILED,
+                            WorkspaceStatus.STOPPED,
+                            WorkspaceStatus.NOT_CREATED,
+                        )
+                    ),
+                    None,
+                )
+                evict_key = terminal_key if terminal_key is not None else next(iter(self._workspaces))
+                self._workspaces.pop(evict_key, None)
+                self._monitors.pop(evict_key, None)
+                self._repo_roots.pop(evict_key, None)
 
     @property
     def backend(self) -> SandboxBackend | None:
@@ -219,7 +256,7 @@ class WorkspaceManager:
             isolation_type=request.isolation_type,
             resource_limits=limits,
         )
-        self._workspaces[task_id] = metadata
+        self._record_workspace_meta(task_id, metadata)
 
         if request.repository_root:
             self._repo_roots[task_id] = Path(request.repository_root)
@@ -415,18 +452,19 @@ class WorkspaceManager:
                     ["git", "checkout", "-q", "-B", branch_name],
                     cwd=workspace_path,
                     capture_output=True,
+                    timeout=30,
                     check=False,
                 )
             except (subprocess.SubprocessError, OSError) as exc:
                 logger.debug("Git branch checkout notice: %s", exc)
         else:
             try:
-                subprocess.run(["git", "init"], cwd=workspace_path, capture_output=True, check=False)
-                subprocess.run(["git", "config", "user.name", "AI Platform"], cwd=workspace_path, capture_output=True, check=False)
-                subprocess.run(["git", "config", "user.email", "agent@ai-platform.local"], cwd=workspace_path, capture_output=True, check=False)
-                subprocess.run(["git", "add", "."], cwd=workspace_path, capture_output=True, check=False)
-                subprocess.run(["git", "commit", "--allow-empty", "-m", "Initial baseline"], cwd=workspace_path, capture_output=True, check=False)
-                subprocess.run(["git", "checkout", "-B", branch_name], cwd=workspace_path, capture_output=True, check=False)
+                subprocess.run(["git", "init"], cwd=workspace_path, capture_output=True, timeout=30, check=False)
+                subprocess.run(["git", "config", "user.name", "AI Platform"], cwd=workspace_path, capture_output=True, timeout=30, check=False)
+                subprocess.run(["git", "config", "user.email", "agent@ai-platform.local"], cwd=workspace_path, capture_output=True, timeout=30, check=False)
+                subprocess.run(["git", "add", "."], cwd=workspace_path, capture_output=True, timeout=30, check=False)
+                subprocess.run(["git", "commit", "--allow-empty", "-m", "Initial baseline"], cwd=workspace_path, capture_output=True, timeout=30, check=False)
+                subprocess.run(["git", "checkout", "-B", branch_name], cwd=workspace_path, capture_output=True, timeout=30, check=False)
             except (subprocess.SubprocessError, OSError) as exc:
                 logger.debug("Git init baseline notice: %s", exc)
 
@@ -449,7 +487,7 @@ class WorkspaceManager:
                         data = json.loads(meta_file.read_text(encoding="utf-8"))
                         candidate = WorkspaceMetadata(**data)
                         if candidate.task_id == task_id or item.name == task_id or item.name == f"task-{task_id}":
-                            self._workspaces[task_id] = candidate
+                            self._record_workspace_meta(task_id, candidate)
                             return candidate
                     except (json.JSONDecodeError, OSError, TypeError, ValueError) as exc:
                         logger.debug("Failed reading workspace metadata %s: %s", meta_file, exc)
@@ -631,7 +669,6 @@ class WorkspaceManager:
         meta.status = WorkspaceStatus.FAILED
         meta.error_message = redact(error_message)
         meta.updated_at = datetime.now(UTC).isoformat()
-        # Persist FAILED metadata on disk so crashes/restarts do not lose error details.
         self._save_metadata_file(meta)
         self.record_timeline_event(
             task_id=task_id,
@@ -737,8 +774,14 @@ class WorkspaceManager:
             },
         )
 
-        # 4. Store in test history
-        self._test_history.setdefault(request.task_id, []).append(result)
+        # 4. Store in bounded test history
+        with self._global_lock:
+            history = self._test_history.setdefault(request.task_id, [])
+            history.append(result)
+            if len(history) > MAX_TIMELINE_EVENTS_PER_TASK:
+                del history[:-MAX_TIMELINE_EVENTS_PER_TASK]
+            self._test_history.move_to_end(request.task_id)
+            self._evict_oldest_from_map(self._test_history, self._max_cached_workspaces)
         return result
 
     def get_test_history(self, task_id: str) -> list[WorkspaceTestExecutionResult]:
@@ -850,7 +893,13 @@ class WorkspaceManager:
             message=redact(message),
             payload=sanitized_payload,
         )
-        self._timeline.setdefault(task_id, []).append(event)
+        with self._global_lock:
+            events = self._timeline.setdefault(task_id, [])
+            events.append(event)
+            if len(events) > MAX_TIMELINE_EVENTS_PER_TASK:
+                del events[:-MAX_TIMELINE_EVENTS_PER_TASK]
+            self._timeline.move_to_end(task_id)
+            self._evict_oldest_from_map(self._timeline, self._max_cached_workspaces)
         return event
 
     def get_execution_timeline(self, task_id: str) -> list[WorkspaceExecutionEvent]:
@@ -1021,6 +1070,60 @@ class WorkspaceManager:
             return True
         return False
 
+    def revert_file(self, task_id: str, file_path: str) -> bool:
+        """Revert a single file inside the workspace back to base_revision (or delete if newly created)."""
+        root = self.get_workspace_path(task_id)
+        resolved = WorkspacePathGuard.resolve_within_workspace(root, file_path)
+        rel_path = resolved.relative_to(root).as_posix()
+
+        with self.get_task_lock(task_id):
+            meta = self.get_workspace(task_id)
+            base_rev = (meta.base_revision if meta else None) or "HEAD"
+            if (root / ".git").exists():
+                in_base = subprocess.run(
+                    ["git", "-c", "core.fsmonitor=false", "-C", str(root), "cat-file", "-e", f"{base_rev}:{rel_path}"],
+                    capture_output=True,
+                    check=False,
+                    timeout=10,
+                )
+                subprocess.run(
+                    ["git", "-c", "core.fsmonitor=false", "-C", str(root), "reset", "-q", "HEAD", "--", rel_path],
+                    capture_output=True,
+                    check=False,
+                    timeout=10,
+                )
+                if in_base.returncode == 0:
+                    subprocess.run(
+                        ["git", "-c", "core.fsmonitor=false", "-C", str(root), "checkout", "-q", base_rev, "--", rel_path],
+                        capture_output=True,
+                        check=True,
+                        timeout=10,
+                    )
+                else:
+                    subprocess.run(
+                        ["git", "-c", "core.fsmonitor=false", "-C", str(root), "rm", "-q", "-f", "--ignore-unmatch", "--", rel_path],
+                        capture_output=True,
+                        check=False,
+                        timeout=10,
+                    )
+                    if resolved.exists() and resolved.is_file():
+                        resolved.unlink()
+            elif resolved.exists() and resolved.is_file():
+                resolved.unlink()
+
+            if meta is not None:
+                meta.verification_diff_hash = None
+                meta.updated_at = datetime.now(UTC).isoformat()
+                self._save_metadata_file(meta)
+
+            self.record_timeline_event(
+                task_id=task_id,
+                event_type=WorkspaceExecutionEventType.DIFF_VALIDATED,
+                message=f"Reverted workspace file '{rel_path}' to base revision.",
+                payload={"file_path": rel_path, "reverted": True},
+            )
+        return True
+
     def list_files(self, task_id: str, subpath: str = "") -> list[str]:
         """List repository-relative files within the workspace."""
         root = self.get_workspace_path(task_id)
@@ -1127,10 +1230,8 @@ class WorkspaceManager:
         except Exception as exc:
             meta.status = WorkspaceStatus.FAILED
             meta.error_message = redact(f"Cleanup failure: {exc}")
-            try:
-                self._save_metadata_file(meta)
-            except Exception:  # noqa: BLE001
-                pass
+            meta.updated_at = datetime.now(UTC).isoformat()
+            self._save_metadata_file(meta)
             raise WorkspaceCleanupError(f"Failed to clean workspace '{task_id}': {exc}") from exc
 
     def _safe_remove_dir(self, directory: Path) -> None:
@@ -1562,6 +1663,9 @@ class WorkspaceManager:
         with self._global_lock:
             if task_id not in self._task_locks:
                 self._task_locks[task_id] = threading.Lock()
+                self._evict_oldest_from_map(self._task_locks, self._max_cached_workspaces)
+            else:
+                self._task_locks.move_to_end(task_id)
             return self._task_locks[task_id]
 
     def sanitize_log(self, text: str) -> str:
@@ -1666,7 +1770,7 @@ class WorkspaceManager:
                     else:
                         unmodified_count += 1
 
-                self._workspaces[task_id] = meta
+                self._record_workspace_meta(task_id, meta)
                 self._monitors[task_id] = WorkspaceResourceMonitor(item, meta.resource_limits)
 
                 records.append(
@@ -1712,7 +1816,7 @@ class WorkspaceManager:
                             continue
             if found_meta:
                 meta = found_meta
-                self._workspaces[task_id] = meta
+                self._record_workspace_meta(task_id, meta)
             else:
                 raise WorkspaceRecoveryError(f"Cannot reconcile: No workspace found for task '{task_id}'.")
 
@@ -1762,7 +1866,7 @@ class WorkspaceManager:
         # If remote_sha not given directly, query git
         if not remote_sha:
             try:
-                # 1. Fetch remote tracking branch (`git fetch` does not support `--no-verify`)
+                # 1. Fetch remote tracking branch
                 self.command_runner.execute_raw_command(
                     ["git", "fetch", "--", remote_name, base_branch],
                     cwd=Path(meta.workspace_path),
@@ -1993,15 +2097,17 @@ class WorkspaceManager:
 
                 if is_orphan:
                     candidate_paths.append(item.name)
+                    resolved_task_id = meta.task_id if meta else task_id
                     if not dry_run:
-                        canonical_tid = meta.task_id if meta else task_id
                         if meta and meta.task_id in self._workspaces:
                             self.cleanup_workspace(meta.task_id, force=True)
                         else:
                             self._safe_remove_dir(item)
+                            sidecar = item.with_name(f".{item.name}.metadata.json")
+                            if sidecar.exists() and sidecar.is_file():
+                                sidecar.unlink(missing_ok=True)
                         cleaned_count += 1
-                        # Store the real task_id from metadata so timeline lookup matches self._workspaces.
-                        cleaned_ids.append(canonical_tid)
+                        cleaned_ids.append(resolved_task_id)
             except Exception as exc:  # noqa: BLE001
                 failed_count += 1
                 logger.warning("Failed to sweep orphaned workspace '%s': %s", item, exc)

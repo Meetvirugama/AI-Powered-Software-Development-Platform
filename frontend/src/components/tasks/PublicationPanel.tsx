@@ -21,7 +21,7 @@ import {
   taskKeys,
 } from '../../hooks/useTasks';
 import { useRepository } from '../../hooks/useRepositories';
-import { getTaskPullRequest, authorizeTaskPublication } from '../../services/tasks';
+import { authorizeTaskPublication, getTaskPullRequest } from '../../services/tasks';
 import {
   TaskStatus,
   isPublicationEligible,
@@ -104,16 +104,22 @@ export function PublicationPanel({
   const targetRepo = repository?.full_name || repository?.name || null;
   const sourceBranch = workspace?.branch_name || null;
   const verifiedSha = verification?.verified_revision || null;
+  const verifiedBaseRevision = verification?.base_revision || null;
 
-  // Stale revision evaluation: canonical backend stale check + workspace drift check
+  // Stale revision evaluation: canonical backend stale check + workspace base drift check.
+  // When backend provides verification.base_revision, compare base-to-base (because verified_revision
+  // is the committed branch HEAD SHA, which intentionally differs from workspace.base_revision).
   const isStale = Boolean(
     staleCheck?.is_stale ||
-    (verifiedSha && workspace?.base_revision && verifiedSha !== workspace.base_revision)
+    (workspace?.base_revision &&
+      (verifiedBaseRevision
+        ? verifiedBaseRevision !== workspace.base_revision
+        : verifiedSha && verifiedSha !== workspace.base_revision))
   );
 
   const isMetadataAvailable = Boolean(targetRepo && sourceBranch && baseBranch && verifiedSha);
 
-  const eligible = isPublicationEligible({
+  const rawEligible = isPublicationEligible({
     status: task.status,
     verification,
     isStale,
@@ -125,10 +131,27 @@ export function PublicationPanel({
     baseBranch,
   });
 
+  const canRetryAfterPublishError = Boolean(
+    publishError &&
+    task.status === TaskStatus.PUBLISHING &&
+    verification &&
+    verification.status === 'PASS' &&
+    (!verification.blocking_findings || verification.blocking_findings.length === 0) &&
+    Boolean(verifiedSha) &&
+    !isStale &&
+    !isStaleCheckLoading &&
+    !isStaleCheckError &&
+    !isVerificationLoading &&
+    !isVerificationError &&
+    isMetadataAvailable
+  );
+
+  const eligible = rawEligible || canRetryAfterPublishError;
+
   const isPublishing =
-    task.status === TaskStatus.PUBLISHING ||
     publishMutation.isPending ||
-    isSubmitting;
+    isSubmitting ||
+    (task.status === TaskStatus.PUBLISHING && !publishError);
 
   const isAlreadyPublished =
     task.status === TaskStatus.DRAFT_PR_CREATED ||
@@ -141,11 +164,10 @@ export function PublicationPanel({
     setPublishError(null);
     setIsSubmitting(true);
     try {
-      // Align with RepositoryTaskStudio: record exact-SHA publication authorization first.
       if (task.status !== TaskStatus.PUBLISHING && verifiedSha) {
         await authorizeTaskPublication(task.task_id, {
           head_sha: verifiedSha,
-          notes: 'User authorized Draft PR publication via TaskDetail',
+          notes: 'User authorized Draft PR publication',
         });
       }
       const res = await publishMutation.mutateAsync({

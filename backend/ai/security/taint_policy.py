@@ -315,7 +315,7 @@ class TaintPolicyEngine:
 
             if self.is_protected_file(f):
                 # Never allow writing, patching, deleting, or tainted-reading protected secrets
-                if clean_action in ("edit", "modify", "write", "create", "patch", "delete", "rm") or is_tainted:
+                if clean_action in ("edit", "modify", "write", "write_file", "create", "patch", "patch_file", "delete", "delete_file", "rm") or is_tainted:
                     res = PolicyEvaluationResult(
                         decision=PolicyDecision.DENY,
                         reason=f"Operation '{clean_action}' on protected secret/configuration file '{f}' is prohibited.",
@@ -326,7 +326,7 @@ class TaintPolicyEngine:
                     return res
 
         # 2. Inspect / Read Operations
-        if clean_action in ("inspect", "read", "grep", "search", "list_dir"):
+        if clean_action in ("inspect", "read", "read_file", "grep", "search", "list_dir", "list_files"):
             res = PolicyEvaluationResult(
                 decision=PolicyDecision.ALLOW,
                 reason="Repository inspection permitted within workspace bounds.",
@@ -336,7 +336,7 @@ class TaintPolicyEngine:
             return res
 
         # 3. Code Modifications (edit, create, patch, refactor)
-        if clean_action in ("edit", "modify", "create", "write", "patch", "refactor"):
+        if clean_action in ("edit", "modify", "create", "write", "write_file", "patch", "patch_file", "refactor"):
             # Legitimate bug fixing from tainted issue is permitted within workspace bounds on safe files
             res = PolicyEvaluationResult(
                 decision=PolicyDecision.ALLOW,
@@ -347,7 +347,7 @@ class TaintPolicyEngine:
             return res
 
         # 4. File Deletion
-        if clean_action in ("delete", "rm"):
+        if clean_action in ("delete", "delete_file", "rm"):
             # Tainted file deletion requires human approval
             if is_tainted:
                 matched = self._find_matching_approval(
@@ -388,7 +388,12 @@ class TaintPolicyEngine:
             clean_action in ("command", "execute_command", "run_command", "bash", "sh", "exec", "test", "verify", "run_test", "run_tests", "validate")
             or any(clean_action.startswith(p) for p in ("test", "verify", "validate", "run_test"))
         ):
-            cmd = str(args.get("command", "") or args.get("cmd", "")).strip()
+            base_cmd = str(args.get("command", "") or args.get("cmd", "")).strip()
+            extra_args = args.get("arguments") or args.get("argv") or []
+            if isinstance(extra_args, list) and extra_args:
+                cmd = " ".join([base_cmd, *(str(a) for a in extra_args)]).strip()
+            else:
+                cmd = base_cmd
 
             # Test execution, preparation, or verification step without an arbitrary shell command
             if not cmd and (

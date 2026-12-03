@@ -21,7 +21,7 @@ from app.core.secret_redaction import redact
 from app.schemas.workspace import WorkspaceCommandResult
 
 from sandbox.backend import SandboxBackend
-from sandbox.command_runner import WorkspaceCommandRunner
+from sandbox.command_runner import WorkspaceCommandRunner, filter_custom_env
 from sandbox.constants import (
     DEFAULT_WORKSPACE_SUBDIR,
     MAX_COMMAND_OUTPUT_BYTES,
@@ -67,7 +67,9 @@ class ContainerBackend(SandboxBackend):
             if base_workspaces_dir is not None
             else (PROJECT_ROOT / DEFAULT_WORKSPACE_SUBDIR).resolve()
         )
-        self._default_image = default_image or getattr(settings, "sandbox_python_image", "python:3.12-slim")
+        self._default_image = default_image or getattr(
+            settings, "sandbox_python_image", "python:3.12-slim"
+        )
         self._use_gvisor = (
             use_gvisor if use_gvisor is not None else getattr(settings, "sandbox_use_gvisor", True)
         )
@@ -76,6 +78,18 @@ class ContainerBackend(SandboxBackend):
         self._active_containers: dict[str, str] = {}
         self._command_runner = WorkspaceCommandRunner()
         self._gvisor_verified: bool = self._verify_gvisor_runtime()
+        self._assert_production_gvisor_ready()
+
+    @staticmethod
+    def _is_production_env() -> bool:
+        app_env = str(getattr(settings, "app_env", "") or "").strip().lower()
+        return bool(getattr(settings, "is_production", False)) or app_env in ("production", "prod")
+
+    def _assert_production_gvisor_ready(self) -> None:
+        if self._is_production_env() and self._use_gvisor and not self._gvisor_verified:
+            raise SandboxSecurityError(
+                "gVisor (runsc) runtime is required when sandbox_use_gvisor=True in production."
+            )
 
     @property
     def backend_type(self) -> str:
@@ -198,6 +212,7 @@ class ContainerBackend(SandboxBackend):
         network_enabled: bool = False,
     ) -> WorkspaceCommandResult:
         start_time = time.perf_counter()
+        self._assert_production_gvisor_ready()
         args = list(arguments or [])
         clean_id = str(task_id).strip()
 
@@ -207,8 +222,14 @@ class ContainerBackend(SandboxBackend):
         # Ensure task workspace is registered to cwd if supplied from WorkspaceManager
         if cwd is not None and clean_id not in self._workspaces:
             resolved_cwd = Path(cwd).resolve()
-            if resolved_cwd.is_dir() and (resolved_cwd.name == clean_id or resolved_cwd.is_relative_to(self._base_dir)):
-                self._workspaces[clean_id] = resolved_cwd if resolved_cwd.name == clean_id else (self._base_dir / clean_id).resolve()
+            if resolved_cwd.is_dir() and (
+                resolved_cwd.name == clean_id or resolved_cwd.is_relative_to(self._base_dir)
+            ):
+                self._workspaces[clean_id] = (
+                    resolved_cwd
+                    if resolved_cwd.name == clean_id
+                    else (self._base_dir / clean_id).resolve()
+                )
 
         ws_path = self._resolve_task_root(task_id)
         if not ws_path.exists() or not ws_path.is_dir():
@@ -237,7 +258,9 @@ class ContainerBackend(SandboxBackend):
                 container_workdir = "/workspace"
             elif resolved_cwd.is_relative_to(ws_resolved):
                 rel = resolved_cwd.relative_to(ws_resolved)
-                container_workdir = f"/workspace/{rel.as_posix()}" if str(rel) != "." else "/workspace"
+                container_workdir = (
+                    f"/workspace/{rel.as_posix()}" if str(rel) != "." else "/workspace"
+                )
             else:
                 raise SandboxSecurityError(
                     f"Execution working directory '{resolved_cwd}' escapes workspace root '{ws_resolved}'."
@@ -267,7 +290,7 @@ class ContainerBackend(SandboxBackend):
             "--security-opt=no-new-privileges",
         ]
         git_metadata = ws_path / ".git"
-        if git_metadata.exists():
+        if git_metadata.is_dir():
             docker_cmd.extend(["-v", f"{git_metadata}:/workspace/.git:ro"])
 
         # Non-root user if not disabled
@@ -279,13 +302,7 @@ class ContainerBackend(SandboxBackend):
         if not network_enabled:
             docker_cmd.append("--network=none")
 
-        # gVisor userspace kernel isolation: fail closed in production if runsc is missing
-        if self._use_gvisor and not self._gvisor_verified:
-            if getattr(settings, "is_production", False):
-                raise SandboxSecurityError(
-                    "gVisor (runsc) runtime is required in production but is not available on this host."
-                )
-            logger.warning("gVisor runsc unavailable; falling back to default runc runtime (non-production only).")
+        # gVisor userspace kernel isolation
         if self._gvisor_verified:
             docker_cmd.append("--runtime=runsc")
 
@@ -307,18 +324,9 @@ class ContainerBackend(SandboxBackend):
             container_env["PIP_DISABLE_PIP_VERSION_CHECK"] = "1"
             container_env["NPM_CONFIG_OFFLINE"] = "true"
 
-        # Only allow strictly approved custom environment variables inside the container
-        # (matches WorkspaceCommandRunner.sanitize_environment allowlist + safe PYTHONPATH).
+        # Safe custom environment overrides matching WorkspaceCommandRunner strict allowlist
         if custom_env:
-            allowed_custom_env_keys = {"NODE_ENV", "LANG", "LC_ALL", "PYTHONUNBUFFERED", "PYTHONPATH"}
-            for k, v in custom_env.items():
-                k_upper = k.upper()
-                if k_upper not in allowed_custom_env_keys:
-                    continue
-                if k_upper == "PYTHONPATH":
-                    container_env["PYTHONPATH"] = f"/workspace/.deps:/workspace:{v}"
-                else:
-                    container_env[k_upper] = str(v)
+            container_env.update(filter_custom_env(custom_env))
 
         for k in sorted(container_env.keys()):
             docker_cmd.extend(["-e", f"{k}={container_env[k]}"])
@@ -364,8 +372,12 @@ class ContainerBackend(SandboxBackend):
                     except Exception as exc:
                         logger.debug("Pipe closing encountered error: %s", exc)
 
-            t_out = threading.Thread(target=drain_pipe, args=(proc.stdout, stdout_data), daemon=True)
-            t_err = threading.Thread(target=drain_pipe, args=(proc.stderr, stderr_data), daemon=True)
+            t_out = threading.Thread(
+                target=drain_pipe, args=(proc.stdout, stdout_data), daemon=True
+            )
+            t_err = threading.Thread(
+                target=drain_pipe, args=(proc.stderr, stderr_data), daemon=True
+            )
             t_out.start()
             t_err.start()
 
@@ -374,7 +386,10 @@ class ContainerBackend(SandboxBackend):
             except subprocess.TimeoutExpired:
                 timed_out = True
                 # Kill container immediately
-                subprocess.run(["docker", "kill", container_name], capture_output=True, check=False)
+                try:
+                    subprocess.run(["docker", "kill", container_name], capture_output=True, timeout=15, check=False)
+                except (subprocess.SubprocessError, OSError) as kill_exc:
+                    logger.debug("Container docker kill error: %s", kill_exc)
                 try:
                     proc.kill()
                     proc.wait(timeout=2.0)
@@ -423,7 +438,10 @@ class ContainerBackend(SandboxBackend):
 
         except Exception as exc:
             # Cleanup container on failure
-            subprocess.run(["docker", "rm", "-f", container_name], capture_output=True, check=False)
+            try:
+                subprocess.run(["docker", "rm", "-f", container_name], capture_output=True, timeout=15, check=False)
+            except (subprocess.SubprocessError, OSError) as rm_exc:
+                logger.debug("Container cleanup rm error: %s", rm_exc)
             duration_ms = (time.perf_counter() - start_time) * 1000.0
             logger.error("container_execution_error", extra={"task_id": task_id, "error": str(exc)})
             return WorkspaceCommandResult(
@@ -485,7 +503,10 @@ class ContainerBackend(SandboxBackend):
         # Kill any active container for this task
         container_name = self._active_containers.pop(clean_id, None)
         if container_name:
-            subprocess.run(["docker", "rm", "-f", container_name], capture_output=True, check=False)
+            try:
+                subprocess.run(["docker", "rm", "-f", container_name], capture_output=True, timeout=15, check=False)
+            except (subprocess.SubprocessError, OSError) as rm_exc:
+                logger.debug("Container destroy rm error: %s", rm_exc)
 
         self._monitors.pop(clean_id, None)
 

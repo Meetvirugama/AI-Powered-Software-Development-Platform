@@ -155,20 +155,31 @@ class SymbolExtractor:
                 return
 
             if t == "impl_item":
-                # Rust impl block: for `impl Trait for Type`, pick the target Type after `for`
-                # (stop before `declaration_list` so body types do not overwrite impl_name).
+                # Rust impl block: resolve implemented target type (`impl Type` or `impl Trait for Type`)
                 impl_name = ""
-                saw_for = False
-                for c in node.children:
-                    if c.type == "declaration_list":
-                        break
-                    if c.type == "for":
-                        saw_for = True
-                        impl_name = ""
-                        continue
-                    if c.type in ("type_identifier", "identifier"):
-                        if saw_for or not impl_name:
-                            impl_name = get_text(c)
+                type_node = node.child_by_field_name("type") if hasattr(node, "child_by_field_name") else None
+                if type_node is not None:
+                    if type_node.type in ("type_identifier", "identifier"):
+                        impl_name = get_text(type_node)
+                    else:
+                        for sub in type_node.children:
+                            if sub.type in ("type_identifier", "identifier"):
+                                impl_name = get_text(sub)
+                if not impl_name:
+                    saw_for = False
+                    fallback_names: list[str] = []
+                    for c in node.children:
+                        if c.type == "for":
+                            saw_for = True
+                            fallback_names.clear()
+                        elif c.type in ("type_identifier", "identifier"):
+                            fallback_names.append(get_text(c))
+                        elif c.type in ("generic_type", "scoped_type_identifier"):
+                            for sub in c.children:
+                                if sub.type in ("type_identifier", "identifier"):
+                                    fallback_names.append(get_text(sub))
+                    if fallback_names:
+                        impl_name = fallback_names[-1] if not saw_for else fallback_names[0]
                 matching_parent = next(
                     (s.id for s in symbols if s.name == impl_name and s.kind in ("class", "interface")),
                     parent_id,

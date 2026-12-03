@@ -59,7 +59,7 @@ describe('RepositoryTaskStudio Selection & Query Invalidation (P0.3 & P0.4)', ()
       }),
     );
 
-    renderTaskStudio('/app/repositories/repo-1/studios/tasks?taskId=task-seed-1');
+    renderTaskStudio('/app/repositories/repo-1/tasks?taskId=task-seed-1');
     await screen.findByText('Plan returned by the saved-plan API');
     fireEvent.click(screen.getByRole('button', { name: 'Review Plan' }));
     await waitFor(() => expect(requestedVersions).toEqual(['1', '1']));
@@ -79,7 +79,7 @@ describe('RepositoryTaskStudio Selection & Query Invalidation (P0.3 & P0.4)', ()
       })),
     );
 
-    renderTaskStudio('/app/repositories/repo-1/studios/tasks?taskId=task-seed-2');
+    renderTaskStudio('/app/repositories/repo-1/tasks?taskId=task-seed-2');
     expect(await screen.findByText(/execution sandbox is unavailable/i)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Run Approved Plan' })).toBeDisabled();
   });

@@ -67,6 +67,24 @@ def test_blocklist_valid_token_cache_ttl_is_30s(monkeypatch: pytest.MonkeyPatch)
     auth_core.clear_blocklist_cache()
 
 
+def test_blocklist_valid_token_cache_ttl_is_45s(monkeypatch: pytest.MonkeyPatch) -> None:
+    auth_core.clear_blocklist_cache()
+
+    async def _not_revoked(*_args: Any, **_kwargs: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(auth_core, "_check_redis_blocklist", _not_revoked)
+    before = time.monotonic()
+    res = asyncio.run(auth_core._is_token_blocklisted_async("jti-valid-45s"))
+    assert res is False
+    cached = auth_core._BLOCKLIST_CACHE.get("jti-valid-45s")
+    assert cached is not None
+    is_revoked, expires_at = cached
+    assert is_revoked is False
+    assert (expires_at - before) >= 44.0
+    auth_core.clear_blocklist_cache()
+
+
 def test_async_redis_rate_limit_store_hit() -> None:
     class FakePipeline:
         def __init__(self, store: dict[str, int]) -> None:
@@ -283,8 +301,8 @@ def test_cross_file_batch_indexing_and_progress_callback(
 
     class BatchCountingEmbeddingService:
         dimensions = 768
-        profile_version = "v2"
-        model_name = "models/gemini-embedding-001"
+        profile_version = "jina-code-v1"
+        model_name = "jina-embeddings-v2-base-code"
 
         async def embed_documents(self, texts: list[str], **_kwargs: Any) -> list[list[float]]:
             embed_calls.append(len(texts))
@@ -317,7 +335,11 @@ def test_cross_file_batch_indexing_and_progress_callback(
     assert len(embed_calls) == 3
     assert stats["indexed"] == 12
     assert stats["chunks_embedded"] >= 12
-    assert len(progress_events) == 3
+    batch_completed_events = [
+        e for e in progress_events if e.get("substage") == "db_persistence_completed"
+    ]
+    assert len(batch_completed_events) == 3
+    assert len(progress_events) >= 3
     assert progress_events[-1]["current_file_index"] == 12
     assert progress_events[-1]["files_scanned"] == 12
 

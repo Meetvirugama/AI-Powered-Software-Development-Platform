@@ -79,7 +79,7 @@ ROLE="${SERVICE_ROLE:-${1:-api}}"
 
 if [ "$ROLE" = "migrate" ]; then
     echo "Running release database migrations once per release using $ALEMBIC_CONFIG (T9.2)..."
-    exec $PY_BIN -m alembic -c "$ALEMBIC_CONFIG" upgrade head
+    exec $PY_BIN -m app.core.migration_lock "$ALEMBIC_CONFIG"
 fi
 
 if [ "$ROLE" = "worker" ] || [ "$ROLE" = "sync_worker" ]; then
@@ -90,6 +90,11 @@ fi
 if [ "$ROLE" = "sync_worker_web" ]; then
     exec $PY_BIN -m uvicorn app.workers.sync_worker:worker_app \
         --host 0.0.0.0 --port "${WEBSITES_PORT:-${PORT:-8000}}"
+fi
+
+if [ "$ROLE" = "workflow_worker" ]; then
+    echo "Starting standalone background workflow worker process..."
+    exec $PY_BIN -m app.workers.workflow_worker
 fi
 
 if [ "$ROLE" = "webhook_worker" ]; then
@@ -104,12 +109,12 @@ fi
 
 # Run alembic migrations if database is configured (Supabase / Azure Postgres / local Postgres)
 if [ -n "$DATABASE_URL" ] && [[ "$DATABASE_URL" == *"postgres"* ]] && [ "${RUN_MIGRATIONS_ON_STARTUP:-true}" != "false" ]; then
-    echo "Applying database migrations using $ALEMBIC_CONFIG..."
+    echo "Applying database migrations using $ALEMBIC_CONFIG with advisory lock..."
     ENV_LOWER=$(echo "${APP_ENV:-development}" | tr '[:upper:]' '[:lower:]')
     if [ "$ENV_LOWER" = "production" ] || [ "$ENV_LOWER" = "prod" ]; then
-        $PY_BIN -m alembic -c "$ALEMBIC_CONFIG" upgrade head
+        $PY_BIN -m app.core.migration_lock "$ALEMBIC_CONFIG"
     else
-        $PY_BIN -m alembic -c "$ALEMBIC_CONFIG" upgrade head || echo "Database migration notice: Continuing local startup."
+        $PY_BIN -m app.core.migration_lock "$ALEMBIC_CONFIG" || echo "Database migration notice: Continuing local startup."
     fi
 fi
 
