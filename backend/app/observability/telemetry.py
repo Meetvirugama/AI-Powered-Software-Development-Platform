@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Sequence
 from typing import Any
+from urllib.parse import urlsplit
 
 from opentelemetry import metrics, trace
 from opentelemetry.sdk.metrics import MeterProvider
@@ -138,6 +139,20 @@ class TelemetryManager:
             elif self.traces_exporter == "otlp" and (endpoint := (self.otlp_endpoint or "").strip()):
                 try:
                     from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+
+                    parsed = urlsplit(endpoint)
+                    port = parsed.port
+                    if (
+                        parsed.scheme not in {"http", "https"}
+                        or not parsed.hostname
+                        or port == 0
+                        or parsed.username is not None
+                        or parsed.fragment
+                        or parsed.query
+                        or any(char.isspace() or ord(char) < 32 for char in endpoint)
+                        or "\\" in endpoint
+                    ):
+                        raise ValueError("Invalid OTLP HTTP endpoint")
                     headers_dict = {}
                     if self.otlp_headers:
                         for item in self.otlp_headers.split(","):

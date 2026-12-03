@@ -123,6 +123,29 @@ def test_otel_configuration_bounds_and_exporter_failure(monkeypatch, caplog):
     assert "telemetry_otlp_exporter_init_failed" not in caplog.text
 
 
+@pytest.mark.parametrize("endpoint", [
+    "/v1/traces",
+    "grpc://collector.invalid/v1/traces",
+    "https:///v1/traces",
+    "https://collector.invalid:65536/v1/traces",
+    "https://collector.invalid:0/v1/traces",
+    "https://collector.invalid/v1/traces?credential=dummy-query",
+    "https://dummy-user@collector.invalid/v1/traces",
+])
+def test_invalid_otlp_endpoint_keeps_telemetry_running(endpoint, monkeypatch, caplog):
+    from opentelemetry.exporter.otlp.proto.http import trace_exporter
+
+    exporter = MagicMock()
+    monkeypatch.setattr(trace_exporter, "OTLPSpanExporter", exporter)
+    manager = setup_telemetry(SimpleNamespace(
+        otel_enabled=True, otel_traces_exporter="otlp", otel_exporter_otlp_endpoint=endpoint,
+    ))
+    assert manager.is_initialized
+    exporter.assert_not_called()
+    assert "telemetry_otlp_exporter_init_failed" in caplog.text
+    assert endpoint not in caplog.text
+
+
 def test_fastapi_spans_exclude_health_and_sensitive_headers(monkeypatch):
     monkeypatch.setenv("OTEL_INSTRUMENTATION_HTTP_CAPTURE_HEADERS_SERVER_REQUEST", ".*")
     monkeypatch.setenv("OTEL_INSTRUMENTATION_HTTP_CAPTURE_HEADERS_SERVER_RESPONSE", ".*")
