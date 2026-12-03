@@ -558,6 +558,7 @@ export interface VerificationCheckItem {
 export interface VerificationResult {
   task_id: string;
   verified_revision: string;
+  base_revision?: string | null;
   status: VerificationOverallStatus;
   checks: VerificationCheckItem[];
   blocking_findings: VerificationFinding[];
@@ -641,6 +642,15 @@ export interface TaskDiffRanges {
   total_files_changed: number;
   total_additions: number;
   total_deletions: number;
+}
+
+export interface RevertWorkspaceFileResponse {
+  task_id: string;
+  file_path: string;
+  reverted: boolean;
+  verification_invalidated: boolean;
+  status: string;
+  message: string;
 }
 
 // ============================================================================

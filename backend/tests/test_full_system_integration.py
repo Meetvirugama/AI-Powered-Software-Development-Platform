@@ -2,7 +2,7 @@
 Validates the end-to-end integration across all architecture tiers:
 1. GitHub Sync, AST parsing, Symbol extraction, and Chunker with 768-d embeddings in real DB.
 2. Multi-repository isolation and cross-repository leak prevention at DB and grounding levels.
-3. Gemini Embedding provider verification with 768 dimensions and controlled transport.
+3. Jina Embedding provider verification with 768 dimensions and controlled transport.
 4. Hybrid retrieval flow: Vector similarity + Lexical search + RRF Fusion + CrossEncoder reranking.
 5. Context and Prompt builders respecting token budgets and prompt injection separation.
 6. End-to-end RAG pipeline with LLM generation and authoritative database citation validation.
@@ -24,7 +24,7 @@ import respx
 from sqlalchemy.orm import Session
 
 from ai.context.builder import ContextBuilder
-from ai.embeddings.gemini_provider import GeminiEmbeddingProvider
+from ai.embeddings.jina_provider import JinaEmbeddingProvider
 from ai.llm.schemas import LLMRequest, LLMResponse, Message
 from ai.pipeline import RAGPipeline
 from ai.retrieval.base import CodeChunk as RetrievedChunk
@@ -297,30 +297,31 @@ class TestFullSystemIntegration:
 
     @pytest.mark.asyncio
     @respx.mock
-    async def test_gemini_embedding_provider_real_dimensions_controlled_transport(self) -> None:
-        """Verifies GeminiEmbeddingProvider generates 768-dimensional embeddings with controlled transport."""
-        provider = GeminiEmbeddingProvider(
-            api_keys=["gemini-integration-key-xyz"],
+    async def test_jina_embedding_provider_real_dimensions_controlled_transport(self) -> None:
+        """Verifies JinaEmbeddingProvider generates 768-dimensional embeddings with controlled transport."""
+        provider = JinaEmbeddingProvider(
+            api_keys=["jina-integration-key-xyz"],
             dimensions=EMBEDDING_DIM,
         )
 
-        # Mock Gemini Batch Embedding API endpoint with dynamic batch length handling
-        dummy_vector_768 = [0.0123 * (i % 25) for i in range(EMBEDDING_DIM)]
+        # Mock Jina Embedding API endpoint with dynamic batch length handling
+        dummy_vector_768 = [0.0123 * ((i % 25) + 1) for i in range(EMBEDDING_DIM)]
         assert len(dummy_vector_768) == 768
 
         import json
 
-        def _mock_gemini_api(request: httpx.Request) -> httpx.Response:
+        def _mock_jina_api(request: httpx.Request) -> httpx.Response:
             body = json.loads(request.content)
-            count = len(body.get("requests", []))
+            count = len(body.get("input", []))
             return httpx.Response(
                 200,
-                json={"embeddings": [{"values": dummy_vector_768} for _ in range(count)]},
+                json={
+                    "model": "jina-embeddings-v2-base-code",
+                    "data": [{"index": i, "embedding": dummy_vector_768} for i in range(count)],
+                },
             )
 
-        respx.post(
-            "https://generativelanguage.googleapis.com/v1beta/models/gemini-embedding-001:batchEmbedContents"
-        ).mock(side_effect=_mock_gemini_api)
+        respx.post("https://api.jina.ai/v1/embeddings").mock(side_effect=_mock_jina_api)
 
         embeddings = await provider.embed_batch(["def hash_password(): pass", "def verify_token(): pass"])
         assert len(embeddings) == 2
@@ -539,7 +540,7 @@ class TestFullSystemIntegration:
                 ],
                 "confidence": "high"
             }""",
-            model="gemini-flash-lite-latest",
+            model="openai/gpt-oss-120b",
             prompt_tokens=150,
             completion_tokens=40,
             total_tokens=190,

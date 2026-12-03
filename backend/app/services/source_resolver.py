@@ -83,6 +83,7 @@ class SourceResolutionResult:
     from_cache: bool = False
     ambiguity_candidates: list[str] = field(default_factory=list)
     latency_ms: float = 0.0
+    raw_content: str | None = field(default=None, repr=False)
 
 
 @dataclass
@@ -590,9 +591,9 @@ class SourceResolver:
         allow_github_fallback: bool = True,
         timeout_seconds: float | None = None,
         skip_db_chunks: bool = False,
+        include_raw_for_static_scan: bool = False,
         preloaded_repo: Any = None,
         preloaded_file: Any = None,
-        require_pinned_sha: bool = False,
     ) -> SourceResolutionResult:
         """Read repository source (DB-first with authorized GitHub fallback)."""
         t0 = time.perf_counter()
@@ -608,9 +609,9 @@ class SourceResolver:
                 ref=ref,
                 allow_github_fallback=allow_github_fallback,
                 skip_db_chunks=skip_db_chunks,
+                include_raw_for_static_scan=include_raw_for_static_scan,
                 preloaded_repo=preloaded_repo,
                 preloaded_file=preloaded_file,
-                require_pinned_sha=require_pinned_sha,
                 started_at=t0,
             )
 
@@ -668,10 +669,10 @@ class SourceResolver:
         ref: str | None,
         allow_github_fallback: bool,
         skip_db_chunks: bool,
+        include_raw_for_static_scan: bool,
         preloaded_repo: Any,
         preloaded_file: Any,
         started_at: float,
-        require_pinned_sha: bool = False,
     ) -> SourceResolutionResult:
         def _elapsed() -> float:
             return round((time.perf_counter() - started_at) * 1000.0, 2)
@@ -1042,32 +1043,12 @@ class SourceResolver:
                 latency_ms=_elapsed(),
             )
 
-        if require_pinned_sha:
-            resolved_ref = (
-                ref
-                or getattr(repo_record, "last_indexed_commit_sha", None)
-                or getattr(repo_record, "active_commit_sha", None)
-            )
-            if not resolved_ref:
-                return SourceResolutionResult(
-                    ok=False,
-                    repository_id=repo_uuid,
-                    file_path=display_path,
-                    file_id=getattr(file_record, "id", None),
-                    provenance="none",
-                    status="github_fallback_unavailable",
-                    error_message=(
-                        f"GitHub fallback unavailable for '{display_path}': no immutable indexed commit SHA is known."
-                    ),
-                    latency_ms=_elapsed(),
-                )
-        else:
-            resolved_ref = (
-                ref
-                or getattr(repo_record, "last_indexed_commit_sha", None)
-                or getattr(repo_record, "active_commit_sha", None)
-                or getattr(repo_record, "default_branch", None)
-            )
+        resolved_ref = (
+            ref
+            or getattr(repo_record, "last_indexed_commit_sha", None)
+            or getattr(repo_record, "active_commit_sha", None)
+            or getattr(repo_record, "default_branch", None)
+        )
         candidates = _build_github_candidates(
             safe_path,
             repo_record,
@@ -1086,27 +1067,6 @@ class SourceResolver:
                     user_id=user_uuid,
                     request=FileContentRequest(path=candidate, ref=resolved_ref),
                 )
-                if (
-                    require_pinned_sha
-                    and resolved_ref
-                    and getattr(resp, "commit_sha", None)
-                    and str(resp.commit_sha).strip() != str(resolved_ref).strip()
-                ):
-                    return SourceResolutionResult(
-                        ok=False,
-                        repository_id=repo_uuid,
-                        file_path=candidate,
-                        file_id=getattr(file_record, "id", None),
-                        commit_sha=getattr(resp, "commit_sha", None),
-                        ref=getattr(resp, "ref", None),
-                        provenance="none",
-                        status="github_retrieval_failed",
-                        error_message=(
-                            f"GitHub fallback revision mismatch for '{candidate}' "
-                            f"(expected {resolved_ref}, got {resp.commit_sha})."
-                        ),
-                        latency_ms=_elapsed(),
-                    )
             except APIError as api_exc:
                 last_api_error = api_exc
                 msg_lower = (api_exc.message or "").lower()
@@ -1289,13 +1249,15 @@ class SourceResolver:
                 )
 
             if start_line is None and end_line is None:
+                raw_slice = full_text
                 sliced_content = redact(full_text)
                 req_start = 1
                 actual_end = total_lines
             else:
                 req_start = start_line or 1
                 actual_end = min(end_line, total_lines) if end_line is not None else total_lines
-                sliced_content = redact("\n".join(full_lines[req_start - 1 : actual_end]))
+                raw_slice = "\n".join(full_lines[req_start - 1 : actual_end])
+                sliced_content = redact(raw_slice)
 
             return SourceResolutionResult(
                 ok=True,
@@ -1313,6 +1275,7 @@ class SourceResolver:
                 ref=getattr(resp, "ref", None),
                 from_cache=bool(getattr(resp, "from_cache", False)),
                 latency_ms=_elapsed(),
+                raw_content=raw_slice if include_raw_for_static_scan else None,
             )
 
         # All candidates returned 404

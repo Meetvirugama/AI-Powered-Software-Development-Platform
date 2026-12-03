@@ -37,9 +37,6 @@ DEFAULT_SAFETY_FACTOR: float = 1.15
 PROVIDER_ENCODINGS: dict[str, str] = {
     "openai": "cl100k_base",
     "groq": "cl100k_base",
-    # Gemini uses a proprietary SentencePiece tokenizer (~256k vocab).
-    # Local tiktoken is retained for speed as an explicit approximation with safety factor.
-    "gemini": "cl100k_base",
 }
 
 # Model-specific encoding mappings
@@ -56,30 +53,17 @@ MODEL_ENCODINGS: dict[str, str] = {
     "gpt-4": "cl100k_base",
     "gpt-4-turbo": "cl100k_base",
     "gpt-3.5-turbo": "cl100k_base",
-    # Groq models (BPE compatible)
+    # Active Groq models (BPE compatible)
     "openai/gpt-oss-120b": "cl100k_base",
+    "openai/gpt-oss-20b": "cl100k_base",
     "llama-3.3-70b-versatile": "cl100k_base",
     "llama-3.1-8b-instant": "cl100k_base",
-    "qwen/qwen3.8-27b": "cl100k_base",
-    # Gemini models (approximate cl100k_base)
-    "gemini-3.8-flash": "cl100k_base",
-    "gemini-3.8-flash-lite": "cl100k_base",
-    "gemini-2.5-flash": "cl100k_base",
-    "gemini-2.5-flash-lite": "cl100k_base",
-    "gemini-3.5-flash-lite": "cl100k_base",
-    "gemini-3.5-flash": "cl100k_base",
-    "gemini-flash-latest": "cl100k_base",
-    "gemini-flash-lite-latest": "cl100k_base",
-    "gemini-1.5-flash": "cl100k_base",
-    "gemini-2.0-flash": "cl100k_base",
-    "gemini-1.5-pro": "cl100k_base",
 }
 
 # Provider-specific safety factors
 PROVIDER_SAFETY_FACTORS: dict[str, float] = {
-    "gemini": 1.15,  # ~10-20% tokenizer discrepancy margin for SentencePiece vs cl100k_base
-    "groq": 1.05,    # Groq hosts Llama/gpt-oss BPE models, slight variance
-    "openai": 1.0,   # Exact tokenization via tiktoken
+    "groq": 1.05,  # Groq hosts gpt-oss/Llama BPE models, slight framing variance
+    "openai": 1.0,  # Exact tokenization via tiktoken
 }
 
 
@@ -177,11 +161,6 @@ def _get_encoder(encoding_name: str = _ENCODING_NAME) -> Any:
         return None
 
 
-def get_tokenizer_mode(encoding_name: str = _ENCODING_NAME) -> str:
-    """Report honestly whether counting uses tiktoken BPE or offline regex approximation."""
-    return "tiktoken" if _get_encoder(encoding_name) is not None else "offline_regex_approx"
-
-
 def _approximate_bpe_tokens(text: str) -> int:
     """Approximate cl100k_base token count offline when tiktoken blob cache is unreachable."""
     if not text:
@@ -247,81 +226,6 @@ def estimate_tokens(
     return count_tokens(text, encoding_name=enc, safety_factor=factor)
 
 
-@dataclass(frozen=True)
-class RequestTokenEstimate:
-    """Detailed token estimate for a complete model request payload."""
-
-    raw_tokens: int
-    estimated_tokens: int
-    safety_factor: float
-    encoding_name: str
-    tokenizer_mode: str
-    provider: str | None = None
-    model: str | None = None
-    message_tokens: int = 0
-    framing_tokens: int = 0
-    tool_call_tokens: int = 0
-    tool_result_tokens: int = 0
-    tool_definition_tokens: int = 0
-    schema_tokens: int = 0
-
-
-def _coerce_positive_int(val: Any, name: str) -> int:
-    if isinstance(val, bool) or not isinstance(val, (int, float)):
-        raise ValueError(f"{name} must be a positive integer, got {val!r}")
-    fval = float(val)
-    if not math.isfinite(fval) or fval <= 0 or fval != int(fval):
-        raise ValueError(f"{name} must be a finite positive integer, got {val!r}")
-    return int(fval)
-
-
-def compute_input_token_cap(
-    *,
-    app_window: int | None,
-    model_window: int | None,
-    output_reserve: int,
-    agent_input_allowance: int | None = None,
-) -> int:
-    """Compute effective input token cap: min(min(W_app, W_model) - O, A)."""
-    windows: list[int] = []
-    if app_window is not None:
-        windows.append(_coerce_positive_int(app_window, "app_window"))
-    if model_window is not None:
-        windows.append(_coerce_positive_int(model_window, "model_window"))
-    if not windows:
-        raise ValueError("At least one of app_window or model_window must be provided.")
-
-    if isinstance(output_reserve, bool) or not isinstance(output_reserve, (int, float)):
-        raise ValueError(f"output_reserve must be non-negative integer, got {output_reserve!r}")
-    f_out = float(output_reserve)
-    if not math.isfinite(f_out) or f_out < 0 or f_out != int(f_out):
-        raise ValueError(f"output_reserve must be a non-negative integer, got {output_reserve!r}")
-    reserve_int = int(f_out)
-
-    effective_window = min(windows)
-    cap = effective_window - reserve_int
-    if agent_input_allowance is not None:
-        if isinstance(agent_input_allowance, bool) or not isinstance(agent_input_allowance, (int, float)):
-            raise ValueError(f"agent_input_allowance must be an integer, got {agent_input_allowance!r}")
-        cap = min(cap, int(agent_input_allowance))
-    return cap
-
-
-def _serialize_accounting_value(value: Any) -> str:
-    if value is None:
-        return ""
-    if isinstance(value, str):
-        return value
-    if hasattr(value, "model_dump") and callable(value.model_dump):
-        value = value.model_dump(exclude_none=True)
-    elif hasattr(value, "to_dict") and callable(value.to_dict):
-        value = value.to_dict()
-    try:
-        return json.dumps(value, ensure_ascii=False, sort_keys=True, default=str)
-    except Exception:
-        return str(value)
-
-
 def estimate_messages_tokens(
     messages: Sequence[Any],
     provider: str | None = None,
@@ -330,201 +234,22 @@ def estimate_messages_tokens(
     per_message_overhead: int = 4,
 ) -> int:
     """
-    Estimate total input tokens for a sequence of conversation messages including per-message framing
-    and any attached tool-call / tool-result metadata.
+    Estimate total input tokens for a sequence of conversation messages including per-message framing.
     """
     if not messages:
         return 0
-    return estimate_request_tokens(
-        {"messages": list(messages)},
-        provider=provider,
-        model=model,
-        safety_factor=safety_factor,
-        per_message_overhead=per_message_overhead,
-    ).estimated_tokens
-
-
-def estimate_request_tokens(
-    request: Any,
-    *,
-    provider: str | None = None,
-    model: str | None = None,
-    safety_factor: float | None = None,
-    per_message_overhead: int = 4,
-) -> RequestTokenEstimate:
-    """
-    Estimate complete input tokens for an LLMRequest, LLMToolRequest, or provider accounting payload.
-
-    Counts system/user/assistant/tool messages, correlation/role/name framing, assistant tool-call
-    arguments, tool results, tool definitions, and structured-output schemas.
-    Excludes output token reservations (e.g. max_tokens/maxOutputTokens) and applies safety_factor once.
-    """
-    resolved_provider = provider
-    resolved_model = model
-
-    if isinstance(request, Sequence) and not isinstance(request, (str, bytes, bytearray)):
-        payload: dict[str, Any] = {"messages": list(request)}
-    elif isinstance(request, dict):
-        payload = request
-    else:
-        payload = {
-            "model": getattr(request, "model", None),
-            "messages": list(getattr(request, "messages", []) or []),
-            "tools": getattr(request, "tools", None),
-            "tool_choice": getattr(request, "tool_choice", None),
-            "response_format": getattr(request, "response_format", None),
-            "response_schema": getattr(request, "response_schema", None),
-            "response_schema_mode": getattr(request, "response_schema_mode", None),
-        }
-
-    if not resolved_model and isinstance(payload.get("model"), str):
-        resolved_model = payload.get("model")
-
-    enc = get_encoding_for_model(model=resolved_model, provider=resolved_provider)
-    factor = get_safety_factor(provider=resolved_provider, custom_factor=safety_factor)
-    mode = get_tokenizer_mode(enc)
-
-    message_tokens = 0
-    framing_tokens = 0
-    tool_call_tokens = 0
-    tool_result_tokens = 0
-    tool_definition_tokens = 0
-    schema_tokens = 0
-
-    def _raw_count(text: str) -> int:
-        return count_tokens(text, encoding_name=enc, safety_factor=1.0) if text else 0
-
-    # 1. Gemini-style system_instruction & contents payload
-    sys_instr = payload.get("system_instruction")
-    if isinstance(sys_instr, dict):
-        parts = sys_instr.get("parts") or []
-        sys_text = "\n".join(str(p.get("text", "")) for p in parts if isinstance(p, dict) and p.get("text"))
-        if sys_text:
-            message_tokens += _raw_count(sys_text)
-            framing_tokens += per_message_overhead
-
-    contents = payload.get("contents")
-    if isinstance(contents, list):
-        for entry in contents:
-            if not isinstance(entry, dict):
-                message_tokens += _raw_count(_serialize_accounting_value(entry))
-                framing_tokens += per_message_overhead
-                continue
-            role = str(entry.get("role") or "")
-            framing_tokens += per_message_overhead + (_raw_count(role) if role else 0)
-            for part in entry.get("parts") or []:
-                if not isinstance(part, dict):
-                    message_tokens += _raw_count(_serialize_accounting_value(part))
-                    continue
-                if "text" in part and part["text"] is not None:
-                    message_tokens += _raw_count(str(part["text"]))
-                if "functionCall" in part:
-                    tool_call_tokens += _raw_count(_serialize_accounting_value(part["functionCall"]))
-                if "functionResponse" in part:
-                    tool_result_tokens += _raw_count(_serialize_accounting_value(part["functionResponse"]))
-
-    # 2. OpenAI/normalized messages list
-    messages = payload.get("messages")
-    if isinstance(messages, Sequence) and not isinstance(messages, (str, bytes, bytearray)):
-        for msg in messages:
-            if isinstance(msg, dict):
-                role = str(msg.get("role") or "")
-                content = msg.get("content")
-                name = msg.get("name")
-                tool_call_id = msg.get("tool_call_id")
-                tool_calls = msg.get("tool_calls")
-            else:
-                role = str(getattr(msg, "role", "") or "")
-                content = getattr(msg, "content", "")
-                name = getattr(msg, "name", None)
-                tool_call_id = getattr(msg, "tool_call_id", None)
-                tool_calls = getattr(msg, "tool_calls", None)
-
-            if isinstance(content, dict):
-                content_str = _serialize_accounting_value(content)
-            elif content is None:
-                content_str = ""
-            else:
-                content_str = str(content)
-
-            if role == "tool":
-                tool_result_tokens += _raw_count(content_str)
-            else:
-                message_tokens += _raw_count(content_str)
-
-            meta_extra = "".join(
-                part for part in (str(name or ""), str(tool_call_id or "")) if part
-            )
-            framing_tokens += per_message_overhead + _raw_count(meta_extra)
-
-            if tool_calls:
-                for tc in tool_calls:
-                    tool_call_tokens += _raw_count(_serialize_accounting_value(tc))
-
-    # 3. Tool definitions & tool_choice / toolConfig
-    tools = payload.get("tools")
-    if tools:
-        tool_list = list(tools) if isinstance(tools, Sequence) and not isinstance(tools, (str, bytes)) else [tools]
-        for tool_def in tool_list:
-            tool_definition_tokens += _raw_count(_serialize_accounting_value(tool_def))
-
-    for tc_key in ("tool_choice", "toolConfig"):
-        tc_val = payload.get(tc_key)
-        if tc_val is not None:
-            tool_definition_tokens += _raw_count(_serialize_accounting_value(tc_val))
-
-    # 4. Structured output schemas / response_format / Gemini generationConfig schema fields
-    resp_format = payload.get("response_format")
-    if resp_format is not None:
-        schema_tokens += _raw_count(_serialize_accounting_value(resp_format))
-
-    resp_schema = payload.get("response_schema")
-    if resp_schema is not None:
-        if hasattr(resp_schema, "model_json_schema") and callable(resp_schema.model_json_schema):
+    enc = get_encoding_for_model(model=model, provider=provider)
+    factor = get_safety_factor(provider=provider, custom_factor=safety_factor)
+    total_raw = 0
+    for msg in messages:
+        content = getattr(msg, "content", "") or ""
+        if isinstance(content, dict):
             try:
-                schema_dict = resp_schema.model_json_schema()
-                schema_tokens += _raw_count(_serialize_accounting_value(schema_dict))
+                content = json.dumps(content)
             except Exception:
-                schema_tokens += _raw_count(str(resp_schema))
-        else:
-            schema_tokens += _raw_count(_serialize_accounting_value(resp_schema))
-
-    gen_cfg = payload.get("generationConfig")
-    if isinstance(gen_cfg, dict):
-        # Count only schema/mime directives, NEVER maxOutputTokens/temperature output params
-        schema_subset = {
-            k: v
-            for k, v in gen_cfg.items()
-            if k in ("responseMimeType", "responseSchema")
-        }
-        if schema_subset:
-            schema_tokens += _raw_count(_serialize_accounting_value(schema_subset))
-
-    raw_tokens = (
-        message_tokens
-        + framing_tokens
-        + tool_call_tokens
-        + tool_result_tokens
-        + tool_definition_tokens
-        + schema_tokens
-    )
-    estimated = int(math.ceil(raw_tokens * factor)) if raw_tokens > 0 else 0
-
-    return RequestTokenEstimate(
-        raw_tokens=raw_tokens,
-        estimated_tokens=estimated,
-        safety_factor=factor,
-        encoding_name=enc,
-        tokenizer_mode=mode,
-        provider=resolved_provider,
-        model=resolved_model,
-        message_tokens=message_tokens,
-        framing_tokens=framing_tokens,
-        tool_call_tokens=tool_call_tokens,
-        tool_result_tokens=tool_result_tokens,
-        tool_definition_tokens=tool_definition_tokens,
-        schema_tokens=schema_tokens,
-    )
+                content = str(content)
+        total_raw += count_tokens(str(content), encoding_name=enc) + per_message_overhead
+    return int(math.ceil(total_raw * factor))
 
 
 def fit_history(
@@ -546,7 +271,9 @@ def fit_history(
     kept: list[ChatMessage] = []
     used = 0
     for msg in reversed(history):
-        tokens = count_tokens(formatter(msg), encoding_name=encoding_name, safety_factor=safety_factor)
+        tokens = count_tokens(
+            formatter(msg), encoding_name=encoding_name, safety_factor=safety_factor
+        )
         if used + tokens > budget:
             break
         kept.append(msg)
@@ -582,7 +309,9 @@ def fit_items(
     kept: list[Any] = []
     used = 0
     for item in items:
-        tokens = count_tokens(formatter(item), encoding_name=encoding_name, safety_factor=safety_factor)
+        tokens = count_tokens(
+            formatter(item), encoding_name=encoding_name, safety_factor=safety_factor
+        )
         if used + tokens > budget:
             # Skip this item but keep going: a single large item used to `break` the loop, so one
             # oversized top-ranked chunk could leave the prompt with no code at all even though
@@ -650,7 +379,9 @@ class TokenCalibrationTracker:
 
     def __init__(self, max_samples: int = 1000) -> None:
         self._max_samples = max_samples
-        self._samples: collections.deque[TokenCalibrationSample] = collections.deque(maxlen=max_samples)
+        self._samples: collections.deque[TokenCalibrationSample] = collections.deque(
+            maxlen=max_samples
+        )
         self._lock = threading.Lock()
 
     def record_sample(
@@ -675,7 +406,9 @@ class TokenCalibrationTracker:
                 provider=str(provider or "unknown"),
                 model=str(model or "unknown"),
                 estimated_tokens=int(estimated_tokens) if estimated_tokens is not None else 0,
-                actual_input_tokens=int(actual_input_tokens) if actual_input_tokens is not None else None,
+                actual_input_tokens=int(actual_input_tokens)
+                if actual_input_tokens is not None
+                else None,
                 ratio=ratio,
                 timestamp=ts,
                 feature=feature,

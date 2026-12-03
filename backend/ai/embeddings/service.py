@@ -28,8 +28,8 @@ from .client import (
     EmbeddingError,
     EmbeddingProfile,
     EmbeddingProvider,
-    GeminiTaskType,
     InvalidVectorError,
+    JinaTaskType,
     l2_normalize_vector,
 )
 
@@ -47,8 +47,8 @@ class EmbeddingService:
 
     Wraps an ``EmbeddingProvider`` with:
     - **Dimension & Finite Validation**: Rejects malformed vectors immediately (non-retryable).
-    - **Task-Aware Document/Query Embedding**: Dispatches `RETRIEVAL_DOCUMENT` for indexing
-      and `CODE_RETRIEVAL_QUERY` for search queries, with consistent L2 normalization.
+    - **Task-Aware Document/Query Embedding**: Dispatches `retrieval.passage` for indexing
+      and `retrieval.query` for search queries, with consistent L2 normalization.
     - **Batching & Concurrency Limits**: Partitions large text sets into sub-batches
       and executes them concurrently under a Semaphore ceiling.
     """
@@ -70,11 +70,11 @@ class EmbeddingService:
         self._max_concurrency = max_concurrency
         self._rate_limiter = rate_limiter
 
-        from .gemini_provider import GeminiEmbeddingProvider
+        from .jina_provider import JinaEmbeddingProvider
 
         if (
             rate_limiter is not None
-            and isinstance(provider, GeminiEmbeddingProvider)
+            and isinstance(provider, JinaEmbeddingProvider)
             and getattr(provider, "handles_rate_limiting", False) is not True
         ):
             provider.attach_rate_limiter(rate_limiter)
@@ -89,16 +89,26 @@ class EmbeddingService:
             "dedup_reused": 0,
             "duration_ms": 0.0,
         }
+        self._provider_metrics_baseline: dict[str, int] = self._snapshot_provider_metrics()
+
+    def _snapshot_provider_metrics(self) -> dict[str, int]:
+        prov_metrics = getattr(self._provider, "metrics", None)
+        if not isinstance(prov_metrics, dict):
+            return {}
+        return {
+            k: int(prov_metrics[k])
+            for k in ("requests", "retries", "failures", "rate_limit_hits")
+            if isinstance(prov_metrics.get(k), int)
+        }
 
     @property
     def metrics(self) -> dict[str, Any]:
         """Return cumulative embedding service performance and batching metrics."""
-        prov_metrics = getattr(self._provider, "metrics", None)
+        prov_metrics = self._snapshot_provider_metrics()
         merged = dict(self._metrics)
-        if isinstance(prov_metrics, dict):
-            for k in ("requests", "retries", "failures", "rate_limit_hits"):
-                if isinstance(prov_metrics.get(k), int):
-                    merged[k] = max(int(merged.get(k, 0)), prov_metrics[k])
+        for k, curr_val in prov_metrics.items():
+            delta = max(0, curr_val - self._provider_metrics_baseline.get(k, 0))
+            merged[k] = max(int(merged.get(k, 0)), delta)
         return merged
 
     def reset_metrics(self) -> None:
@@ -114,6 +124,10 @@ class EmbeddingService:
             "dedup_reused": 0,
             "duration_ms": 0.0,
         }
+        reset_fn = getattr(self._provider, "reset_metrics", None)
+        if callable(reset_fn):
+            reset_fn()
+        self._provider_metrics_baseline = self._snapshot_provider_metrics()
 
     # ------------------------------------------------------------------
     # Properties
@@ -147,7 +161,7 @@ class EmbeddingService:
     @property
     def model_name(self) -> str:
         """Configured model name from underlying provider."""
-        return getattr(self._provider, "model_name", "models/gemini-embedding-001")
+        return getattr(self._provider, "model_name", "jina-embeddings-v2-base-code")
 
     @property
     def profile(self) -> EmbeddingProfile:
@@ -201,7 +215,7 @@ class EmbeddingService:
         """
         Return True if EmbeddingService must acquire rate-limit quota before calling provider.
 
-        Providers that handle per-HTTP-attempt rate limiting internally (e.g. GeminiEmbeddingProvider
+        Providers that handle per-HTTP-attempt rate limiting internally (e.g. JinaEmbeddingProvider
         with `handles_rate_limiting is True`) skip outer acquisition to avoid double RPM consumption.
         """
         return (
@@ -218,7 +232,7 @@ class EmbeddingService:
             raise ValueError("text to embed cannot be None.")
 
         if self._should_acquire_outer_rate_limit():
-            await self._rate_limiter.acquire(getattr(self._provider, "provider_name", "gemini"))
+            await self._rate_limiter.acquire(getattr(self._provider, "provider_name", "jina"))
 
         start_time = time.perf_counter()
         vector = await self._provider.embed(text)
@@ -239,13 +253,13 @@ class EmbeddingService:
 
     async def embed_query(self, text: str, *, normalize: bool = True) -> list[float]:
         """
-        Embed a code search query using `CODE_RETRIEVAL_QUERY` task type and L2 normalization.
+        Embed a code search query using `retrieval.query` task type and L2 normalization.
         """
         if text is None:
             raise ValueError("text to embed cannot be None.")
 
         if self._should_acquire_outer_rate_limit():
-            await self._rate_limiter.acquire(getattr(self._provider, "provider_name", "gemini"))
+            await self._rate_limiter.acquire(getattr(self._provider, "provider_name", "jina"))
 
         start_time = time.perf_counter()
         if hasattr(self._provider, "embed_query") and callable(self._provider.embed_query):
@@ -286,8 +300,7 @@ class EmbeddingService:
         start_time = time.perf_counter()
 
         sub_batches: list[list[str]] = [
-            text_list[i : i + self._batch_size]
-            for i in range(0, total_count, self._batch_size)
+            text_list[i : i + self._batch_size] for i in range(0, total_count, self._batch_size)
         ]
 
         semaphore = asyncio.Semaphore(self._max_concurrency)
@@ -295,8 +308,14 @@ class EmbeddingService:
         async def _run_sub_batch(batch: list[str]) -> list[list[float]]:
             async with semaphore:
                 if self._should_acquire_outer_rate_limit():
-                    await self._rate_limiter.acquire(getattr(self._provider, "provider_name", "gemini"))
-                if use_documents_endpoint and hasattr(self._provider, "embed_documents") and callable(self._provider.embed_documents):
+                    await self._rate_limiter.acquire(
+                        getattr(self._provider, "provider_name", "jina")
+                    )
+                if (
+                    use_documents_endpoint
+                    and hasattr(self._provider, "embed_documents")
+                    and callable(self._provider.embed_documents)
+                ):
                     return await self._provider.embed_documents(batch)
                 return await self._provider.embed_batch(batch)
 
@@ -310,15 +329,27 @@ class EmbeddingService:
             raise
         finally:
             elapsed_ms = (time.perf_counter() - start_time) * 1000.0
-            self._metrics["duration_ms"] = round(float(self._metrics.get("duration_ms", 0.0)) + elapsed_ms, 3)
-            self._metrics["sub_batches"] = int(self._metrics.get("sub_batches", 0)) + len(sub_batches)
+            self._metrics["duration_ms"] = round(
+                float(self._metrics.get("duration_ms", 0.0)) + elapsed_ms, 3
+            )
+            self._metrics["sub_batches"] = int(self._metrics.get("sub_batches", 0)) + len(
+                sub_batches
+            )
             batch_sizes = list(self._metrics.get("batch_sizes", []))
             batch_sizes.extend(len(b) for b in sub_batches)
             self._metrics["batch_sizes"] = batch_sizes[-50:]
             curr_prov_metrics = dict(getattr(self._provider, "metrics", {}) or {})
             if curr_prov_metrics and "requests" in curr_prov_metrics:
-                req_delta = max(0, int(curr_prov_metrics.get("requests", 0)) - int(prev_prov_metrics.get("requests", 0)))
-                ret_delta = max(0, int(curr_prov_metrics.get("retries", 0)) - int(prev_prov_metrics.get("retries", 0)))
+                req_delta = max(
+                    0,
+                    int(curr_prov_metrics.get("requests", 0))
+                    - int(prev_prov_metrics.get("requests", 0)),
+                )
+                ret_delta = max(
+                    0,
+                    int(curr_prov_metrics.get("retries", 0))
+                    - int(prev_prov_metrics.get("retries", 0)),
+                )
                 self._metrics["requests"] = int(self._metrics.get("requests", 0)) + req_delta
                 self._metrics["retries"] = int(self._metrics.get("retries", 0)) + ret_delta
             else:
@@ -362,7 +393,7 @@ class EmbeddingService:
         normalize: bool = True,
     ) -> list[list[float]]:
         """
-        Embed repository code chunks using `RETRIEVAL_DOCUMENT` task type, bounded concurrency,
+        Embed repository code chunks using `retrieval.passage` task type, bounded concurrency,
         and strict L2 normalization on write.
         """
         return await self._run_batched_embedding(
@@ -372,7 +403,9 @@ class EmbeddingService:
             event_name="document_batch_embedding_complete",
         )
 
-    async def embed_batch(self, texts: Sequence[str], *, normalize: bool = False) -> list[list[float]]:
+    async def embed_batch(
+        self, texts: Sequence[str], *, normalize: bool = False
+    ) -> list[list[float]]:
         """
         Embed a sequence of texts with automatic batching and bounded concurrency.
         """
@@ -453,7 +486,9 @@ class CachedEmbeddingService(EmbeddingService):
         self._max_memory_entries = max(1, max_memory_entries)
         self._memory_cache: OrderedDict[str, list[float]] = OrderedDict()
 
-    def _cache_key(self, text: str, *, task_type: str | None = None, normalize: bool = False) -> str:
+    def _cache_key(
+        self, text: str, *, task_type: str | None = None, normalize: bool = False
+    ) -> str:
         digest = hashlib.sha256(text.strip().encode("utf-8")).hexdigest()
         prof_ver = self.profile_version or "v1"
         if task_type is None and not normalize and prof_ver == "v1":
@@ -506,7 +541,7 @@ class CachedEmbeddingService(EmbeddingService):
     ) -> list[list[float]]:
         """
         Embed documents with L1/L2 cache lookup and in-batch deduplication so identical
-        chunks reuse cached `RETRIEVAL_DOCUMENT` embeddings without duplicate API calls.
+        chunks reuse cached `retrieval.passage` embeddings without duplicate API calls.
         """
         if not texts:
             return []
@@ -514,13 +549,10 @@ class CachedEmbeddingService(EmbeddingService):
         doc_task = (
             getattr(self._provider, "document_task_type", None)
             or self.profile.document_task_type
-            or GeminiTaskType.RETRIEVAL_DOCUMENT.value
+            or JinaTaskType.RETRIEVAL_PASSAGE.value
         )
         text_list = list(texts)
-        keys = [
-            self._cache_key(t, task_type=str(doc_task), normalize=normalize)
-            for t in text_list
-        ]
+        keys = [self._cache_key(t, task_type=str(doc_task), normalize=normalize) for t in text_list]
 
         results_by_key: dict[str, list[float]] = {}
         missing_texts_by_key: OrderedDict[str, str] = OrderedDict()
@@ -547,7 +579,7 @@ class CachedEmbeddingService(EmbeddingService):
             cand_keys = list(l2_candidates.keys())
             bulk_values: list[Any] | None = None
             mget_fn = getattr(self._redis, "mget", None)
-            if callable(mget_fn) and type(mget_fn).__name__ not in {"AsyncMock", "MagicMock"}:
+            if callable(mget_fn):
                 try:
                     raw_bulk = mget_fn(cand_keys)
                     if asyncio.iscoroutine(raw_bulk):
@@ -564,7 +596,9 @@ class CachedEmbeddingService(EmbeddingService):
                         results_by_key[k] = loaded
                         self._metrics["cache_hits"] = int(self._metrics.get("cache_hits", 0)) + 1
                     else:
-                        self._metrics["cache_misses"] = int(self._metrics.get("cache_misses", 0)) + 1
+                        self._metrics["cache_misses"] = (
+                            int(self._metrics.get("cache_misses", 0)) + 1
+                        )
                         missing_texts_by_key[k] = l2_candidates[k]
             else:
                 for k, text_item in l2_candidates.items():
@@ -579,7 +613,9 @@ class CachedEmbeddingService(EmbeddingService):
                         results_by_key[k] = loaded
                         self._metrics["cache_hits"] = int(self._metrics.get("cache_hits", 0)) + 1
                     else:
-                        self._metrics["cache_misses"] = int(self._metrics.get("cache_misses", 0)) + 1
+                        self._metrics["cache_misses"] = (
+                            int(self._metrics.get("cache_misses", 0)) + 1
+                        )
                         missing_texts_by_key[k] = text_item
 
         if missing_texts_by_key:
@@ -608,16 +644,21 @@ class CachedEmbeddingService(EmbeddingService):
         if self._redis is None or not keys:
             return
         pipe_fn = getattr(self._redis, "pipeline", None)
-        if callable(pipe_fn) and type(pipe_fn).__name__ not in {"AsyncMock", "MagicMock"}:
+        if callable(pipe_fn):
             try:
                 pipe = pipe_fn(transaction=False)
-                if callable(getattr(pipe, "setex", None)) and callable(getattr(pipe, "execute", None)):
+                if asyncio.iscoroutine(pipe):
+                    pipe.close()
+                elif callable(getattr(pipe, "setex", None)) and callable(getattr(pipe, "execute", None)):
                     for m_key, vec in zip(keys, vectors):
-                        pipe.setex(m_key, self._ttl_seconds, json.dumps(vec))
+                        queued = pipe.setex(m_key, self._ttl_seconds, json.dumps(vec))
+                        if asyncio.iscoroutine(queued):
+                            queued.close()
                     res = pipe.execute()
                     if asyncio.iscoroutine(res):
-                        await res
-                    return
+                        res = await res
+                    if isinstance(res, (list, tuple)) and len(res) == len(keys):
+                        return
             except Exception as exc:
                 logger.debug("embedding_doc_pipeline_write_failed", extra={"error": str(exc)})
         for m_key, vec in zip(keys, vectors):
@@ -635,7 +676,7 @@ class CachedEmbeddingService(EmbeddingService):
         query_task = (
             getattr(self._provider, "query_task_type", None)
             or self.profile.query_task_type
-            or GeminiTaskType.CODE_RETRIEVAL_QUERY.value
+            or JinaTaskType.RETRIEVAL_QUERY.value
         )
         key = self._cache_key(text, task_type=str(query_task), normalize=normalize)
 

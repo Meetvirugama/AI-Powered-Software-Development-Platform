@@ -14,6 +14,7 @@ Output: Single merged list of up to top_n unique chunks, sorted by RRF score des
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import logging
 import math
 import re
@@ -312,18 +313,19 @@ class RRFFusion:
 
         Preserves input rank order and merges missing provenance signals onto the kept chunk.
         """
-        if not chunks:
+        if not chunks or (top_n is not None and top_n <= 0):
             return []
 
         deduped: list[CodeChunk] = []
-        span_to_idx: dict[tuple[str, int, int], int] = {}
-        hash_to_idx: dict[tuple[str, str], int] = {}
+        span_to_idx: dict[tuple[str, int, int, str], int] = {}
+        hash_to_idx: dict[tuple[str, str, str], int] = {}
 
         for ch in chunks:
             norm_path = (ch.file_path or "").replace("\\", "/").strip()
             norm_content = (ch.content or "").strip()
-            span_key = (norm_path, int(ch.start_line), int(ch.end_line), norm_content)
-            hash_key = (norm_path, ch.content_hash, norm_content) if ch.content_hash else None
+            content_sig = hashlib.sha256(norm_content.encode("utf-8")).hexdigest()
+            span_key = (norm_path, int(ch.start_line), int(ch.end_line), content_sig)
+            hash_key = (norm_path, ch.content_hash, content_sig) if ch.content_hash else None
 
             existing_idx = span_to_idx.get(span_key)
             if existing_idx is None and hash_key is not None:
@@ -356,12 +358,13 @@ class RRFFusion:
                 )
                 continue
 
+            if top_n is not None and len(deduped) >= top_n:
+                continue
+
             new_idx = len(deduped)
             deduped.append(ch)
             span_to_idx[span_key] = new_idx
             if hash_key is not None:
                 hash_to_idx[hash_key] = new_idx
-            if top_n is not None and len(deduped) >= top_n:
-                break
 
-        return deduped[:top_n] if top_n is not None else deduped
+        return deduped

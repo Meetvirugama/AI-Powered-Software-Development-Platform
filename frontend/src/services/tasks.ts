@@ -19,6 +19,7 @@ import type {
   PlanGenerateRequest,
   PlanRejectionRequest,
   PublishTaskRequest,
+  RevertWorkspaceFileResponse,
   StaleRevisionCheckResult,
   TaskApproval,
   TaskCheckpointResponse,
@@ -362,6 +363,21 @@ export async function getTaskDiff(
     }
   }
   const response = await apiClient.get<TaskDiffRanges>(`/tasks/${taskId}/diff`);
+  return response.data;
+}
+
+/**
+ * Revert a single modified or newly created workspace file back to the base revision.
+ * POST /api/v1/tasks/:taskId/workspace/revert-file
+ */
+export async function revertTaskWorkspaceFile(
+  taskId: string,
+  filePath: string
+): Promise<RevertWorkspaceFileResponse> {
+  const response = await apiClient.post<RevertWorkspaceFileResponse>(
+    `/tasks/${taskId}/workspace/revert-file`,
+    { file_path: filePath }
+  );
   return response.data;
 }
 
@@ -794,7 +810,7 @@ export interface TaskWorkflowStatusResponse {
   current_step?: string | null;
   completed_steps: string[];
   progress_percentage: number | null;
-  durability_mode: 'NATIVE_TRANSIENT' | 'DBOS_DURABLE';
+  durability_mode: 'NATIVE_TRANSIENT' | 'DBOS_DURABLE' | 'REDIS_WORKER';
   verification?: Record<string, unknown> | null;
   pull_request?: Record<string, unknown> | null;
   error_summary?: string | null;
@@ -808,14 +824,16 @@ export interface TaskWorkflowAcceptedResponse {
   task_id: string;
   workflow_id: string;
   status: string;
-  durability_mode: 'NATIVE_TRANSIENT' | 'DBOS_DURABLE';
+  durability_mode: 'NATIVE_TRANSIENT' | 'DBOS_DURABLE' | 'REDIS_WORKER';
   message: string;
   status_url: string;
 }
 
 export interface PromptToPlanResponse {
   task_id: string | null;
+  repository_id?: string;
   intent_analysis: { primary_intent: string; secondary_intents: string[] };
+  plan?: Record<string, unknown>;
   ambiguity_detected: boolean;
   clarifications: string[];
   critic_review: { issues: { severity: string; message: string }[] };

@@ -27,6 +27,7 @@ def create_database_agent_spec() -> SpecializedAgentSpec:
         allowed_file_patterns=[
             "backend/app/models/*",
             "backend/alembic/*",
+            "backend/migrations/*",
             "backend/alembic.ini",
             "backend/app/core/database.py",
         ],

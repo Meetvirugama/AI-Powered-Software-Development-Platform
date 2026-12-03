@@ -18,7 +18,7 @@ from uuid import uuid4
 
 import pytest
 from ai.agent.errors import AgentToolValidationError
-from ai.agent.schemas import AgentToolContext, AgentToolResult
+from ai.agent.schemas import AgentToolContext
 from ai.agent.tool_executor import ToolExecutor
 from ai.agent.tool_registry import ToolRegistry, create_default_registry
 from ai.agent.tools.find_callers import run_find_callers
@@ -271,53 +271,3 @@ async def test_tool_executor_rejects_unknown_tool() -> None:
     res = await executor.execute(tc, ctx)
     assert res.is_error is True
     assert "not recognized" in res.error_message
-
-
-@pytest.mark.asyncio
-async def test_tool_executor_and_github_fallback_pin_sha_and_abort_on_index_change() -> None:
-    """Verify ToolExecutor fails closed on unready/changed state and GitHub fallback rejects missing SHA."""
-    from ai.agent.tools._source_resolution import fetch_github_fallback
-    from ai.retrieval.base import RepositoryIndexUnavailableError
-    from ai.retrieval.index_state import RepositoryIndexState
-
-    repo_id = uuid4()
-    registry = ToolRegistry()
-
-    async def dummy_tool(call_id, arguments, context):
-        return AgentToolResult(call_id=call_id, tool_name="search_code", result={"status": "ok"}, is_error=False)
-
-    registry.register("search_code", "Search", {}, dummy_tool)
-    executor = ToolExecutor(registry)
-
-    calls = 0
-
-    async def _flip_reader(_rid):
-        nonlocal calls
-        calls += 1
-        return RepositoryIndexState(
-            repository_id=repo_id,
-            sync_status="SYNCED",
-            active_index_generation="gen_1" if calls == 1 else "gen_2",
-            last_indexed_commit_sha="sha_1",
-        )
-
-    ctx = AgentToolContext(repository_id=repo_id, state_reader=_flip_reader)
-    with pytest.raises(RepositoryIndexUnavailableError) as err_flip:
-        await executor.execute(LLMToolCall(id="c1", name="search_code", arguments={"query": "x"}), ctx)
-    assert err_flip.value.reason == "index_changed"
-
-    # Missing immutable SHA in ready state must refuse moving-branch GitHub fallback
-    unpinned_state = RepositoryIndexState(
-        repository_id=repo_id,
-        sync_status="SYNCED",
-        active_index_generation="gen_1",
-        last_indexed_commit_sha=None,
-    )
-    fb_res = await fetch_github_fallback(
-        AgentToolContext(repository_id=repo_id, user_id=uuid4(), db_session=MagicMock(), expected_index_state=unpinned_state),
-        file_path="src/app.py",
-        start_line=1,
-        end_line=10,
-    )
-    assert fb_res.ok is False
-    assert fb_res.status == "github_fallback_unavailable"

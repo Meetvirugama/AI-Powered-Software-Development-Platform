@@ -23,6 +23,7 @@ from app.core.config import get_settings
 from app.core.database import get_db, run_db
 from app.core.errors import APIError, ErrorCode
 from app.core.redis import get_redis, get_redis_async
+from app.core.secret_redaction import redact
 from app.models.github_installation import GitHubInstallation
 from app.models.repository import Repository
 from app.models.user import UserRole
@@ -606,7 +607,7 @@ async def github_webhook(
             return {"status": "duplicate_delivery_ignored", "delivery_id": effective_delivery_id}
     except Exception as db_exc:
         await run_db(db, db.rollback)
-        logger.error("github_webhook_persistence_failed", extra={"error": str(db_exc)})
+        logger.error("github_webhook_persistence_failed", extra={"error": redact(str(db_exc))})
         if delivery_id:
             try:
                 r_clean = await get_redis_async()
@@ -700,7 +701,7 @@ def list_webhook_events(
             "max_attempts": e.max_attempts,
             "available_at": e.available_at.isoformat() if e.available_at else None,
             "processed_at": e.processed_at.isoformat() if e.processed_at else None,
-            "last_error": e.last_error,
+            "last_error": redact(e.last_error) if e.last_error else None,
             "replay_count": getattr(e, "replay_count", 0),
             "created_at": e.created_at.isoformat() if e.created_at else None,
         }
@@ -748,7 +749,7 @@ def get_webhook_event(
         "max_attempts": event.max_attempts,
         "available_at": event.available_at.isoformat() if event.available_at else None,
         "processed_at": event.processed_at.isoformat() if event.processed_at else None,
-        "last_error": event.last_error,
+        "last_error": redact(event.last_error) if event.last_error else None,
         "replay_count": getattr(event, "replay_count", 0),
         "created_at": event.created_at.isoformat() if event.created_at else None,
     }

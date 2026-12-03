@@ -542,7 +542,7 @@ def test_analysis_finding_persists_and_exposes_provenance_and_keys(db_session) -
                 "provenance": "combined",
                 "rule_id": "B307",
                 "rule_version": "1.2.0",
-                "model_version": "gemini-2.5-flash",
+                "model_version": "openai/gpt-oss-120b",
                 "deduplication_key": dedup,
                 "evidence_hash": ev_hash,
             }
@@ -560,7 +560,7 @@ def test_analysis_finding_persists_and_exposes_provenance_and_keys(db_session) -
     assert finding_dict["provenance"] == "combined"
     assert finding_dict["rule_id"] == "B307"
     assert finding_dict["rule_version"] == "1.2.0"
-    assert finding_dict["model_version"] == "gemini-2.5-flash"
+    assert finding_dict["model_version"] == "openai/gpt-oss-120b"
     assert finding_dict["deduplication_key"] == dedup
     assert finding_dict["evidence_hash"] == ev_hash
 

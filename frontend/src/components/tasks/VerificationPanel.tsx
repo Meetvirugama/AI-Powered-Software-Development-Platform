@@ -183,11 +183,12 @@ export function VerificationPanel({
   const [expandedDetails, setExpandedDetails] = useState<Record<string, boolean>>({});
   const [triggerError, setTriggerError] = useState<ApiError | null>(null);
 
+  const baselineRevision = verification?.base_revision || verification?.verified_revision;
   const isStale = Boolean(
     staleCheck?.is_stale ||
-    (verification?.verified_revision &&
+    (baselineRevision &&
       currentRevision &&
-      verification.verified_revision !== currentRevision)
+      baselineRevision !== currentRevision)
   );
 
   const isEligible = isPublicationEligible({

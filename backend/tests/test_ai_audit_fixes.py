@@ -39,33 +39,22 @@ from app.core.config import Settings
 
 
 def test_ai_settings_active_and_fallback_models():
-    """Verify active_chat_model and fallback_chat_model properties based on provider."""
-    # Default: Gemini primary, Groq fallback
-    settings_gemini = Settings(
-        ai_primary_provider="gemini",
-        ai_fallback_provider="groq",
-        gemini_chat_model="gemini-flash-lite-latest",
-        groq_chat_model="openai/gpt-oss-120b",
-    )
-    assert settings_gemini.active_chat_model == "gemini-flash-lite-latest"
-    assert settings_gemini.fallback_chat_model == "openai/gpt-oss-120b"
-
-    # Swapped: Groq primary, Gemini fallback
+    """Verify active_chat_model resolves Groq model and fallback is disabled."""
     settings_groq = Settings(
+        _env_file=None,
         ai_primary_provider="groq",
-        ai_fallback_provider="gemini",
-        gemini_chat_model="gemini-flash-lite-latest",
+        ai_fallback_provider="",
         groq_chat_model="openai/gpt-oss-120b",
     )
     assert settings_groq.active_chat_model == "openai/gpt-oss-120b"
-    assert settings_groq.fallback_chat_model == "gemini-flash-lite-latest"
+    assert settings_groq.fallback_chat_model is None
 
-    # No fallback provider
-    settings_nofallback = Settings(
-        ai_primary_provider="gemini",
-        ai_fallback_provider=None,
-    )
-    assert settings_nofallback.fallback_chat_model is None
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, ai_primary_provider="gemini")
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, ai_fallback_provider="gemini")
 
 
 def test_validate_required_prompts_success():
@@ -152,9 +141,10 @@ def test_intelligence_context_modular_assembly():
     assert len(ctx.related_symbols) == 1
 
     data = render_intelligence_data(ctx)
-    assert "<<<REPO_DATA_START>>>" in data
+    import re
+    assert re.search(r"<<<REPO_DATA_[0-9a-f]{16}_START>>>", data)
     assert "calculate" in data
-    assert "<<<REPO_DATA_END>>>" in data
+    assert re.search(r"<<<REPO_DATA_[0-9a-f]{16}_END>>>", data)
 
 
 @pytest.mark.asyncio

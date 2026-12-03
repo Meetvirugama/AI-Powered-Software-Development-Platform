@@ -166,8 +166,9 @@ class TestDay1IntelligenceContext:
         ctx = builder.build_intelligence_context(target=target)
         rendered = builder.render_intelligence_data(ctx)
 
-        assert rendered.startswith("<<<REPO_DATA_START>>>")
-        assert rendered.endswith("<<<REPO_DATA_END>>>")
+        import re
+        assert re.match(r"^<<<REPO_DATA_[0-9a-f]{16}_START>>>", rendered)
+        assert re.search(r"<<<REPO_DATA_[0-9a-f]{16}_END>>>$", rendered)
         assert "TARGET CODE UNDER ANALYSIS:" in rendered
         assert "def payload(): return 'untrusted'" in rendered
 
@@ -311,11 +312,13 @@ class TestDay6SharedIntegration:
         service.get_explanation_context("repo-1", target=t3, use_cache=True)
         assert len(service._cache) == 2
 
-    def test_provider_policy_allows_gemini_and_groq(self):
-        RepositoryContextService.validate_provider_policy("gemini")
+    def test_provider_policy_allows_groq_only(self):
         RepositoryContextService.validate_provider_policy("groq")
-        RepositoryContextService.validate_provider_policy("GEMINI")
         RepositoryContextService.validate_provider_policy("Groq")
+        with pytest.raises(ValueError, match="Unauthorized AI provider 'gemini'"):
+            RepositoryContextService.validate_provider_policy("gemini")
+        with pytest.raises(ValueError, match="Unauthorized AI provider 'GEMINI'"):
+            RepositoryContextService.validate_provider_policy("GEMINI")
 
     def test_provider_policy_rejects_unauthorized_providers(self):
         with pytest.raises(ValueError, match="Unauthorized AI provider 'openai'"):
@@ -520,13 +523,13 @@ class TestMeetDay7ContextVerification:
         assert res_beta.metadata["cached"] is True
 
     def test_provider_policy_enforcement_case_insensitive(self):
-        """Verify permitted providers (Gemini, Groq) and strict rejection of unauthorized providers."""
+        """Verify Groq-only provider policy and strict rejection of unauthorized/legacy providers."""
         # Allowed providers pass
-        for allowed in ["gemini", "groq", "GEMINI", "Groq", "  gemini  "]:
+        for allowed in ["groq", "Groq", "GROQ", "  groq  "]:
             RepositoryContextService.validate_provider_policy(allowed)
 
         # Unauthorized providers raise ValueError
-        unauthorized = ["openai", "anthropic", "cohere", "bedrock", "mistral", "", "   "]
+        unauthorized = ["gemini", "GEMINI", "openai", "anthropic", "cohere", "bedrock", "mistral", "", "   "]
         for p in unauthorized:
             with pytest.raises(ValueError, match="Unauthorized AI provider"):
                 RepositoryContextService.validate_provider_policy(p)
@@ -537,10 +540,13 @@ class TestMeetDay7ContextVerification:
         target = TargetSnippet(file_path="test.py", content="pass", start_line=1, end_line=1)
 
         # Succeeded with permitted provider
-        res = service.get_explanation_context("r1", target=target, ai_provider="gemini", use_cache=False)
+        res = service.get_explanation_context("r1", target=target, ai_provider="groq", use_cache=False)
         assert res.context.target.file_path == "test.py"
 
-        # Fails with unauthorized provider
+        # Fails with legacy or unauthorized providers
+        with pytest.raises(ValueError, match="Unauthorized AI provider 'gemini'"):
+            service.get_explanation_context("r1", target=target, ai_provider="gemini")
+
         with pytest.raises(ValueError, match="Unauthorized AI provider 'openai'"):
             service.get_explanation_context("r1", target=target, ai_provider="openai")
 

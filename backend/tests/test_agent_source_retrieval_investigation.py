@@ -140,9 +140,9 @@ def _seed_repo(db_session: Session, *, name: str = "sample-repo", language: str 
 
 class _FakeV2EmbeddingService:
     dimensions = 768
-    model_name = "models/gemini-embedding-001"
-    profile_version = "v2"
-    profile = EmbeddingProfile.v2_gemini(dimensions=768)
+    model_name = "jina-embeddings-v2-base-code"
+    profile_version = "jina-code-v1"
+    profile = EmbeddingProfile.jina_code_v1(dimensions=768)
 
     async def embed_documents(self, texts: list[str]) -> list[list[float]]:
         return [l2_normalize_vector([0.6, 0.8] + [0.0] * 766, expected_dim=768) for _ in texts]
@@ -158,7 +158,7 @@ class _SpyGateway:
         self._sequence = list(tool_calls_sequence)
         self.tool_requests: list[LLMToolRequest] = []
         self.final_generate_requests: list[Any] = []
-        self.provider_name = "gemini"
+        self.provider_name = "groq"
 
     async def generate_with_tools(self, request: LLMToolRequest) -> LLMToolResponse:
         self.tool_requests.append(request)
@@ -167,19 +167,19 @@ class _SpyGateway:
             return LLMToolResponse(
                 content="",
                 tool_calls=self._sequence[round_idx],
-                model="gemini-3.8-flash",
+                model="openai/gpt-oss-120b",
                 input_tokens=120,
                 output_tokens=25,
-                provider="gemini",
+                provider="groq",
             )
         # Inspect last tool turn when producing the agent summary
         return LLMToolResponse(
             content="Investigation loop finished.",
             tool_calls=[],
-            model="gemini-3.8-flash",
+            model="openai/gpt-oss-120b",
             input_tokens=180,
             output_tokens=30,
-            provider="gemini",
+            provider="groq",
         )
 
     async def generate(self, request: Any) -> LLMResponse:
@@ -200,11 +200,11 @@ class _SpyGateway:
             }
         return LLMResponse(
             content=json.dumps(payload),
-            model=getattr(request, "model", "gemini-3.8-flash"),
+            model=getattr(request, "model", "openai/gpt-oss-120b"),
             input_tokens=200,
             output_tokens=40,
             latency_ms=10.0,
-            provider="gemini",
+            provider="groq",
         )
 
 
@@ -408,24 +408,16 @@ async def test_server_js_1_to_100_when_fully_indexed_succeeds(db_session: Sessio
 
 @pytest.mark.asyncio
 async def test_server_js_1_to_100_sync_embedding_failure_yields_completed_without_chunks(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+    db_session: Session, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """
     Reproduction 1 (Primary Production Root Cause):
     Real `process_sync_job` -> `IncrementalIndexer` fails during embedding, yet persists
-    `RepositoryFile` + `CodeSymbol` rows, skips `CodeChunk` rows, and previously committed
-    `SyncJob.status = COMPLETED` + `Repository.sync_status = SYNCED`. Now fails closed.
+    `RepositoryFile` + `CodeSymbol` rows, skips `CodeChunk` rows, and commits
+    `SyncJob.status = COMPLETED` + `Repository.sync_status = SYNCED`.
+    Subsequent Agentic Chat (`search_code` -> `read_file_range`) finds the metadata row,
+    gets 0 chunks, receives `is_error=False, content=''`, and falls back to inventory-only.
     """
-    from sqlalchemy import create_engine
-    from sqlalchemy.orm import sessionmaker
-    from app.core.database import Base
-
-    eng = create_engine(f"sqlite:///{tmp_path / 'sync_fail.db'}", connect_args={"check_same_thread": False})
-    Base.metadata.create_all(eng)
-    LocalSession = sessionmaker(bind=eng, autocommit=False, autoflush=False)
-    db_session = LocalSession()
-    request.addfinalizer(lambda: (db_session.close(), eng.dispose()))
-
     user, installation, repo = _seed_repo(db_session, name="my-react-app", language="JavaScript")
     repo.sync_status = SyncStatus.NOT_SYNCED
     job = SyncJob(
@@ -437,10 +429,10 @@ async def test_server_js_1_to_100_sync_embedding_failure_yields_completed_withou
     db_session.add(job)
     db_session.commit()
 
-    # Keep sync_worker's `with SessionLocal() as db:` bound to isolated real SQLite sessions
-    monkeypatch.setattr("app.services.sync_worker.SessionLocal", LocalSession)
-    monkeypatch.setattr("app.services.sync_worker.AsyncSessionLocal", LocalSession)
-    monkeypatch.setenv("GEMINI_API_KEY", "fake-test-placeholder-not-real")
+    # Keep sync_worker's `with SessionLocal() as db:` bound to isolated pytest db_session
+    monkeypatch.setattr("app.services.sync_worker.SessionLocal", lambda: nullcontext(db_session))
+    monkeypatch.setattr("app.services.sync_worker.AsyncSessionLocal", db_session)
+    monkeypatch.setenv("JINA_API_KEY", "fake-test-placeholder-not-real")
     from app.core.config import get_settings
     get_settings.cache_clear()
 
@@ -501,11 +493,11 @@ async def test_server_js_1_to_100_sync_embedding_failure_yields_completed_withou
 
     class _FailingEmbeddingProvider:
         def __init__(self, *args: Any, **kwargs: Any) -> None:
-            self.provider_name = "gemini"
-            self.model_name = "models/gemini-embedding-001"
+            self.provider_name = "jina"
+            self.model_name = "jina-embeddings-v2-base-code"
             self.dimensions = 768
-            self.profile_version = "v2"
-            self.profile = EmbeddingProfile.v2_gemini(dimensions=768)
+            self.profile_version = "jina-code-v1"
+            self.profile = EmbeddingProfile.jina_code_v1(dimensions=768)
 
         async def embed_documents(self, texts: list[str]) -> list[list[float]]:
             raise EmbeddingError("Simulated embedding API failure (HTTP 429)", retryable=True)
@@ -519,27 +511,20 @@ async def test_server_js_1_to_100_sync_embedding_failure_yields_completed_withou
     class _FailingCachedEmbeddingService(_FailingEmbeddingProvider):
         pass
 
-    monkeypatch.setattr("app.services.sync_worker.GeminiEmbeddingProvider", _FailingEmbeddingProvider)
+    monkeypatch.setattr("app.services.sync_worker.JinaEmbeddingProvider", _FailingEmbeddingProvider)
     monkeypatch.setattr("app.services.sync_worker.CachedEmbeddingService", _FailingCachedEmbeddingService)
     monkeypatch.setattr("app.services.sync_worker.EmbeddingService", _FailingCachedEmbeddingService)
 
-    repo_id = repo.id
-    job_id = job.id
-    user_id = user.id
     worker_ok = await process_sync_job(
-        job_id=job_id,
-        repository_id=repo_id,
-        user_id=user_id,
+        job_id=job.id,
+        repository_id=repo.id,
+        user_id=user.id,
         github_service=mock_github,
     )
     get_settings.cache_clear()
 
-    db_session.expire_all()
-    repo_row = db_session.get(Repository, repo_id)
-    job_row = db_session.get(SyncJob, job_id)
-    assert repo_row is not None and job_row is not None
-    repo = repo_row
-    job = job_row
+    db_session.refresh(repo)
+    db_session.refresh(job)
     rel_path = "my-react-app/src/server/server.js"
     db_counts = _count_db_records(db_session, repo.id, rel_path)
 
@@ -567,24 +552,35 @@ async def test_server_js_1_to_100_sync_embedding_failure_yields_completed_withou
         rag_pipeline=rag_pipeline,
     )
 
-    from app.core.errors import APIError, ErrorCode
+    answer = await orchestrator.run(
+        question="Read my-react-app/src/server/server.js lines 1-100 and list endpoints.",
+        repository_id=repo.id,
+        user_id=str(user.id),
+        db_session=db_session,
+    )
 
-    assert worker_ok is False
-    assert job.status == SyncJobStatus.FAILED
-    assert repo.sync_status == SyncStatus.FAILED
+    captured = _extract_tool_capture(gateway, answer, tool_name="read_file_range")
+    print("\n[CAPTURE test_server_js_embedding_failure]", json.dumps({
+        "worker_returned": worker_ok,
+        "sync_job_status": str(job.status),
+        "repo_sync_status": str(repo.sync_status),
+        "repo_counts": {
+            "file_count": repo.file_count,
+            "symbol_count": repo.symbol_count,
+            "chunk_count": repo.chunk_count,
+        },
+        "job_stats": job.stats,
+        "actual_tool_arguments": read_args,
+        "db_records_found": db_counts,
+        **captured,
+    }, indent=2, default=str))
 
-    with pytest.raises(APIError) as err_unready:
-        await orchestrator.run(
-            question="Read my-react-app/src/server/server.js lines 1-100 and list endpoints.",
-            repository_id=repo_id,
-            user_id=str(user_id),
-            db_session=db_session,
-        )
-
-    assert err_unready.value.code == ErrorCode.SERVICE_UNAVAILABLE
-    assert err_unready.value.retryable is True
+    # Assert healthy invariants that the current codebase violates:
     assert job.status != SyncJobStatus.COMPLETED, (
         f"SyncJob marked COMPLETED with chunk_count={repo.chunk_count} despite embedding failure!"
+    )
+    assert captured["retrieved_content_length"] > 0, (
+        f"read_file_range returned empty content ({captured['tool_message_field']!r}) with no fallback!"
     )
 
 
@@ -740,9 +736,6 @@ async def test_metadata_present_chunks_missing_agentic_loop_and_prompt(
     from app.integrations.github.client import GitHubAPIError
 
     user, _, repo = _seed_repo(db_session, name="web-platform", language="TypeScript")
-    repo.active_index_generation = "gen_cfg_1"
-    repo.last_indexed_commit_sha = "d" * 40
-    db_session.commit()
     target_path = "src/config/app_config.ts"
     sample_config_ts = "\n".join(
         [

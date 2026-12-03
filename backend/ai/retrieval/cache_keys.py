@@ -15,7 +15,6 @@ from uuid import UUID
 logger = logging.getLogger(__name__)
 
 __all__ = [
-    "DB_GUARDED_CACHE_SCOPE",
     "DEFAULT_VERSIONS",
     "build_retrieval_cache_key",
     "generate_query_hash",
@@ -26,8 +25,6 @@ __all__ = [
     "set_repository_index_version_async",
     "bump_repository_index_version_async",
 ]
-
-DB_GUARDED_CACHE_SCOPE = "dbguard-v1"
 
 DEFAULT_VERSIONS = {
     "embedding_version": "v1",

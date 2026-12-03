@@ -19,7 +19,6 @@ import logging
 import time
 import uuid
 from typing import Any
-from unittest.mock import Mock
 from uuid import UUID
 
 from ai.agent.budget import AgentBudget
@@ -27,9 +26,8 @@ from ai.agent.schemas import AgentEvidenceItem, AgentToolContext
 from ai.agent.state import AgentState
 from ai.agent.tool_executor import ToolExecutor
 from ai.agent.tool_registry import ToolRegistry, create_default_registry
-from ai.context.token_budget import compute_input_token_cap, estimate_request_tokens
+from ai.context.token_budget import estimate_messages_tokens
 from ai.llm.client import LLMGateway
-from ai.llm.provider import LLMProvider
 from ai.llm.schemas import (
     LLMRateLimitError,
     LLMTimeoutError,
@@ -37,20 +35,9 @@ from ai.llm.schemas import (
     LLMToolResponse,
     LLMUnavailableError,
     Message,
-    PromptBudgetExceededError,
 )
 from ai.pipeline import RAGPipeline
-from ai.retrieval.base import CodeChunk, RepositoryIndexUnavailableError
-from ai.retrieval.index_state import (
-    RepositoryIndexState,
-    StateReaderFn,
-    index_unavailable_to_api_error,
-    is_usable_db_handle,
-    load_repository_index_state,
-    require_ready,
-    require_same_ready_state,
-    verify_chunks_index_state,
-)
+from ai.retrieval.base import CodeChunk
 from ai.schemas.grounding import normalize_citation_path
 from ai.schemas.output import RepositoryAnswer
 from app.core.config import get_settings
@@ -93,8 +80,6 @@ class AgentOrchestrator:
         primary_provider: str | None = None,
         fallback_provider: str | None = None,
         fallback_enabled: bool | None = None,
-        model_context_limits: dict[str, int] | None = None,
-        state_reader: StateReaderFn | None = None,
     ) -> None:
         settings = get_settings()
         self._llm_gateway = llm_gateway
@@ -105,16 +90,20 @@ class AgentOrchestrator:
             max_result_bytes=getattr(settings, "agent_max_tool_result_bytes", 8192),
         )
         self._rag_pipeline = rag_pipeline
-        self._model = model or getattr(settings, "agent_model", "gemini-3.8-flash")
-        self._primary_provider = primary_provider or getattr(settings, "agent_primary_provider", "gemini")
+        self._model = model or getattr(settings, "agent_model", "openai/gpt-oss-120b")
+        self._primary_provider = primary_provider or getattr(
+            settings, "agent_primary_provider", "groq"
+        )
         self._fallback_provider = (
-            fallback_provider if fallback_provider is not None else getattr(settings, "agent_fallback_provider", "groq")
+            fallback_provider
+            if fallback_provider is not None
+            else getattr(settings, "agent_fallback_provider", None)
         )
         self._fallback_enabled = (
-            fallback_enabled if fallback_enabled is not None else getattr(settings, "agent_fallback_enabled", True)
+            fallback_enabled
+            if fallback_enabled is not None
+            else getattr(settings, "agent_fallback_enabled", False)
         )
-        self._model_context_limits = dict(model_context_limits) if model_context_limits is not None else None
-        self._state_reader = state_reader
 
     async def run(
         self,
@@ -154,45 +143,13 @@ class AgentOrchestrator:
             max_evidence_bytes=getattr(settings, "agent_max_total_evidence_bytes", 24576),
         )
 
-        state.record_event("agent_started", "Agent investigation started", data={"question": question[:100]})
+        state.record_event(
+            "agent_started", "Agent investigation started", data={"question": question[:100]}
+        )
         logger.info(
             "agentic_chat_started",
             extra={"request_id": request_id, "repo_id": str(repo_uuid), "question": question[:100]},
         )
-
-        # Capture authoritative ready index state once at request start
-        pipeline_is_mock = isinstance(self._rag_pipeline, Mock)
-        effective_db = db_session or (
-            None if pipeline_is_mock else getattr(self._rag_pipeline, "_db_session", None)
-        )
-        pipeline_reader = (
-            None if pipeline_is_mock else getattr(self._rag_pipeline, "_state_reader", None)
-        )
-        retriever_obj = (
-            None if pipeline_is_mock else getattr(self._rag_pipeline, "retriever", None)
-        )
-        retriever_reader = (
-            None if (retriever_obj is None or isinstance(retriever_obj, Mock)) else getattr(retriever_obj, "_state_reader", None)
-        )
-        effective_reader = next(
-            (
-                cand
-                for cand in (self._state_reader, pipeline_reader, retriever_reader)
-                if cand is not None and not isinstance(cand, Mock)
-            ),
-            None,
-        )
-        expected_state: RepositoryIndexState | None = None
-        if effective_reader is not None or is_usable_db_handle(effective_db):
-            try:
-                loaded_state = await load_repository_index_state(
-                    effective_db,
-                    repo_uuid,
-                    reader=effective_reader,
-                )
-                expected_state = require_ready(loaded_state, repo_uuid)
-            except RepositoryIndexUnavailableError as exc:
-                raise index_unavailable_to_api_error(exc) from exc
 
         # Step 1: Initial baseline retrieval using existing RAG retrieval
         initial_chunks: list[CodeChunk] = []
@@ -208,39 +165,23 @@ class AgentOrchestrator:
                     if isinstance(c, CodeChunk):
                         initial_chunks.append(c)
                         c_meta = c.metadata if isinstance(c.metadata, dict) else {}
-                        state.add_evidence([
-                            AgentEvidenceItem(
-                                repository_id=str(repo_uuid),
-                                source_type="retrieval",
-                                file_path=c.file_path,
-                                start_line=c.start_line,
-                                end_line=c.end_line,
-                                content=c.content,
-                                chunk_id=str(c.id),
-                                score=c.score,
-                                tool_name="initial_retrieval",
-                                retrieval_source=c_meta.get("retrieval_source"),
-                                total_file_lines=c_meta.get("total_file_lines"),
-                                index_generation=c_meta.get("index_generation") or getattr(expected_state, "active_index_generation", None),
-                                source_revision=c_meta.get("source_revision") or getattr(expected_state, "source_revision", None),
-                            )
-                        ])
-                if expected_state is not None and initial_chunks:
-                    if not verify_chunks_index_state(initial_chunks, expected_state):
-                        state.evidence.clear()
-                        raise RepositoryIndexUnavailableError(
-                            "Initial retrieval returned evidence from an outdated index generation.",
-                            reason="index_changed",
-                            repo_id=str(repo_uuid),
-                            expected_generation=expected_state.active_index_generation,
+                        state.add_evidence(
+                            [
+                                AgentEvidenceItem(
+                                    repository_id=str(repo_uuid),
+                                    source_type="retrieval",
+                                    file_path=c.file_path,
+                                    start_line=c.start_line,
+                                    end_line=c.end_line,
+                                    content=c.content,
+                                    chunk_id=str(c.id),
+                                    score=c.score,
+                                    tool_name="initial_retrieval",
+                                    retrieval_source=c_meta.get("retrieval_source"),
+                                    total_file_lines=c_meta.get("total_file_lines"),
+                                )
+                            ]
                         )
-                    fresh_state = await load_repository_index_state(
-                        effective_db, repo_uuid, reader=effective_reader
-                    )
-                    require_same_ready_state(expected_state, fresh_state)
-            except RepositoryIndexUnavailableError as exc:
-                state.evidence.clear()
-                raise index_unavailable_to_api_error(exc) from exc
             except Exception as exc:  # noqa: BLE001
                 logger.warning("agent_initial_retrieval_skipped", extra={"error": str(exc)})
             finally:
@@ -252,8 +193,12 @@ class AgentOrchestrator:
         # Add prior conversation turns if provided
         if history:
             for h in history[-10:]:
-                role = getattr(h, "role", None) or (h.get("role") if isinstance(h, dict) else "user")
-                content = getattr(h, "content", None) or (h.get("content") if isinstance(h, dict) else "")
+                role = getattr(h, "role", None) or (
+                    h.get("role") if isinstance(h, dict) else "user"
+                )
+                content = getattr(h, "content", None) or (
+                    h.get("content") if isinstance(h, dict) else ""
+                )
                 if role == "user":
                     state.messages.append(Message.user(content))
                 elif role == "assistant":
@@ -276,22 +221,17 @@ class AgentOrchestrator:
                 "lines before making claims about imports, routes, middleware, models, or database calls."
             )
         state.messages.append(Message.user(user_turn_content))
-        question_msg_idx = len(state.messages) - 1
 
         # Tool execution context
         tool_context = AgentToolContext(
             repository_id=repo_uuid,
             user_id=user_id,
-            db_session=effective_db,
+            db_session=db_session or getattr(self._rag_pipeline, "_db_session", None),
             retriever=getattr(self._rag_pipeline, "retriever", None),
             request_id=request_id,
-            expected_index_state=expected_state,
-            state_reader=effective_reader,
         )
 
         # Step 3: Multi-turn investigation loop
-        tool_defs = self._tool_registry.get_definitions()
-        w_app = int(getattr(settings, "ai_max_context_tokens", 100_000) or 100_000)
         while state.budget.can_continue():
             state.budget.start_round()
             state.record_event(
@@ -305,55 +245,21 @@ class AgentOrchestrator:
                 state.stop_reason = "timeout"
                 break
 
-            active_provider = state.provider_used or self._primary_provider
-            remaining_in = state.budget.remaining_input_tokens()
-            remaining_out = state.budget.remaining_output_tokens()
-            if remaining_in <= 0 or remaining_out <= 0:
-                state.stop_reason = "budget_exhausted"
-                break
-
-            round_out = min(512, remaining_out)
-            w_model, require_limit = self._resolve_round_model_limit(
-                provider=active_provider, model=self._model, settings=settings
-            )
-            if require_limit and w_model is None:
-                logger.error(
-                    "agent_model_context_limit_missing",
-                    extra={"provider": active_provider, "model": self._model},
-                )
-                state.stop_reason = "budget_exhausted"
-                break
-
-            effective_window = min(w_app, w_model) if w_model is not None else w_app
-            round_cap = compute_input_token_cap(
-                app_window=w_app,
-                model_window=w_model,
-                output_reserve=round_out,
-                agent_input_allowance=remaining_in,
-            )
-            if round_cap <= 0:
-                state.stop_reason = "budget_exhausted"
-                break
-
-            tool_req, question_msg_idx = self._fit_tool_round_request(
+            self._compact_tool_history_if_needed(
                 state,
-                tools=tool_defs,
-                provider=active_provider,
+                provider=state.provider_used or self._primary_provider,
                 model=self._model,
-                input_cap=round_cap,
-                max_tokens=round_out,
-                window_limit=effective_window,
+            )
+
+            tool_req = LLMToolRequest.create(
+                model=self._model,
+                messages=state.messages,
+                tools=self._tool_registry.get_definitions(),
+                temperature=0.0,
+                max_tokens=min(512, max(128, state.budget.max_output_tokens)),
                 request_id=request_id,
                 allow_fallback=self._fallback_enabled,
-                question_msg_idx=question_msg_idx,
             )
-            if tool_req is None:
-                logger.warning(
-                    "agent_round_mandatory_budget_exceeded",
-                    extra={"round": state.budget.current_round, "input_cap": round_cap},
-                )
-                state.stop_reason = "budget_exhausted"
-                break
 
             t_model0 = time.perf_counter()
             try:
@@ -362,12 +268,10 @@ class AgentOrchestrator:
                     timeout=remaining_time,
                 )
             except asyncio.TimeoutError:
-                logger.error("agent_llm_call_timeout", extra={"elapsed": state.budget.elapsed_seconds()})
+                logger.error(
+                    "agent_llm_call_timeout", extra={"elapsed": state.budget.elapsed_seconds()}
+                )
                 state.stop_reason = "timeout"
-                break
-            except PromptBudgetExceededError as exc:
-                logger.warning("agent_llm_budget_exceeded", extra={"error": str(exc), "reason": exc.reason})
-                state.stop_reason = "budget_exhausted"
                 break
             except (LLMUnavailableError, LLMTimeoutError, LLMRateLimitError) as exc:
                 logger.error("agent_llm_gateway_outage", extra={"error": str(exc)})
@@ -388,7 +292,9 @@ class AgentOrchestrator:
             if llm_resp.is_final or not llm_resp.tool_calls:
                 state.stop_reason = "final_answer"
                 state.messages.append(Message.assistant(content=llm_resp.content))
-                state.record_event("agent_completed", "Model determined sufficient evidence collected")
+                state.record_event(
+                    "agent_completed", "Model determined sufficient evidence collected"
+                )
                 break
 
             # Enforce max parallel tool calls first so assistant message declares only calls to execute
@@ -418,23 +324,15 @@ class AgentOrchestrator:
 
                 # Execute tool
                 t_tool0 = time.perf_counter()
-                try:
-                    tool_res = await self._tool_executor.execute(tc, tool_context)
-                except RepositoryIndexUnavailableError as exc:
-                    state.evidence.clear()
-                    state.stop_reason = "index_changed"
-                    raise index_unavailable_to_api_error(exc) from exc
-                finally:
-                    tool_execution_ms += (time.perf_counter() - t_tool0) * 1000.0
+                tool_res = await self._tool_executor.execute(tc, tool_context)
+                tool_execution_ms += (time.perf_counter() - t_tool0) * 1000.0
 
                 if not tool_res.is_error and tool_res.evidence:
                     state.add_evidence(tool_res.evidence)
 
                 if tool_res.is_error:
                     res_status = (
-                        tool_res.result.get("status")
-                        if isinstance(tool_res.result, dict)
-                        else None
+                        tool_res.result.get("status") if isinstance(tool_res.result, dict) else None
                     ) or "retrieval_error"
                     state.record_tool_failure(
                         tool_name=tc.name,
@@ -448,9 +346,7 @@ class AgentOrchestrator:
                 )
 
                 res_event_status = (
-                    tool_res.result.get("status")
-                    if isinstance(tool_res.result, dict)
-                    else None
+                    tool_res.result.get("status") if isinstance(tool_res.result, dict) else None
                 )
                 state.record_event(
                     "tool_call_completed" if not tool_res.is_error else "tool_call_failed",
@@ -459,7 +355,8 @@ class AgentOrchestrator:
                     data={
                         "arguments": tc.arguments,
                         "is_error": tool_res.is_error,
-                        "status": res_event_status or ("retrieval_error" if tool_res.is_error else "ok"),
+                        "status": res_event_status
+                        or ("retrieval_error" if tool_res.is_error else "ok"),
                         "duration_ms": tool_res.execution_time_ms,
                     },
                 )
@@ -472,7 +369,9 @@ class AgentOrchestrator:
                 break
 
         if not state.stop_reason:
-            state.stop_reason = "budget_exhausted" if not state.budget.can_continue() else "max_rounds_reached"
+            state.stop_reason = (
+                "budget_exhausted" if not state.budget.can_continue() else "max_rounds_reached"
+            )
 
         # Step 4: Finalize through existing RAG pipeline
         state.completed_at = time.monotonic()
@@ -502,13 +401,17 @@ class AgentOrchestrator:
         for event in state.activity_events:
             if event.event_type in ("tool_call_completed", "tool_call_failed"):
                 event_data = event.data if isinstance(event.data, dict) else {}
-                tool_summary.append({
-                    "tool": event.tool_name or "unknown",
-                    "input": event_data.get("arguments", {}),
-                    "is_error": event_data.get("is_error", False),
-                    "status": event_data.get("status", "error" if event_data.get("is_error") else "ok"),
-                    "duration_ms": event_data.get("duration_ms", 0.0),
-                })
+                tool_summary.append(
+                    {
+                        "tool": event.tool_name or "unknown",
+                        "input": event_data.get("arguments", {}),
+                        "is_error": event_data.get("is_error", False),
+                        "status": event_data.get(
+                            "status", "error" if event_data.get("is_error") else "ok"
+                        ),
+                        "duration_ms": event_data.get("duration_ms", 0.0),
+                    }
+                )
 
         agent_metadata = {
             "mode": "agentic",
@@ -554,22 +457,7 @@ class AgentOrchestrator:
             "tool_summary": tool_summary,
         }
 
-        if expected_state is not None:
-            agent_metadata["index_generation"] = expected_state.active_index_generation
-            if expected_state.source_revision:
-                agent_metadata["source_revision"] = expected_state.source_revision
-
         logger.info("agentic_chat_completed", extra={"request_id": request_id, **agent_metadata})
-
-        if expected_state is not None:
-            try:
-                fresh_state = await load_repository_index_state(
-                    effective_db, repo_uuid, reader=effective_reader
-                )
-                require_same_ready_state(expected_state, fresh_state)
-            except RepositoryIndexUnavailableError as exc:
-                state.evidence.clear()
-                raise index_unavailable_to_api_error(exc) from exc
 
         if self._rag_pipeline and hasattr(self._rag_pipeline, "finalize_agent_chat"):
             final_timeout = max(5.0, state.budget.remaining_seconds())
@@ -587,11 +475,9 @@ class AgentOrchestrator:
                 sig_params = inspect.signature(self._rag_pipeline.finalize_agent_chat).parameters
                 optional_ctx_kwargs = {
                     "model": state.model_used or self._model,
-                    "max_input_tokens": state.budget.remaining_input_tokens(),
-                    "max_output_tokens": state.budget.remaining_output_tokens(),
+                    "max_input_tokens": state.budget.max_input_tokens,
+                    "max_output_tokens": state.budget.max_output_tokens,
                     "provider": state.provider_used or self._primary_provider,
-                    "agent_budget": state.budget,
-                    "expected_index_state": expected_state,
                 }
                 for opt_k, opt_v in optional_ctx_kwargs.items():
                     if opt_k in sig_params:
@@ -604,7 +490,9 @@ class AgentOrchestrator:
                     timeout=final_timeout,
                 )
             except asyncio.TimeoutError:
-                logger.error("agent_finalize_timeout", extra={"elapsed": state.budget.elapsed_seconds()})
+                logger.error(
+                    "agent_finalize_timeout", extra={"elapsed": state.budget.elapsed_seconds()}
+                )
                 agent_metadata["stop_reason"] = "finalize_timeout"
                 return RepositoryAnswer(
                     answer="Investigation completed but final response generation timed out.",
@@ -619,7 +507,9 @@ class AgentOrchestrator:
             fallback_status = "no_match"
             if state.tool_failures:
                 failure_statuses = {str(f.get("status") or "") for f in state.tool_failures}
-                fallback_status = "timeout" if "timeout" in failure_statuses else "retrieval_degraded"
+                fallback_status = (
+                    "timeout" if "timeout" in failure_statuses else "retrieval_degraded"
+                )
             return RepositoryAnswer(
                 answer="No verified repository source code was retrieved to answer this question.",
                 sources=[],
@@ -635,116 +525,13 @@ class AgentOrchestrator:
             agent_metadata=agent_metadata,
         )
 
-    def _resolve_round_model_limit(
-        self, *, provider: str | None, model: str | None, settings: Any
-    ) -> tuple[int | None, bool]:
-        limits_map = (
-            self._model_context_limits
-            if self._model_context_limits is not None
-            else (getattr(settings, "ai_model_context_limits", None) or {})
-        )
-        require_limit = bool(limits_map) or bool(getattr(settings, "is_production", False))
-        if not provider or not model or not limits_map:
-            return None, require_limit
-        prov = str(provider).strip().lower()
-        mod = str(model).strip().removeprefix("models/")
-        canonical = f"{prov}:{mod}"
-        if canonical in limits_map:
-            return int(limits_map[canonical]), require_limit
-        lower = canonical.lower()
-        for k, v in limits_map.items():
-            if str(k).strip().lower() == lower:
-                return int(v), require_limit
-        return None, require_limit
-
-    def _estimate_tool_request(
-        self, req: LLMToolRequest, *, provider: str | None, model: str | None
-    ) -> int:
-        adapter = getattr(self._llm_gateway, "provider", None)
-        if isinstance(adapter, LLMProvider):
-            payload, eff_model = adapter.build_token_accounting_payload(req)
-            return estimate_request_tokens(
-                payload, provider=adapter.provider_name, model=eff_model
-            ).estimated_tokens
-        return estimate_request_tokens(req, provider=provider, model=model).estimated_tokens
-
-    def _fit_tool_round_request(
-        self,
-        state: AgentState,
-        *,
-        tools: list[Any],
-        provider: str | None,
-        model: str,
-        input_cap: int,
-        max_tokens: int,
-        window_limit: int,
-        request_id: str,
-        allow_fallback: bool,
-        question_msg_idx: int,
-    ) -> tuple[LLMToolRequest | None, int]:
-        """Fit full tool-calling request (messages + tool definitions) into input_cap deterministically."""
-        def _build_req() -> LLMToolRequest:
-            return LLMToolRequest.create(
-                model=model,
-                messages=state.messages,
-                tools=tools,
-                temperature=0.0,
-                max_tokens=max_tokens,
-                request_id=request_id,
-                allow_fallback=allow_fallback,
-                input_token_cap=input_cap,
-                context_window_tokens=window_limit,
-                feature="agentic_round",
-            )
-
-        max_iters = max(16, len(state.messages) * 2)
-        for _ in range(max_iters):
-            req = _build_req()
-            est = self._estimate_tool_request(req, provider=provider, model=model)
-            if est <= input_cap:
-                return req.model_copy(update={"estimated_tokens": est}), question_msg_idx
-
-            # Step 1: Compact stale earlier tool outputs before the latest assistant turn
-            if self._compact_tool_history_if_needed(
-                state, provider=provider, model=model, force=True
-            ):
-                continue
-
-            # Step 2: Drop oldest history turn (between index 0 system and question_msg_idx)
-            if question_msg_idx > 1:
-                state.messages.pop(1)
-                question_msg_idx -= 1
-                continue
-
-            # Step 3: Drop oldest complete [assistant(tool_calls), tool_result...] group after question_msg_idx
-            group_start: int | None = None
-            for idx in range(question_msg_idx + 1, len(state.messages)):
-                if getattr(state.messages[idx], "role", "") == "assistant":
-                    group_start = idx
-                    break
-            if group_start is not None:
-                group_end = group_start + 1
-                while (
-                    group_end < len(state.messages)
-                    and getattr(state.messages[group_end], "role", "") == "tool"
-                ):
-                    group_end += 1
-                del state.messages[group_start:group_end]
-                continue
-
-            # Mandatory system + current question + tool definitions alone exceed input_cap
-            return None, question_msg_idx
-
-        return None, question_msg_idx
-
     @staticmethod
     def _compact_tool_history_if_needed(
         state: AgentState,
         *,
         provider: str | None = None,
         model: str | None = None,
-        force: bool = False,
-    ) -> bool:
+    ) -> None:
         """Compact stale tool-output messages from earlier rounds when nearing max_input_tokens.
 
         Full evidence remains preserved in ``state.evidence`` for ``finalize_agent_chat``;
@@ -752,12 +539,11 @@ class AgentOrchestrator:
         """
         max_in = int(getattr(state.budget, "max_input_tokens", 12_000) or 12_000)
         soft_limit = int(max_in * 0.80)
-        if len(state.messages) <= 4 or (not force and soft_limit <= 0):
-            return False
-        if not force:
-            est = estimate_request_tokens(state.messages, provider=provider, model=model).estimated_tokens
-            if est <= soft_limit:
-                return False
+        if len(state.messages) <= 4 or soft_limit <= 0:
+            return
+        est = estimate_messages_tokens(state.messages, provider=provider, model=model)
+        if est <= soft_limit:
+            return
 
         # Find the start of the most recent assistant turn so we keep the latest round verbatim
         last_assistant_idx = max(
@@ -770,8 +556,7 @@ class AgentOrchestrator:
             if getattr(msg, "role", "") != "tool":
                 continue
             raw_content = getattr(msg, "content", "") or ""
-            marker_prefix = f"[Earlier {getattr(msg, 'name', 'tool') or 'tool'} output compacted"
-            if len(raw_content) <= 250 or raw_content.startswith(marker_prefix):
+            if len(raw_content) <= 250:
                 continue
             tool_label = getattr(msg, "name", "tool") or "tool"
             state.messages[idx] = Message.tool_result(
@@ -783,6 +568,9 @@ class AgentOrchestrator:
         if compacted_count:
             logger.debug(
                 "agent_tool_history_compacted",
-                extra={"compacted_messages": compacted_count, "soft_limit": soft_limit},
+                extra={
+                    "compacted_messages": compacted_count,
+                    "before_tokens": est,
+                    "soft_limit": soft_limit,
+                },
             )
-        return compacted_count > 0

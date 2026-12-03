@@ -22,7 +22,6 @@ from ai.agent.db import run_db_query
 from ai.agent.errors import AgentToolExecutionError
 from ai.agent.policy import sanitize_relative_path, validate_symbol_name
 from ai.agent.schemas import AgentEvidenceItem, AgentToolContext, AgentToolResult
-from ai.retrieval.base import RepositoryIndexUnavailableError
 from ai.agent.tools._source_resolution import (
     fetch_github_fallback,
     resolve_repository_file,
@@ -163,7 +162,6 @@ async def run_get_symbol(
                         s_ln = max(1, int(primary_sym.start_line or 1))
                         e_ln = min(len(all_lines), int(primary_sym.end_line or s_ln), s_ln + 149)
                         excerpt = redact("\n".join(all_lines[s_ln - 1 : e_ln]))
-                        expected_state = getattr(context, "expected_index_state", None)
                         evidence = [
                             AgentEvidenceItem(
                                 repository_id=str(context.repository_id),
@@ -176,8 +174,6 @@ async def run_get_symbol(
                                 tool_name=TOOL_NAME,
                                 retrieval_source="github_fallback",
                                 total_file_lines=fb_file.total_file_lines,
-                                index_generation=getattr(expected_state, "active_index_generation", None),
-                                source_revision=fb_file.commit_sha or getattr(expected_state, "source_revision", None),
                             )
                         ]
                         return AgentToolResult(
@@ -320,12 +316,6 @@ async def run_get_symbol(
             retrieval_source = "github_fallback"
             total_file_lines = fb.total_file_lines
 
-        expected_state = getattr(context, "expected_index_state", None)
-        ev_source_rev = (
-            getattr(expected_state, "source_revision", None)
-            if retrieval_source != "github_fallback"
-            else (getattr(fb, "commit_sha", None) or getattr(expected_state, "source_revision", None))
-        )
         evidence = [
             AgentEvidenceItem(
                 repository_id=str(context.repository_id),
@@ -339,8 +329,6 @@ async def run_get_symbol(
                 tool_name=TOOL_NAME,
                 retrieval_source=retrieval_source,
                 total_file_lines=total_file_lines,
-                index_generation=getattr(expected_state, "active_index_generation", None),
-                source_revision=ev_source_rev,
             )
         ]
 
@@ -374,7 +362,7 @@ async def run_get_symbol(
             is_error=False,
         )
 
-    except (AgentToolExecutionError, RepositoryIndexUnavailableError):
+    except AgentToolExecutionError:
         raise
     except Exception as exc:
         logger.error("agent_tool_get_symbol_failed", extra={"error": str(exc), "symbol": clean_name})

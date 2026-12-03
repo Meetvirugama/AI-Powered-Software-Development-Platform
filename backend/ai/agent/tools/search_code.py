@@ -13,7 +13,6 @@ from typing import Any
 from ai.agent.errors import AgentToolExecutionError
 from ai.agent.policy import validate_search_query
 from ai.agent.schemas import AgentEvidenceItem, AgentToolContext, AgentToolResult
-from ai.retrieval.base import RepositoryIndexUnavailableError
 
 logger = logging.getLogger(__name__)
 
@@ -64,8 +63,6 @@ async def run_search_code(
             repository_id=context.repository_id,
             top_k=top_k,
         )
-    except RepositoryIndexUnavailableError:
-        raise
     except Exception as exc:
         logger.error("agent_tool_search_code_failed", extra={"error": str(exc), "query": query})
         raise AgentToolExecutionError(f"Search retrieval failed: {exc}") from exc
@@ -103,18 +100,6 @@ async def run_search_code(
             "content": content,
         })
 
-        expected_state = getattr(context, "expected_index_state", None)
-        ev_gen = (
-            ch_meta.get("index_generation")
-            if isinstance(ch_meta, dict) and ch_meta.get("index_generation")
-            else getattr(expected_state, "active_index_generation", None)
-        )
-        ev_rev = (
-            ch_meta.get("source_revision")
-            if isinstance(ch_meta, dict) and ch_meta.get("source_revision")
-            else getattr(expected_state, "source_revision", None)
-        )
-
         evidence_items.append(
             AgentEvidenceItem(
                 repository_id=str(context.repository_id),
@@ -127,8 +112,6 @@ async def run_search_code(
                 score=score,
                 tool_name=TOOL_NAME,
                 retrieval_source=retrieval_source,
-                index_generation=ev_gen,
-                source_revision=ev_rev,
             )
         )
 

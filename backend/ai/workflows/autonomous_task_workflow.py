@@ -18,6 +18,7 @@ import json
 import logging
 import threading
 import uuid
+from collections import OrderedDict
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
@@ -87,10 +88,87 @@ def _detect_durability_mode() -> str:
 
 logger = logging.getLogger(__name__)
 
-# In-memory durable registry for fast status queries and duplicate prevention
-_active_workflows: dict[str, AutonomousWorkflowResult] = {}
-_task_to_workflow: dict[str, str] = {}
+MAX_WORKFLOW_CACHE = 500
+_TERMINAL_WORKFLOW_STATUSES = frozenset({
+    AutonomousWorkflowStatus.COMPLETED,
+    AutonomousWorkflowStatus.FAILED,
+    AutonomousWorkflowStatus.CANCELLED,
+})
+
+# Bounded in-memory workflow registry for fast status queries and duplicate prevention
+_active_workflows: OrderedDict[str, AutonomousWorkflowResult] = OrderedDict()
+_task_to_workflow: OrderedDict[str, str] = OrderedDict()
 _registry_lock = threading.RLock()
+
+
+_WORKFLOW_STATE_TTL_SECONDS = 86400
+_WORKFLOW_STATE_KEY_PREFIX = "task_workflow:state:"
+_WORKFLOW_BY_ID_KEY_PREFIX = "task_workflow:by_id:"
+
+
+def _persist_workflow_state_to_redis(result: AutonomousWorkflowResult) -> None:
+    """Best-effort cross-process workflow progress persistence in Redis."""
+    try:
+        r = get_redis()
+        if r is None:
+            return
+        payload = json.dumps(result.model_dump(mode="json"), default=str)
+        task_key = f"{_WORKFLOW_STATE_KEY_PREFIX}{result.task_id}"
+        id_key = f"{_WORKFLOW_BY_ID_KEY_PREFIX}{result.workflow_id}"
+        if hasattr(r, "setex"):
+            r.setex(task_key, _WORKFLOW_STATE_TTL_SECONDS, payload)
+            r.setex(id_key, _WORKFLOW_STATE_TTL_SECONDS, payload)
+        elif hasattr(r, "set"):
+            r.set(task_key, payload, ex=_WORKFLOW_STATE_TTL_SECONDS)
+            r.set(id_key, payload, ex=_WORKFLOW_STATE_TTL_SECONDS)
+    except Exception as exc:
+        logger.debug("workflow_state_redis_persist_skipped: %s", exc)
+
+
+def _load_workflow_state_from_redis(key: str) -> AutonomousWorkflowResult | None:
+    """Best-effort lookup of cross-process workflow state from Redis."""
+    try:
+        r = get_redis()
+        if r is None or not hasattr(r, "get"):
+            return None
+        raw = r.get(key)
+        if not raw:
+            return None
+        if isinstance(raw, bytes):
+            raw = raw.decode("utf-8", errors="replace")
+        if not isinstance(raw, str):
+            return None
+        return AutonomousWorkflowResult.model_validate_json(raw)
+    except Exception as exc:
+        logger.debug("workflow_state_redis_load_skipped: %s", exc)
+        return None
+
+
+def _store_workflow_result(
+    result: AutonomousWorkflowResult,
+    max_entries: int = MAX_WORKFLOW_CACHE,
+) -> None:
+    """Insert/update workflow result in bounded OrderedDicts, evicting terminal entries first."""
+    limit = max(1, int(max_entries))
+    with _registry_lock:
+        _active_workflows[result.workflow_id] = result
+        _active_workflows.move_to_end(result.workflow_id)
+        _task_to_workflow[result.task_id] = result.workflow_id
+        _task_to_workflow.move_to_end(result.task_id)
+
+        while len(_active_workflows) > limit:
+            evict_id = next(
+                (wid for wid, wf in _active_workflows.items() if wf.status in _TERMINAL_WORKFLOW_STATUSES),
+                None,
+            )
+            if evict_id is None:
+                evict_id = next(iter(_active_workflows))
+            evicted = _active_workflows.pop(evict_id, None)
+            if evicted is not None and _task_to_workflow.get(evicted.task_id) == evict_id:
+                _task_to_workflow.pop(evicted.task_id, None)
+
+        while len(_task_to_workflow) > limit:
+            _task_to_workflow.popitem(last=False)
 
 
 # ---------------------------------------------------------------------------
@@ -105,7 +183,7 @@ def publish_workflow_event(
     payload: dict[str, Any] | None = None,
     user_id: str | None = None,
 ) -> None:
-    """Publish a real-time event to the Redis 'platform_events' channel for SSE subscribers."""
+    """Publish a real-time event to the Redis 'platform_events' channel and SSE stream broker."""
     try:
         r = get_redis()
         event_dict = {
@@ -122,6 +200,23 @@ def publish_workflow_event(
         r.publish("platform_events", json.dumps(event_dict))
     except Exception as exc:
         logger.debug("publish_workflow_event_failed: %s", exc)
+
+    try:
+        from app.services.sse_redis_streams import emit_sse_event_nonblocking, publish_task_status_event
+
+        status_val = (payload or {}).get("status") or event_type
+        emit_sse_event_nonblocking(
+            publish_task_status_event(
+                user_id=user_id or "system",
+                task_id=task_id,
+                status=str(status_val),
+                workflow_id=workflow_id,
+                current_step=(payload or {}).get("current_step"),
+                message=redact(message),
+            )
+        )
+    except Exception as exc:
+        logger.debug("publish_task_status_sse_failed: %s", exc)
 
 
 # ---------------------------------------------------------------------------
@@ -396,9 +491,8 @@ def run_autonomous_task_workflow(
         durability_mode=_detect_durability_mode(),
     )
 
-    with _registry_lock:
-        _active_workflows[wf_id] = result
-        _task_to_workflow[task_id] = wf_id
+    _store_workflow_result(result)
+    _persist_workflow_state_to_redis(result)
 
     def update_step(name: str, status: str, output: dict[str, Any] | None = None, error: str | None = None) -> None:
         rec = result.step_records.get(name) or WorkflowStepRecord(step_name=name, status=status)
@@ -413,6 +507,23 @@ def run_autonomous_task_workflow(
         if status == "COMPLETED" and name not in result.completed_steps:
             result.completed_steps.append(name)
         result.updated_at = datetime.now(UTC).isoformat()
+        _persist_workflow_state_to_redis(result)
+        try:
+            from app.services.sse_redis_streams import emit_sse_event_nonblocking, publish_task_step_event
+
+            emit_sse_event_nonblocking(
+                publish_task_step_event(
+                    user_id=input_data.actor_id or "system",
+                    task_id=task_id,
+                    workflow_id=wf_id,
+                    step_name=name,
+                    step_status=status,
+                    output=output or {},
+                    error=error,
+                )
+            )
+        except Exception as exc:
+            logger.debug("publish_task_step_sse_failed: %s", exc)
 
     try:
         # Step 1: Validate Approval
@@ -481,6 +592,8 @@ def run_autonomous_task_workflow(
         result.current_step = None
         result.completed_at = datetime.now(UTC).isoformat()
         result.updated_at = result.completed_at
+        _store_workflow_result(result)
+        _persist_workflow_state_to_redis(result)
         publish_workflow_event(task_id, wf_id, "WORKFLOW_COMPLETED", "Autonomous workflow completed successfully.", user_id=input_data.actor_id)
 
     except Exception as exc:
@@ -492,6 +605,8 @@ def run_autonomous_task_workflow(
         result.updated_at = result.completed_at
         if result.current_step:
             update_step(result.current_step, "FAILED", error=err_msg)
+        _store_workflow_result(result)
+        _persist_workflow_state_to_redis(result)
         publish_workflow_event(task_id, wf_id, "WORKFLOW_FAILED", f"Autonomous workflow failed: {err_msg}", payload={"error": err_msg}, user_id=input_data.actor_id)
 
     return result
@@ -501,29 +616,101 @@ def run_autonomous_task_workflow(
 # Workflow Registry & Asynchronous Submission
 # ---------------------------------------------------------------------------
 
-def get_active_workflow(task_id: str) -> AutonomousWorkflowResult | None:
-    """Retrieve currently active workflow for task_id, if running."""
+def _load_workflow_from_db(task_id: str) -> AutonomousWorkflowResult | None:
+    """Fallback lookup reconstructing active workflow status from AgentTask when evicted from memory."""
+    try:
+        from app.models.task import AgentTask, TaskStatus
+
+        with SessionLocal() as db:
+            task = db.get(AgentTask, UUID(str(task_id)))
+            if not task:
+                return None
+            status_map = {
+                TaskStatus.EXECUTING.value: AutonomousWorkflowStatus.RUNNING,
+                TaskStatus.TESTING.value: AutonomousWorkflowStatus.TESTING,
+                TaskStatus.REPAIRING.value: AutonomousWorkflowStatus.REPAIRING,
+                TaskStatus.VERIFYING.value: AutonomousWorkflowStatus.VERIFYING,
+                TaskStatus.COMPLETED.value: AutonomousWorkflowStatus.COMPLETED,
+                TaskStatus.FAILED.value: AutonomousWorkflowStatus.FAILED,
+                TaskStatus.CANCELLED.value: AutonomousWorkflowStatus.CANCELLED,
+            }
+            wf_status = status_map.get(str(task.status))
+            if wf_status is None:
+                return None
+            return AutonomousWorkflowResult(
+                workflow_id=f"db-{task.id}",
+                task_id=str(task.id),
+                status=wf_status,
+                started_at=task.created_at.isoformat() if task.created_at else datetime.now(UTC).isoformat(),
+                updated_at=task.updated_at.isoformat() if task.updated_at else datetime.now(UTC).isoformat(),
+                durability_mode=_detect_durability_mode(),
+            )
+    except Exception:
+        return None
+
+
+def _select_fresher_workflow_state(
+    local_wf: AutonomousWorkflowResult | None,
+    redis_wf: AutonomousWorkflowResult | None,
+) -> AutonomousWorkflowResult | None:
+    if redis_wf is None:
+        return local_wf
+    if local_wf is None:
+        return redis_wf
+    if redis_wf.workflow_id != local_wf.workflow_id:
+        return redis_wf if redis_wf.updated_at > local_wf.updated_at else local_wf
+    if local_wf.status == AutonomousWorkflowStatus.QUEUED and redis_wf.status != AutonomousWorkflowStatus.QUEUED:
+        return redis_wf
+    if redis_wf.updated_at > local_wf.updated_at:
+        return redis_wf
+    if len(redis_wf.completed_steps) > len(local_wf.completed_steps):
+        return redis_wf
+    return local_wf
+
+
+def get_workflow_state(task_id: str) -> AutonomousWorkflowResult | None:
+    """Retrieve latest recorded workflow state across memory and Redis."""
     with _registry_lock:
         wf_id = _task_to_workflow.get(task_id)
-        if wf_id:
-            wf = _active_workflows.get(wf_id)
-            if wf and wf.status in (
-                AutonomousWorkflowStatus.QUEUED,
-                AutonomousWorkflowStatus.RUNNING,
-                AutonomousWorkflowStatus.SYNTHESIZING,
-                AutonomousWorkflowStatus.VALIDATING,
-                AutonomousWorkflowStatus.TESTING,
-                AutonomousWorkflowStatus.REPAIRING,
-                AutonomousWorkflowStatus.VERIFYING,
-            ):
-                return wf
+        local_wf = _active_workflows.get(wf_id) if wf_id else None
+
+    redis_wf = _load_workflow_state_from_redis(f"{_WORKFLOW_STATE_KEY_PREFIX}{task_id}")
+    candidate = _select_fresher_workflow_state(local_wf, redis_wf)
+    if candidate is not None and candidate is redis_wf:
+        _store_workflow_result(candidate)
+    if candidate is not None and candidate.status == AutonomousWorkflowStatus.QUEUED:
+        db_wf = _load_workflow_from_db(task_id)
+        if db_wf is not None and db_wf.status in _TERMINAL_WORKFLOW_STATUSES:
+            candidate.status = db_wf.status
+            candidate.updated_at = db_wf.updated_at
+            _store_workflow_result(candidate)
+    return candidate
+
+
+def get_active_workflow(task_id: str) -> AutonomousWorkflowResult | None:
+    """Retrieve currently active workflow for task_id, synchronizing across memory, Redis, and DB."""
+    wf = get_workflow_state(task_id)
+    if wf is not None:
+        return wf if wf.status not in _TERMINAL_WORKFLOW_STATUSES else None
+    db_wf = _load_workflow_from_db(task_id)
+    if db_wf and db_wf.status not in _TERMINAL_WORKFLOW_STATUSES:
+        return db_wf
     return None
 
 
 def get_workflow_by_id(workflow_id: str) -> AutonomousWorkflowResult | None:
     """Retrieve workflow record by workflow_id."""
     with _registry_lock:
-        return _active_workflows.get(workflow_id)
+        local_wf = _active_workflows.get(workflow_id)
+    redis_wf = _load_workflow_state_from_redis(f"{_WORKFLOW_BY_ID_KEY_PREFIX}{workflow_id}")
+    candidate = _select_fresher_workflow_state(local_wf, redis_wf)
+    if candidate is not None:
+        if candidate is redis_wf:
+            _store_workflow_result(candidate)
+        return candidate
+    if workflow_id.startswith("db-"):
+        return _load_workflow_from_db(workflow_id[3:])
+    return None
 
 
 def submit_autonomous_workflow(
@@ -552,11 +739,24 @@ def submit_autonomous_workflow(
             updated_at=start_iso,
             durability_mode=_detect_durability_mode(),
         )
-        _active_workflows[wf_id] = result
-        _task_to_workflow[task_id] = wf_id
+        _store_workflow_result(result)
 
     if background:
-        # Launch durable workflow in a background worker thread
+        try:
+            from app.workers.workflow_worker import enqueue_workflow_job, is_workflow_worker_alive
+
+            redis_client = get_redis()
+            if is_workflow_worker_alive(redis_client):
+                result.durability_mode = "REDIS_WORKER"
+                _store_workflow_result(result)
+                _persist_workflow_state_to_redis(result)
+                payload = {"workflow_id": wf_id, **input_data.model_dump(mode="json")}
+                enqueue_workflow_job(redis_client, payload)
+                return result, True
+        except Exception as exc:
+            logger.debug("workflow_worker_dispatch_fallback_to_thread: %s", exc)
+
+        # Fallback: Launch workflow in a bounded daemon worker thread
         t = threading.Thread(
             target=run_autonomous_task_workflow,
             args=(input_data, wf_id),

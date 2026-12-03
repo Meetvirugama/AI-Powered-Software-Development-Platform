@@ -15,35 +15,19 @@ export const DEFAULT_TIMEOUT_MS = 30000;
 export const AI_ANALYSIS_TIMEOUT_MS = 180000;
 
 const TOKEN_STORAGE_KEY = 'app_tok';
+let inMemoryToken: string | null = null;
 
 export function getStoredToken(): string | null {
-  if (typeof window === 'undefined') return null;
-  try {
-    return (
-      localStorage.getItem(TOKEN_STORAGE_KEY) ||
-      sessionStorage.getItem(TOKEN_STORAGE_KEY) ||
-      localStorage.getItem('auth_token') ||
-      sessionStorage.getItem('auth_token')
-    );
-  } catch {
-    return null;
-  }
+  return inMemoryToken;
 }
 
 export function setStoredToken(token: string): void {
-  if (typeof window === 'undefined') return;
-  try {
-    localStorage.setItem(TOKEN_STORAGE_KEY, token);
-  } catch {
-    try {
-      sessionStorage.setItem(TOKEN_STORAGE_KEY, token);
-    } catch {
-      // Storage unavailable
-    }
-  }
+  const cleaned = typeof token === 'string' ? token.trim() : '';
+  inMemoryToken = cleaned || null;
 }
 
 export function clearStoredToken(): void {
+  inMemoryToken = null;
   if (typeof window === 'undefined') return;
   try {
     localStorage.removeItem(TOKEN_STORAGE_KEY);
@@ -94,6 +78,7 @@ apiClient.interceptors.request.use((config: InternalAxiosRequestConfig) => {
       url.includes('/generate-tests') ||
       url.includes('/review') ||
       url.includes('/plan') ||
+      url.includes('/prompt-to-plan') ||
       url.includes('/chat') ||
       url.includes('/execute') ||
       url.includes('/repair') ||
@@ -189,16 +174,17 @@ apiClient.interceptors.response.use(
     }
 
     // F-10: Preserve intended return route on 401 redirect (skip auth endpoints)
-    if (
-      error.response?.status === 401 &&
-      !isAuthEndpoint &&
-      typeof window !== 'undefined' &&
-      !window.location.pathname.startsWith('/login') &&
-      !window.location.pathname.startsWith('/auth')
-    ) {
-      const currentPath = window.location.pathname + window.location.search;
-      const redirectQuery = currentPath && currentPath !== '/' ? `?redirect=${encodeURIComponent(currentPath)}` : '';
-      window.location.href = `/login${redirectQuery}`;
+    if (error.response?.status === 401 && !isAuthEndpoint) {
+      clearStoredToken();
+      if (
+        typeof window !== 'undefined' &&
+        !window.location.pathname.startsWith('/login') &&
+        !window.location.pathname.startsWith('/auth')
+      ) {
+        const currentPath = window.location.pathname + window.location.search;
+        const redirectQuery = currentPath && currentPath !== '/' ? `?redirect=${encodeURIComponent(currentPath)}` : '';
+        window.location.href = `/login${redirectQuery}`;
+      }
     }
 
     return Promise.reject(normalised);

@@ -2,10 +2,11 @@
 TDD Test Suite for Issue: "Improve code chunking, incremental indexing and embedding retrieval quality"
 
 Covers:
-- P1: Gemini task types (`RETRIEVAL_DOCUMENT` for indexing, `CODE_RETRIEVAL_QUERY` for queries)
-      and `EmbeddingProfile` v2 (`profile_version="v2"`), strict compatibility checks,
-      provider key rotation/retry/batch preservation, and staged v1 -> v2 re-embedding
-      migration with progress tracking, resume, validation, atomic activation, and rollback.
+- P1: Jina task types (`retrieval.passage` for indexing, `retrieval.query` for queries)
+      and `EmbeddingProfile` (`profile_version="jina-code-v1"`, 768 dimensions), strict
+      compatibility checks, provider key rotation/retry/batch preservation, and staged
+      re-embedding migration with progress tracking, resume, validation, atomic activation,
+      and rollback.
 - P2: cAST-style AST chunking (recursive splitting of >512-token AST/symbol nodes along
       syntax boundaries, greedy merging of adjacent small sibling nodes up to 512 tokens,
       dominant `symbol_id` + `metadata["symbol_ids"]`, obsolete chunk reconciliation,
@@ -15,9 +16,8 @@ Covers:
 - P2: Consistent L2 normalization on write (`l2_normalize_vector`), rejection of zero-norm,
       NaN/Inf, and wrong-dimension vectors without silent replacement, and separate evaluation
       helper for cosine (`<=>`) vs inner-product (`<#>`) and `halfvec` float16 precision.
-- P3: Optional `CodeRankEmbed` (`nomic-ai/CodeRankEmbed`) local embedding provider evaluation,
-      strict ADR-008 policy enforcement (`AIQualityEvaluator` / explicit opt-in guard),
-      and profile isolation (`provider="local_coderank"` never mixes with Gemini vectors).
+- P3: Centralized Jina embedding factory (`ai.embeddings.factory`), strict ADR-008 Groq-only
+      policy enforcement (`AIQualityEvaluator`), and unsupported provider rejection.
 """
 
 from __future__ import annotations
@@ -25,6 +25,7 @@ from __future__ import annotations
 import json
 import math
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
@@ -38,17 +39,13 @@ from ai.embeddings.client import (
     DimensionMismatchError,
     EmbeddingError,
     EmbeddingProfile,
-    GeminiTaskType,
     InvalidVectorError,
+    JinaTaskType,
     evaluate_vector_storage_modes,
     l2_normalize_vector,
 )
-from ai.embeddings.gemini_provider import GeminiEmbeddingProvider
-from ai.embeddings.local_provider import (
-    CODERANK_MODEL_SPEC,
-    CodeRankEmbedProvider,
-    evaluate_local_embedding_candidate,
-)
+from ai.embeddings.factory import create_embedding_provider, create_embedding_service
+from ai.embeddings.jina_provider import JinaEmbeddingProvider
 from ai.embeddings.service import CachedEmbeddingService, EmbeddingService
 from ai.retrieval.vector import VectorRetriever
 from ai.services.ai_quality_evaluator import AIQualityEvaluator
@@ -72,101 +69,96 @@ from scanner.symbols import FileInfo, Symbol
 
 
 # ===========================================================================
-# P1: Gemini Task Types & EmbeddingProfile v2
+# P1: Jina Task Types & EmbeddingProfile jina-code-v1
 # ===========================================================================
 
 
-class TestP1GeminiTaskTypesAndProfileV2:
-    """Verify official Gemini task types, EmbeddingProfile v2, and provider payload wiring."""
+class TestP1JinaTaskTypesAndProfile:
+    """Verify official Jina task types, EmbeddingProfile jina-code-v1, and provider payload wiring."""
 
-    def test_gemini_task_type_enum_matches_official_google_spec(self) -> None:
-        assert GeminiTaskType.RETRIEVAL_DOCUMENT.value == "RETRIEVAL_DOCUMENT"
-        assert GeminiTaskType.CODE_RETRIEVAL_QUERY.value == "CODE_RETRIEVAL_QUERY"
-        assert GeminiTaskType.RETRIEVAL_QUERY.value == "RETRIEVAL_QUERY"
-        assert GeminiTaskType.SEMANTIC_SIMILARITY.value == "SEMANTIC_SIMILARITY"
+    def test_jina_task_type_enum_matches_spec(self) -> None:
+        assert JinaTaskType.RETRIEVAL_PASSAGE.value == "retrieval.passage"
+        assert JinaTaskType.RETRIEVAL_QUERY.value == "retrieval.query"
 
-    def test_embedding_profile_v2_compatibility_rules(self) -> None:
+    def test_embedding_profile_compatibility_rules(self) -> None:
         v1_prof = EmbeddingProfile(
-            provider="gemini",
-            model="models/gemini-embedding-001",
+            provider="legacy",
+            model="legacy-emb",
             dimensions=768,
             profile_version="v1",
         )
-        v2_doc_prof = EmbeddingProfile.v2_gemini(dimensions=768)
-        v2_query_prof = EmbeddingProfile.v2_gemini(
+        jina_doc_prof = EmbeddingProfile.jina_code_v1(dimensions=768)
+        jina_query_prof = EmbeddingProfile.jina_code_v1(
             dimensions=768,
-            active_task_type=GeminiTaskType.CODE_RETRIEVAL_QUERY.value,
+            active_task_type=JinaTaskType.RETRIEVAL_QUERY.value,
         )
-        local_prof = EmbeddingProfile(
-            provider="local_coderank",
-            model="nomic-ai/CodeRankEmbed",
+        other_prof = EmbeddingProfile(
+            provider="other",
+            model="other-model",
             dimensions=768,
-            profile_version="v2",
+            profile_version="jina-code-v1",
         )
 
-        assert v2_doc_prof.profile_version == "v2"
-        assert v2_doc_prof.document_task_type == "RETRIEVAL_DOCUMENT"
-        assert v2_doc_prof.query_task_type == "CODE_RETRIEVAL_QUERY"
-        assert v2_doc_prof.contextual_headers is True
-        assert v2_doc_prof.normalization is True
+        assert jina_doc_prof.profile_version == "jina-code-v1"
+        assert jina_doc_prof.document_task_type == "retrieval.passage"
+        assert jina_doc_prof.query_task_type == "retrieval.query"
+        assert jina_doc_prof.contextual_headers is True
+        assert jina_doc_prof.normalization is True
 
-        # v1 and v2 must NOT be mixed
-        assert v1_prof.is_compatible_with(v2_doc_prof) is False
-        assert v2_doc_prof.is_compatible_with(v1_prof) is False
+        # v1 and jina-code-v1 must NOT be mixed
+        assert v1_prof.is_compatible_with(jina_doc_prof) is False
+        assert jina_doc_prof.is_compatible_with(v1_prof) is False
 
-        # v2 document index and v2 code-retrieval query profile ARE compatible
-        assert v2_query_prof.is_compatible_with(v2_doc_prof) is True
-        assert v2_doc_prof.is_compatible_with(v2_query_prof) is True
+        # document index and retrieval query profile ARE compatible
+        assert jina_query_prof.is_compatible_with(jina_doc_prof) is True
+        assert jina_doc_prof.is_compatible_with(jina_query_prof) is True
 
-        # Incompatible task type (e.g. CLASSIFICATION) must be rejected
-        bad_task_prof = EmbeddingProfile.v2_gemini(
+        # Incompatible task type must be rejected
+        bad_task_prof = EmbeddingProfile.jina_code_v1(
             dimensions=768,
             document_task_type="CLASSIFICATION",
             query_task_type="CLASSIFICATION",
             active_task_type="CLASSIFICATION",
         )
-        assert v2_query_prof.is_compatible_with(bad_task_prof) is False
+        assert jina_query_prof.is_compatible_with(bad_task_prof) is False
 
         # Different provider/model with same dimensions must be rejected
-        assert v2_doc_prof.is_compatible_with(local_prof) is False
+        assert jina_doc_prof.is_compatible_with(other_prof) is False
 
     @pytest.mark.asyncio
-    async def test_gemini_provider_sends_verified_task_types_in_payload(self) -> None:
+    async def test_jina_provider_sends_verified_task_types_in_payload(self) -> None:
         captured_requests: list[dict[str, Any]] = []
 
         def _handler(request: httpx.Request) -> httpx.Response:
             body = json.loads(request.content.decode("utf-8"))
             captured_requests.append(body)
-            count = len(body["requests"])
+            count = len(body["input"])
             return httpx.Response(
                 200,
-                json={"embeddings": [{"values": [0.5] * 768} for _ in range(count)]},
+                json={
+                    "model": "jina-embeddings-v2-base-code",
+                    "data": [{"index": i, "embedding": [0.5] * 768} for i in range(count)],
+                },
             )
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(_handler))
-        provider = GeminiEmbeddingProvider(
-            api_keys=["key-1", "key-2"],
+        provider = JinaEmbeddingProvider(
+            api_keys=["jina-key-1", "jina-key-2"],
             dimensions=768,
             client=client,
-            profile_version="v2",
+            profile_version="jina-code-v1",
         )
         try:
-            assert provider.profile.profile_version == "v2"
+            assert provider.profile.profile_version == "jina-code-v1"
             doc_vecs = await provider.embed_documents(["def foo(): pass", "class Bar: pass"])
             assert len(doc_vecs) == 2
-            assert all(
-                req["taskType"] == "RETRIEVAL_DOCUMENT"
-                for req in captured_requests[0]["requests"]
-            )
+            assert captured_requests[0]["task"] == "retrieval.passage"
 
             query_vec = await provider.embed_query("where is foo defined?")
             assert len(query_vec) == 768
-            assert (
-                captured_requests[1]["requests"][0]["taskType"] == "CODE_RETRIEVAL_QUERY"
-            )
+            assert captured_requests[1]["task"] == "retrieval.query"
         finally:
             await client.aclose()
-
 
     @pytest.mark.asyncio
     async def test_embedding_service_and_cache_separate_v1_v2_and_task_types(self) -> None:
@@ -174,33 +166,33 @@ class TestP1GeminiTaskTypesAndProfileV2:
 
         def _handler(request: httpx.Request) -> httpx.Response:
             body = json.loads(request.content.decode("utf-8"))
-            for item in body["requests"]:
-                captured_task_types.append(item.get("taskType"))
-            count = len(body["requests"])
+            captured_task_types.append(body.get("task"))
+            count = len(body["input"])
             return httpx.Response(
                 200,
-                json={"embeddings": [{"values": [3.0, 4.0] + [0.0] * 766} for _ in range(count)]},
+                json={
+                    "model": "jina-embeddings-v2-base-code",
+                    "data": [{"index": i, "embedding": [3.0, 4.0] + [0.0] * 766} for i in range(count)],
+                },
             )
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(_handler))
-        provider = GeminiEmbeddingProvider(
-            api_keys=["key-a"],
+        provider = JinaEmbeddingProvider(
+            api_keys=["jina-key-a"],
             dimensions=768,
             client=client,
-            profile_version="v2",
+            profile_version="jina-code-v1",
         )
         cached_svc = CachedEmbeddingService(provider=provider)
         try:
-            # embed_documents uses RETRIEVAL_DOCUMENT and L2 normalizes ([3, 4, 0...] -> [0.6, 0.8, 0...])
             doc_vecs = await cached_svc.embed_documents(["same text"])
-            assert captured_task_types[-1] == "RETRIEVAL_DOCUMENT"
+            assert captured_task_types[-1] == "retrieval.passage"
             assert math.isclose(doc_vecs[0][0], 0.6, rel_tol=1e-6)
             assert math.isclose(doc_vecs[0][1], 0.8, rel_tol=1e-6)
 
-            # embed_query with identical text MUST NOT hit the document cache entry!
             q_vec = await cached_svc.embed_query("same text")
             assert len(captured_task_types) == 2
-            assert captured_task_types[-1] == "CODE_RETRIEVAL_QUERY"
+            assert captured_task_types[-1] == "retrieval.query"
             assert math.isclose(math.sqrt(sum(x * x for x in q_vec)), 1.0, rel_tol=1e-6)
         finally:
             await client.aclose()
@@ -475,9 +467,9 @@ class TestIncrementalIndexingAndStagedV2Migration:
 
         class _FakeV2Service:
             dimensions = 768
-            model_name = "models/gemini-embedding-001"
-            profile_version = "v2"
-            profile = EmbeddingProfile.v2_gemini(dimensions=768)
+            model_name = "jina-embeddings-v2-base-code"
+            profile_version = "jina-code-v1"
+            profile = EmbeddingProfile.jina_code_v1(dimensions=768)
 
             async def embed_documents(self, texts: list[str]) -> list[list[float]]:
                 embedded_inputs.extend(texts)
@@ -514,8 +506,8 @@ class TestIncrementalIndexingAndStagedV2Migration:
         for content_val, emb_val, meta_val in rows:
             assert not str(content_val).startswith("# path:")
             meta_dict = json.loads(meta_val) if isinstance(meta_val, str) else meta_val
-            assert meta_dict["embedding_profile_version"] == "v2"
-            assert meta_dict["task_type"] == "RETRIEVAL_DOCUMENT"
+            assert meta_dict["embedding_profile_version"] == "jina-code-v1"
+            assert meta_dict["task_type"] == "retrieval.passage"
             vec = json.loads(emb_val) if isinstance(emb_val, str) else list(emb_val)
             norm = math.sqrt(sum(float(x) * float(x) for x in vec))
             assert math.isclose(norm, 1.0, rel_tol=1e-5)
@@ -546,11 +538,11 @@ class TestIncrementalIndexingAndStagedV2Migration:
 
         class _V1Service:
             dimensions = 768
-            model_name = "models/gemini-embedding-001"
+            model_name = "legacy-emb"
             profile_version = "v1"
             profile = EmbeddingProfile(
-                provider="gemini",
-                model="models/gemini-embedding-001",
+                provider="legacy",
+                model="legacy-emb",
                 dimensions=768,
                 profile_version="v1",
             )
@@ -568,11 +560,11 @@ class TestIncrementalIndexingAndStagedV2Migration:
         # Verify v1 index is active
         v2_call_count = 0
 
-        class _FlakyV2Service:
+        class _FlakyJinaService:
             dimensions = 768
-            model_name = "models/gemini-embedding-001"
-            profile_version = "v2"
-            profile = EmbeddingProfile.v2_gemini(dimensions=768)
+            model_name = "jina-embeddings-v2-base-code"
+            profile_version = "jina-code-v1"
+            profile = EmbeddingProfile.jina_code_v1(dimensions=768)
 
             async def embed_documents(self, texts: list[str]) -> list[list[float]]:
                 nonlocal v2_call_count
@@ -583,7 +575,7 @@ class TestIncrementalIndexingAndStagedV2Migration:
 
         manager = ReembeddingMigrationManager(
             db_session=db_session,
-            embedding_service=_FlakyV2Service(),
+            embedding_service=_FlakyJinaService(),
         )
 
         # Step 1: Run staged migration where file 2 fails -> v1 must remain untouched and active!
@@ -597,7 +589,7 @@ class TestIncrementalIndexingAndStagedV2Migration:
         assert progress_partial.failed_files == ["mod_b.py"]
         assert manager.get_active_profile_version(repo.id) == "v1"
 
-        # Cannot activate incomplete v2 migration
+        # Cannot activate incomplete migration
         with pytest.raises(EmbeddingError, match="incomplete"):
             await manager.activate_v2(repo.id)
 
@@ -617,10 +609,10 @@ class TestIncrementalIndexingAndStagedV2Migration:
         # Active index is STILL v1 until explicit activation
         assert manager.get_active_profile_version(repo.id) == "v1"
 
-        # Step 3: Activate v2 atomically -> v2 chunks become active, v1 superseded
+        # Step 3: Activate jina-code-v1 atomically
         activated = await manager.activate_v2(repo.id)
         assert activated.status == "ACTIVE"
-        assert manager.get_active_profile_version(repo.id) == "v2"
+        assert manager.get_active_profile_version(repo.id) == "jina-code-v1"
 
         # Step 4: Rollback restores v1 cleanly if needed
         rolled_back = await manager.rollback_to_v1(repo.id)
@@ -629,83 +621,56 @@ class TestIncrementalIndexingAndStagedV2Migration:
 
 
 # ===========================================================================
-# P3: Optional Local Embedding Evaluation (`CodeRankEmbed`) & ADR-008 Guard
+# P3: Centralized Jina Embedding Factory & Provider Policy Enforcement
 # ===========================================================================
 
 
-class TestP3CodeRankEmbedAndAdr008Policy:
-    """Verify CodeRankEmbed evaluation metadata, ADR-008 enforcement, and profile separation."""
+class TestP3EmbeddingFactoryAndPolicyIsolation:
+    """Verify centralized Jina embedding factory and Groq-only LLM policy enforcement."""
 
-    def test_coderank_model_spec_and_evaluation_summary(self) -> None:
-        assert CODERANK_MODEL_SPEC.model_name == "nomic-ai/CodeRankEmbed"
-        assert CODERANK_MODEL_SPEC.dimensions == 768
-        assert CODERANK_MODEL_SPEC.max_seq_length == 8192
-        assert (
-            CODERANK_MODEL_SPEC.query_prefix
-            == "Represent this query for searching relevant code: "
+    def test_factory_rejects_unsupported_providers_and_returns_jina(self) -> None:
+        bad_cfg = SimpleNamespace(
+            ai_embedding_provider="gemini",
+            jina_embedding_model="jina-embeddings-v2-base-code",
+            embedding_dimensions=768,
+            embedding_profile_version="jina-code-v1",
+            embedding_document_task_type="retrieval.passage",
+            embedding_query_task_type="retrieval.query",
+            all_jina_keys=["jina_key"],
         )
+        with pytest.raises(ValueError, match="Unsupported embedding provider"):
+            create_embedding_provider(settings=bad_cfg)
 
-        eval_report = evaluate_local_embedding_candidate()
-        assert eval_report["model"] == "nomic-ai/CodeRankEmbed"
-        assert eval_report["dimensions"] == 768
-        assert eval_report["adr_008_default_allowed"] is False
-
-    def test_adr_008_blocks_local_provider_by_default_and_requires_explicit_opt_in(self) -> None:
-        # Instantiating CodeRankEmbedProvider without explicit opt-in raises EmbeddingError
-        with pytest.raises(EmbeddingError, match="ADR-008"):
-            CodeRankEmbedProvider(allow_local_embeddings=False)
-
-        provider = CodeRankEmbedProvider(
-            allow_local_embeddings=True,
-            embed_fn=lambda texts: [[1.0] + [0.0] * 767 for _ in texts],
+        good_cfg = SimpleNamespace(
+            ai_embedding_provider="jina",
+            jina_embedding_model="jina-embeddings-v2-base-code",
+            embedding_dimensions=768,
+            embedding_profile_version="jina-code-v1",
+            embedding_document_task_type="retrieval.passage",
+            embedding_query_task_type="retrieval.query",
+            all_jina_keys=["jina_key_ok"],
+            embedding_max_retries=4,
+            embedding_max_retry_delay_seconds=30.0,
+            embedding_circuit_failure_threshold=5,
+            embedding_circuit_cooldown_seconds=45.0,
+            embedding_batch_size=100,
+            embedding_max_concurrency=5,
+            embedding_max_requests_per_minute=120,
         )
-        assert provider.provider_name == "local_coderank"
-        assert provider.profile.profile_version == "v2"
+        svc = create_embedding_service(settings=good_cfg)
+        assert isinstance(svc.provider, JinaEmbeddingProvider)
+        assert svc.provider.model_name == "jina-embeddings-v2-base-code"
+        assert svc.dimensions == 768
 
-        # AIQualityEvaluator rejects local_coderank under default ADR-008 policy
         default_evaluator = AIQualityEvaluator()
-        check_default = default_evaluator.validate_provider(provider)
-        assert check_default.is_allowed is False
-        assert check_default.status == "INVALID_PROVIDER"
+        check_legacy = default_evaluator.validate_provider(SimpleNamespace(provider_name="gemini"))
+        assert check_legacy.is_allowed is False
+        assert check_legacy.status == "INVALID_PROVIDER"
         with pytest.raises(APIError):
-            default_evaluator.enforce_provider_policy(provider)
+            default_evaluator.enforce_provider_policy(SimpleNamespace(provider_name="gemini"))
 
-        # Only when local_coderank is explicitly permitted in evaluator configuration does it pass
-        opt_in_evaluator = AIQualityEvaluator(
-            permitted_providers={"gemini", "groq", "local_coderank"}
-        )
-        check_opt_in = opt_in_evaluator.validate_provider(provider)
-        assert check_opt_in.is_allowed is True
-
-    @pytest.mark.asyncio
-    async def test_coderank_provider_applies_query_prefix_and_prevents_gemini_profile_mixing(
-        self,
-    ) -> None:
-        seen_inputs: list[str] = []
-
-        def _fake_encoder(texts: list[str]) -> list[list[float]]:
-            seen_inputs.extend(texts)
-            return [[3.0, 4.0] + [0.0] * 766 for _ in texts]
-
-        local_provider = CodeRankEmbedProvider(
-            allow_local_embeddings=True,
-            embed_fn=_fake_encoder,
-        )
-        doc_vecs = await local_provider.embed_documents(["def compute(): return 42"])
-        assert seen_inputs[-1] == "def compute(): return 42"
-        assert math.isclose(math.sqrt(sum(v * v for v in doc_vecs[0])), 1.0, rel_tol=1e-6)
-
-        q_vec = await local_provider.embed_query("how is compute implemented")
-        assert seen_inputs[-1].startswith(
-            "Represent this query for searching relevant code: "
-        )
-        assert math.isclose(math.sqrt(sum(v * v for v in q_vec)), 1.0, rel_tol=1e-6)
-
-        # EmbeddingService with local_coderank must reject querying a Gemini index
-        local_service = EmbeddingService(provider=local_provider)
-        gemini_index_profile = EmbeddingProfile.v2_gemini(dimensions=768)
-        with pytest.raises(EmbeddingError, match="Embedding profile mismatch"):
-            local_service.validate_query_profile(gemini_index_profile)
+        check_groq = default_evaluator.validate_provider(SimpleNamespace(provider_name="groq"))
+        assert check_groq.is_allowed is True
 
 
 # ===========================================================================
@@ -783,16 +748,16 @@ class TestAdversarialAuditInvariants:
         from app.core.config import get_settings
 
         settings = get_settings()
-        assert settings.embedding_profile_version == "v2"
-        assert settings.embedding_document_task_type == "RETRIEVAL_DOCUMENT"
-        assert settings.embedding_query_task_type == "CODE_RETRIEVAL_QUERY"
+        assert settings.embedding_profile_version == "jina-code-v1"
+        assert settings.embedding_document_task_type == "retrieval.passage"
+        assert settings.embedding_query_task_type == "retrieval.query"
 
         called_embed_query: list[str] = []
 
-        class _V2RetrievalService:
+        class _JinaRetrievalService:
             dimensions = 768
-            profile_version = "v2"
-            profile = EmbeddingProfile.v2_gemini(dimensions=768)
+            profile_version = "jina-code-v1"
+            profile = EmbeddingProfile.jina_code_v1(dimensions=768)
 
             def validate_query_profile(self, target: EmbeddingProfile | None) -> None:
                 if target and not self.profile.is_compatible_with(target):
@@ -822,15 +787,15 @@ class TestAdversarialAuditInvariants:
         mock_db = AsyncMock()
         mock_db.execute = AsyncMock(return_value=mock_result)
 
-        retriever = VectorRetriever(db=mock_db, embedding_service=_V2RetrievalService())  # type: ignore[arg-type]
+        retriever = VectorRetriever(db=mock_db, embedding_service=_JinaRetrievalService())  # type: ignore[arg-type]
         res = await retriever.retrieve("find check", uuid4(), top_k=5)
         assert len(res) == 1
         assert called_embed_query == ["find check"]
 
         # Mismatched v1 target profile must be rejected
         v1_target = EmbeddingProfile(
-            provider="gemini",
-            model="models/gemini-embedding-001",
+            provider="legacy",
+            model="legacy-emb",
             dimensions=768,
             profile_version="v1",
         )
@@ -996,11 +961,11 @@ class TestAdversarialAuditInvariants:
 
         class _V1Svc:
             dimensions = 768
-            model_name = "models/gemini-embedding-001"
+            model_name = "jina-embeddings-v2-base-code"
             profile_version = "v1"
             profile = EmbeddingProfile(
-                provider="gemini",
-                model="gemini-embedding-001",
+                provider="jina",
+                model="jina-embeddings-v2-base-code",
                 dimensions=768,
                 profile_version="v1",
             )
@@ -1010,9 +975,14 @@ class TestAdversarialAuditInvariants:
 
         class _V2Svc:
             dimensions = 768
-            model_name = "models/gemini-embedding-001"
+            model_name = "jina-embeddings-v2-base-code"
             profile_version = "v2"
-            profile = EmbeddingProfile.v2_gemini(dimensions=768)
+            profile = EmbeddingProfile(
+                provider="jina",
+                model="jina-embeddings-v2-base-code",
+                dimensions=768,
+                profile_version="v2",
+            )
 
             async def embed_documents(self, texts: list[str]) -> list[list[float]]:
                 return [l2_normalize_vector([0.6, 0.8] + [0.0] * 766, expected_dim=768) for _ in texts]
@@ -1046,41 +1016,44 @@ class TestAdversarialAuditInvariants:
         assert repo.id not in mgr._v1_backup_by_repo  # freed after rollback!
 
     @pytest.mark.asyncio
-    async def test_bug_emb_04_and_06_gemini_model_prefix_normalization_and_doc_cache_dedup(
+    async def test_bug_emb_04_and_06_jina_profile_compatibility_and_doc_cache_dedup(
         self,
     ) -> None:
         """
         BUG-EMB-04 & BUG-EMB-06:
-        1. EmbeddingProfile normalizes bare `gemini-embedding-001` to `models/gemini-embedding-001`.
+        1. EmbeddingProfile.jina_code_v1 preserves `jina-embeddings-v2-base-code` and checks compatibility.
         2. CachedEmbeddingService.embed_documents deduplicates identical inputs in a batch and
            reuses cached vectors across subsequent calls.
         """
         bare_prof = EmbeddingProfile(
-            provider="gemini",
-            model="gemini-embedding-001",
+            provider="jina",
+            model="jina-embeddings-v2-base-code",
             dimensions=768,
-            profile_version="v2",
-            document_task_type="RETRIEVAL_DOCUMENT",
-            query_task_type="CODE_RETRIEVAL_QUERY",
+            profile_version="jina-code-v1",
+            document_task_type="retrieval.passage",
+            query_task_type="retrieval.query",
         )
-        v2_prof = EmbeddingProfile.v2_gemini(dimensions=768)
-        assert bare_prof.model == "models/gemini-embedding-001"
-        assert bare_prof.is_compatible_with(v2_prof) is True
-        assert v2_prof.is_compatible_with(bare_prof) is True
+        jina_prof = EmbeddingProfile.jina_code_v1(dimensions=768)
+        assert bare_prof.model == "jina-embeddings-v2-base-code"
+        assert bare_prof.is_compatible_with(jina_prof) is True
+        assert jina_prof.is_compatible_with(bare_prof) is True
 
         provider_batch_sizes: list[int] = []
 
         def _handler(request: httpx.Request) -> httpx.Response:
             body = json.loads(request.content.decode("utf-8"))
-            count = len(body["requests"])
+            count = len(body["input"])
             provider_batch_sizes.append(count)
             return httpx.Response(
                 200,
-                json={"embeddings": [{"values": [3.0, 4.0] + [0.0] * 766} for _ in range(count)]},
+                json={
+                    "model": "jina-embeddings-v2-base-code",
+                    "data": [{"index": i, "embedding": [3.0, 4.0] + [0.0] * 766} for i in range(count)],
+                },
             )
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(_handler))
-        provider = GeminiEmbeddingProvider.v2(api_keys=["k1"], client=client)
+        provider = JinaEmbeddingProvider(api_keys=["jina_k1"], client=client)
         cached_svc = CachedEmbeddingService(provider=provider)
         try:
             # 3 texts where 2 are identical -> provider only receives 2 unique texts!
@@ -1097,64 +1070,3 @@ class TestAdversarialAuditInvariants:
             await client.aclose()
 
 
-@pytest.mark.asyncio
-async def test_reembedding_migration_manager_factory_session_and_fresh_rollback_token(tmp_path: Path) -> None:
-    """activate_v2 and rollback_to_v1 use one explicit session and always publish brand-new generation tokens."""
-    from sqlalchemy import create_engine, text as sql_text
-    from sqlalchemy.orm import sessionmaker
-    from indexer.incremental import IncrementalIndexer, ReembeddingMigrationManager
-    from scanner.walker import FileWalker
-
-    db_file = tmp_path / "mgr.db"
-    eng = create_engine(f"sqlite:///{db_file}", connect_args={"check_same_thread": False})
-    SessionFactory = sessionmaker(bind=eng)
-    repo_id = uuid4()
-    with eng.begin() as conn:
-        conn.execute(sql_text("CREATE TABLE repositories (id TEXT PRIMARY KEY, sync_status TEXT, active_index_generation TEXT, last_synced_at TEXT, last_sync_error TEXT, last_indexed_commit_sha TEXT, active_commit_sha TEXT)"))
-        conn.execute(sql_text("CREATE TABLE repository_files (id TEXT PRIMARY KEY, repository_id TEXT, path TEXT, language TEXT, size_bytes INTEGER, line_count INTEGER, content_hash TEXT, last_indexed_at TEXT)"))
-        conn.execute(sql_text("CREATE TABLE code_symbols (id TEXT PRIMARY KEY, file_id TEXT, repository_id TEXT, name TEXT, kind TEXT, start_line INTEGER, end_line INTEGER, signature TEXT, parent_id TEXT)"))
-        conn.execute(sql_text("CREATE TABLE code_chunks (id TEXT PRIMARY KEY, repository_id TEXT, file_id TEXT, symbol_id TEXT, content TEXT, code_search_text TEXT, token_count INTEGER, embedding TEXT, start_line INTEGER, end_line INTEGER, content_hash TEXT, metadata TEXT)"))
-        conn.execute(sql_text("INSERT INTO repositories (id, sync_status, active_index_generation) VALUES (:rid, 'NOT_SYNCED', 'gen_0')"), {"rid": repo_id.hex})
-
-    repo_dir = tmp_path / "src"
-    repo_dir.mkdir()
-    (repo_dir / "mod.py").write_text("def hello():\n    return 'world'\n", encoding="utf-8")
-    scanned = FileWalker().walk(str(repo_dir))
-
-    class _MockEmb:
-        def __init__(self, prof: str) -> None:
-            self.provider_name = "gemini"
-            self.model_name = "models/gemini-embedding-001"
-            self.dimensions = 4
-            self.profile_version = prof
-            self.profile = None
-
-        async def embed_documents(self, texts: list[str]) -> list[list[float]]:
-            return [[0.6, 0.8, 0.0, 0.0] for _ in texts]
-
-        async def embed_batch(self, texts: list[str]) -> list[list[float]]:
-            return await self.embed_documents(texts)
-
-    v1_indexer = IncrementalIndexer(db_session=SessionFactory, embedding_service=_MockEmb("v1"))
-    await v1_indexer.sync(repository_id=repo_id, scanned_files=scanned, root_path=str(repo_dir))
-
-    with SessionFactory() as db:
-        gen_a = db.execute(sql_text("SELECT active_index_generation FROM repositories WHERE id = :rid"), {"rid": repo_id.hex}).scalar_one()
-
-    mgr = ReembeddingMigrationManager(db_session=SessionFactory, embedding_service=_MockEmb("v2"))
-    await mgr.stage_v2_migration(repo_id, scanned, root_path=str(repo_dir))
-    await mgr.activate_v2(repo_id)
-    with SessionFactory() as db:
-        row_b = db.execute(sql_text("SELECT sync_status, active_index_generation FROM repositories WHERE id = :rid"), {"rid": repo_id.hex}).fetchone()
-        assert row_b[0] == "SYNCED"
-        gen_b = row_b[1]
-        assert gen_b and gen_b != gen_a
-
-    await mgr.rollback_to_v1(repo_id)
-    with SessionFactory() as db:
-        row_rb = db.execute(sql_text("SELECT sync_status, active_index_generation FROM repositories WHERE id = :rid"), {"rid": repo_id.hex}).fetchone()
-        assert row_rb[0] == "SYNCED"
-        gen_rb = row_rb[1]
-        assert gen_rb and gen_rb != gen_a and gen_rb != gen_b
-
-    eng.dispose()

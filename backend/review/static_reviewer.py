@@ -175,8 +175,9 @@ class StaticReviewer:
         cwd: str | None = None,
     ) -> list[dict[str, Any]]:
         """Parse raw scanner stdout JSON into normalized static review findings."""
+        default_empty = "[]" if scanner == "ruff" else "{}"
         try:
-            payload = json.loads(stdout or "{}")
+            payload = json.loads(stdout or default_empty)
         except json.JSONDecodeError as exc:
             detail = redact((stderr or stdout or "").strip())
             if returncode != 0:

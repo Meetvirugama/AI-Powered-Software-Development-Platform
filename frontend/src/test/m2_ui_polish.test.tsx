@@ -12,7 +12,6 @@ import { CreateTask } from '../pages/CreateTask';
 import { CodeChangesPanel } from '../components/tasks/CodeChangesPanel';
 import { RepairBudgetTracker } from '../components/tasks/RepairBudgetTracker';
 import { PublicationPanel } from '../components/tasks/PublicationPanel';
-import { TaskVerificationPhasePanel } from '../components/taskStudio/TaskPhasePanels';
 import { TaskStatus } from '../types/task';
 
 function createTestQueryClient() {
@@ -29,7 +28,7 @@ function createTestQueryClient() {
   });
 }
 
-function renderTaskStudio(initialRoute = '/app/repositories/repo-1/studios/tasks') {
+function renderTaskStudio(initialRoute = '/app/repositories/repo-1/tasks') {
   const queryClient = createTestQueryClient();
   return {
     queryClient,
@@ -37,7 +36,7 @@ function renderTaskStudio(initialRoute = '/app/repositories/repo-1/studios/tasks
       <QueryClientProvider client={queryClient}>
         <MemoryRouter initialEntries={[initialRoute]}>
           <Routes>
-            <Route path="/app/repositories/:id/studios/tasks" element={<RepositoryTaskStudio />} />
+            <Route path="/app/repositories/:id/tasks" element={<RepositoryTaskStudio />} />
           </Routes>
         </MemoryRouter>
       </QueryClientProvider>
@@ -70,7 +69,7 @@ describe('M2 UI/UX Polish & Accessibility Verification', () => {
 
   describe('RepositoryTaskStudio responsive drawers, modals & language-aware test runner (F5)', () => {
     it('toggles mobile task drawer via button, closes on Escape and backdrop, and auto-closes on task selection', async () => {
-      renderTaskStudio('/app/repositories/repo-1/studios/tasks');
+      renderTaskStudio('/app/repositories/repo-1/tasks');
 
       await waitFor(() => {
         expect(
@@ -120,7 +119,7 @@ describe('M2 UI/UX Polish & Accessibility Verification', () => {
     });
 
     it('mutually excludes mobile task drawer and Activity feed and wires phase tabpanel ARIA', async () => {
-      renderTaskStudio('/app/repositories/repo-1/studios/tasks');
+      renderTaskStudio('/app/repositories/repo-1/tasks');
 
       await waitFor(() => {
         expect(screen.getByRole('tablist', { name: /Task workflow phases/i })).toBeInTheDocument();
@@ -153,7 +152,7 @@ describe('M2 UI/UX Polish & Accessibility Verification', () => {
     });
 
     it('renders accessible Activity & Import buttons and closes Activity feed via Escape', async () => {
-      renderTaskStudio('/app/repositories/repo-1/studios/tasks');
+      renderTaskStudio('/app/repositories/repo-1/tasks');
 
       await waitFor(() => {
         expect(screen.getByRole('tablist', { name: /Task workflow phases/i })).toBeInTheDocument();
@@ -176,7 +175,7 @@ describe('M2 UI/UX Polish & Accessibility Verification', () => {
     });
 
     it('exposes dialog ARIA, labels, backdrop click-to-close, and Escape close on New Task and Import Issue modals', async () => {
-      renderTaskStudio('/app/repositories/repo-1/studios/tasks');
+      renderTaskStudio('/app/repositories/repo-1/tasks');
 
       await waitFor(() => {
         expect(screen.getByRole('tablist')).toBeInTheDocument();
@@ -213,7 +212,7 @@ describe('M2 UI/UX Polish & Accessibility Verification', () => {
       [null, 'Run Tests'],
     ])('resolves language %s to test runner button "%s"', async (language, expectedLabel) => {
       mockRepoLanguage(language);
-      renderTaskStudio('/app/repositories/repo-1/studios/tasks');
+      renderTaskStudio('/app/repositories/repo-1/tasks');
 
       await waitFor(() => {
         expect(screen.getByRole('tab', { name: /3\. Tests/i })).toBeInTheDocument();
@@ -243,7 +242,7 @@ describe('M2 UI/UX Polish & Accessibility Verification', () => {
           })
         )
       );
-      renderTaskStudio('/app/repositories/repo-1/studios/tasks');
+      renderTaskStudio('/app/repositories/repo-1/tasks');
 
       await waitFor(() => {
         expect(screen.getByRole('tab', { name: /6\. Pull Request/i })).toBeInTheDocument();
@@ -272,20 +271,34 @@ describe('M2 UI/UX Polish & Accessibility Verification', () => {
       expect(nextCheckbox).not.toBeChecked();
     });
 
-    it('renders horizontal scroll and shrink-0 line gutters on TaskVerificationPhasePanel diff', () => {
+    it('renders horizontal scroll and shrink-0 diff containers on CodeChangesPanel diff', () => {
+      const qc = createTestQueryClient();
       const { container } = render(
-        <TaskVerificationPhasePanel
-          unifiedDiff={'@@ -1,1 +1,1 @@\n-const a = 1;\n+const a = "very_long_line_that_must_scroll_horizontally_without_clipping";'}
-          repairAttempt={0}
-          maxRepairAttempts={3}
-          testsPassed={1}
-          testsFailed={0}
-        />
+        <QueryClientProvider client={qc}>
+          <CodeChangesPanel
+            taskId="task-diff-scroll"
+            diffData={{
+              task_id: 'task-diff-scroll',
+              total_files_changed: 1,
+              total_additions: 1,
+              total_deletions: 1,
+              files: [
+                {
+                  file_path: 'src/app.ts',
+                  status: 'modified',
+                  additions: 1,
+                  deletions: 1,
+                  patch: '@@ -1,1 +1,1 @@\n-const a = 1;\n+const a = "very_long_line_that_must_scroll_horizontally_without_clipping";',
+                },
+              ],
+            }}
+          />
+        </QueryClientProvider>
       );
-      const scrollBox = container.querySelector('.overflow-auto');
+      const scrollBox = container.querySelector('.overflow-x-auto');
       expect(scrollBox).not.toBeNull();
-      const innerMinWMax = scrollBox?.querySelector('.min-w-max');
-      expect(innerMinWMax).not.toBeNull();
+      const innerWMax = scrollBox?.querySelector('.w-max');
+      expect(innerWMax).not.toBeNull();
     });
   });
 

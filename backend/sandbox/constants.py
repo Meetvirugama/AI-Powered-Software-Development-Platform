@@ -106,6 +106,9 @@ SENSITIVE_ENV_VARS: frozenset[str] = frozenset(
         "JWT_SECRET",
         "OPENAI_API_KEY",
         "GROQ_API_KEY",
+        "GROQ_API_KEYS",
+        "JINA_API_KEY",
+        "JINA_API_KEYS",
         "GEMINI_API_KEY",
         "ANTHROPIC_API_KEY",
     }
@@ -149,6 +152,7 @@ SECRET_SCAN_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("GitHub Token", re.compile(r"ghp_[a-zA-Z0-9]{20,}|github_pat_[a-zA-Z0-9_]{22,}")),
     ("AWS Access Key ID", re.compile(r"AKIA[0-9A-Z]{16}")),
     ("Google API Key", re.compile(r"AIza[0-9A-Za-z-_]{35}")),
+    ("Jina API Key", re.compile(r"\bjina_[A-Za-z0-9_\-]{20,}\b")),
     ("RSA / EC Private Key", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")),
     (
         "Generic Secret Assignment",
@@ -163,4 +167,3 @@ DEFAULT_MAX_ORPHAN_AGE_SECONDS: int = 86400  # 24 hours
 DEFAULT_MAX_WORKSPACE_FILES: int = 10000
 RECOVERY_STALE_TIMEOUT_SECONDS: int = 3600  # 1 hour
 MAX_TASK_LOCK_TIMEOUT_SECONDS: float = 30.0
-

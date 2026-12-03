@@ -19,17 +19,9 @@ from uuid import UUID
 
 __all__ = [
     "CodeChunk",
-    "RepositoryIndexUnavailableError",
     "RetrievalUnavailableError",
     "Retriever",
-    "VALID_INDEX_UNAVAILABLE_REASONS",
 ]
-
-VALID_INDEX_UNAVAILABLE_REASONS = (
-    "index_not_ready",
-    "index_changed",
-    "state_unavailable",
-)
 
 
 class RetrievalUnavailableError(RuntimeError):
@@ -46,27 +38,6 @@ class RetrievalUnavailableError(RuntimeError):
         self.vector_error = vector_error
         self.lexical_error = lexical_error
         self.repo_id = repo_id
-
-
-class RepositoryIndexUnavailableError(RetrievalUnavailableError):
-    """Typed retryable error raised when repository index state is unready, changed, or unreadable."""
-
-    def __init__(
-        self,
-        message: str = "Repository index is not ready for serving. Please retry shortly.",
-        *,
-        reason: str = "index_not_ready",
-        repo_id: str | None = None,
-        sync_status: str | None = None,
-        expected_generation: str | None = None,
-        actual_generation: str | None = None,
-    ) -> None:
-        normalized_reason = reason if reason in VALID_INDEX_UNAVAILABLE_REASONS else "index_not_ready"
-        super().__init__(message=message, repo_id=repo_id)
-        self.reason = normalized_reason
-        self.sync_status = sync_status
-        self.expected_generation = expected_generation
-        self.actual_generation = actual_generation
 
 
 @dataclass
@@ -142,7 +113,6 @@ class CodeChunk:
             lexical_rank=float(data["lexical_rank"]) if data.get("lexical_rank") is not None else None,
             graph_score=float(data["graph_score"]) if data.get("graph_score") is not None else None,
             importance_score=float(data["importance_score"]) if data.get("importance_score") is not None else None,
-            metadata=dict(data["metadata"]) if isinstance(data.get("metadata"), Mapping) else None,
         )
 
     @classmethod
@@ -196,11 +166,6 @@ class CodeChunk:
             importance_score=(
                 float(item.importance_score)
                 if getattr(item, "importance_score", None) is not None
-                else None
-            ),
-            metadata=(
-                dict(getattr(item, "metadata"))
-                if isinstance(getattr(item, "metadata", None), Mapping)
                 else None
             ),
         )

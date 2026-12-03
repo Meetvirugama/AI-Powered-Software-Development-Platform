@@ -693,17 +693,38 @@ class TaskPlanner:
 
                     # Link the repository test requirement to a step that already
                     # schedules its full verification command.
+                    plan_level_tests = set(getattr(plan, "tests_to_run", None) or [])
                     for req in requirements:
                         if req.category != "testing" or not req.requirement_id.startswith("REQ-TEST-"):
                             continue
                         for step in plan.steps:
-                            if req.required_tests and set(req.required_tests).issubset(step.tests_to_run):
+                            combined_tests = set(step.tests_to_run or []) | plan_level_tests
+                            if req.required_tests and set(req.required_tests).issubset(combined_tests):
                                 if req.requirement_id not in step.requirement_ids:
                                     step.requirement_ids.append(req.requirement_id)
                                 break
-                    review = PlanCritic().review_plan(plan, requirements=requirements)
-                    if not any(issue.category == "requirement_coverage" for issue in review.issues):
+                    critic = PlanCritic()
+                    review = critic.review_plan(plan, requirements=requirements)
+                    if review.blocking_count == 0:
                         return plan
+
+                    blocking_msgs = "; ".join(
+                        issue.message for issue in review.issues if issue.severity.value == "BLOCKING"
+                    )
+                    logger.warning(
+                        "task_planner_critic_blocking_issues",
+                        extra={"task_id": str(task.id), "blocking_count": review.blocking_count},
+                    )
+                    repaired = await self._validator.repair(
+                        plan.model_dump_json(),
+                        PlannerSchema,
+                        f"Resolve all blocking PlanCritic issues: {blocking_msgs}",
+                    )
+                    if isinstance(repaired, PlannerSchema):
+                        repaired_plan = self._sanitize_llm_plan(repaired, ctx)
+                        repaired_review = critic.review_plan(repaired_plan, requirements=requirements)
+                        if repaired_review.blocking_count == 0:
+                            return repaired_plan
             except Exception as exc:  # noqa: BLE001
                 logger.warning(
                     "task_planner_llm_fallback",

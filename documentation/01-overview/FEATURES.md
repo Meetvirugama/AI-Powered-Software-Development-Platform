@@ -14,8 +14,7 @@ Status was verified against source code at commit `5d0b3ff`. "Partial" items are
 | PageRank-style symbol importance | Implemented | `scanner/symbol_ranker.py` |
 | Git co-change coupling for related files | Implemented | `ai/intelligence/co_change.py` |
 | Symbol-aware (cAST-style) chunking, content-hash incremental indexing, batched inserts | Implemented | `indexer/chunker.py`, `indexer/incremental.py` |
-| Gemini embeddings (768-d, task types, L2-normalised, rate-limited, Redis-cached) | Implemented | `ai/embeddings/*` |
-| Optional local embeddings (`nomic-ai/CodeRankEmbed`) | Implemented, off by default (`allow_local_embeddings`) | `ai/embeddings/local_provider.py` |
+| Jina AI code embeddings (`jina-embeddings-v2-base-code`, 768-d, task types, L2-normalised, rate-limited, Redis-cached) | Implemented | `ai/embeddings/*` |
 | Optional SCIP indexing | Implemented as optional runner | `scanner/scip_runner.py` |
 
 ## Retrieval and chat

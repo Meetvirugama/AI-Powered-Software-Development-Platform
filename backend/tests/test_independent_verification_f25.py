@@ -521,3 +521,21 @@ class TestWorkspaceDiffVerifierSecondaryEngine:
         assert val_res.is_valid is False
         assert len(val_res.secret_findings) >= 1
         assert any("github-pat" in sf.secret_type or "github" in sf.secret_type for sf in val_res.secret_findings)
+
+    def test_gitleaks_diff_scanner_catches_real_secret_with_placeholder_comment(self):
+        """P0.4: Placeholder keywords on the same line must not suppress real secret findings."""
+        from sandbox.gitleaks_scanner import GitleaksDiffScanner
+
+        scanner = GitleaksDiffScanner(use_cli=False, force_builtin=True)
+        real_pat = "ghp_" + "99887766554433221100aabbccddeeff1122"
+        diff_text = (
+            "--- a/config.py\n"
+            "+++ b/config.py\n"
+            "@@ -1,0 +1,2 @@\n"
+            f'+API_KEY = "{real_pat}"  # placeholder_secret example\n'
+            '+SAFE_KEY = "your_api_key_here_placeholder_secret"\n'
+        )
+        findings = list(scanner.iter_scan_rules(diff_text.splitlines()))
+        assert len(findings) >= 1
+        assert any("github-pat" in f.secret_type for f in findings)
+        assert not any("SAFE_KEY" in f.redacted_preview for f in findings)

@@ -15,14 +15,17 @@ Responsibilities:
 
 from __future__ import annotations
 
-import ast
 import asyncio
 import fnmatch
 import hashlib
 import json
 import logging
+import shutil
+import subprocess
+import tempfile
 import time
 from collections.abc import Sequence
+from pathlib import Path
 from typing import Any, Mapping
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -44,6 +47,7 @@ MAX_OUTPUT_CHARS = 50_000
 # ---------------------------------------------------------------------------
 # Data Models
 # ---------------------------------------------------------------------------
+
 
 class EditBlock(BaseModel):
     """A single atomic search/replace edit targeting a file."""
@@ -131,6 +135,7 @@ Return ONLY a valid JSON object:
 # EditSynthesizer Implementation
 # ---------------------------------------------------------------------------
 
+
 class EditSynthesizer:
     """Autonomous code synthesis engine with bounded iterative self-refinement."""
 
@@ -144,6 +149,22 @@ class EditSynthesizer:
         self._gateway = llm_gateway
         self._model = model
         self.max_attempts = max_attempts
+
+    def _resolve_model(self) -> str:
+        if self._model:
+            return self._model
+        prov_model = getattr(getattr(self._gateway, "provider", None), "default_model", None)
+        if isinstance(prov_model, str) and prov_model.strip():
+            return prov_model.strip()
+        try:
+            from app.core.config import get_settings
+
+            active = getattr(get_settings(), "active_chat_model", None)
+            if isinstance(active, str) and active.strip():
+                return active.strip()
+        except Exception:  # noqa: BLE001
+            pass
+        return "openai/gpt-oss-120b"
 
     # -----------------------------------------------------------------------
     # Validation Filter Chain
@@ -180,7 +201,10 @@ class EditSynthesizer:
             return None, "The 'edits' list cannot be empty for a code modification step."
 
         if len(parsed["edits"]) > MAX_SEARCH_REPLACE_BLOCKS:
-            return None, f"Too many edit blocks ({len(parsed['edits'])}). Maximum allowed is {MAX_SEARCH_REPLACE_BLOCKS}."
+            return (
+                None,
+                f"Too many edit blocks ({len(parsed['edits'])}). Maximum allowed is {MAX_SEARCH_REPLACE_BLOCKS}.",
+            )
 
         for idx, item in enumerate(parsed["edits"]):
             if not isinstance(item, dict):
@@ -213,8 +237,17 @@ class EditSynthesizer:
             # 2. Check forbidden patterns
             norm_path = path_str.replace("\\", "/")
             name = norm_path.split("/")[-1]
-            safe_templates = {".env.example", ".env.sample", ".env.template", ".env.dist", ".env.default"}
-            is_safe_template = name.lower() in safe_templates or any(name.lower().endswith(s) for s in (".example", ".sample", ".template", ".dist", ".default"))
+            safe_templates = {
+                ".env.example",
+                ".env.sample",
+                ".env.template",
+                ".env.dist",
+                ".env.default",
+            }
+            is_safe_template = name.lower() in safe_templates or any(
+                name.lower().endswith(s)
+                for s in (".example", ".sample", ".template", ".dist", ".default")
+            )
             if not is_safe_template:
                 for pattern in FORBIDDEN_FILE_PATTERNS:
                     if fnmatch.fnmatch(norm_path, pattern) or fnmatch.fnmatch(name, pattern):
@@ -222,7 +255,10 @@ class EditSynthesizer:
 
             # 3. Check plan-bound scope
             if allowed_normalized and norm_path.lower() not in allowed_normalized:
-                return False, f"Plan-bound scope violation: File '{path_str}' is not in approved expected files: {list(allowed_files)}"
+                return (
+                    False,
+                    f"Plan-bound scope violation: File '{path_str}' is not in approved expected files: {list(allowed_files)}",
+                )
 
         return True, None
 
@@ -237,14 +273,20 @@ class EditSynthesizer:
             # Empty search is only permitted when file is empty (new file creation)
             if not edit.search:
                 if content.strip():
-                    return False, f"Empty search block in edit for '{edit.file}' is only valid for empty/new files."
+                    return (
+                        False,
+                        f"Empty search block in edit for '{edit.file}' is only valid for empty/new files.",
+                    )
                 continue
 
             count = content.count(edit.search)
             if count == 0:
                 # Truncate search preview for clarity
                 preview = edit.search[:100] + ("..." if len(edit.search) > 100 else "")
-                return False, f"Search block not found in '{edit.file}'. Search preview: {preview!r}"
+                return (
+                    False,
+                    f"Search block not found in '{edit.file}'. Search preview: {preview!r}",
+                )
             if count > 1:
                 return False, (
                     f"Ambiguous search block in '{edit.file}': matches {count} occurrences. "
@@ -268,7 +310,11 @@ class EditSynthesizer:
                 simulated[edit.file] = edit.replace
             else:
                 if edit.search not in curr:
-                    return False, {}, f"Search block not found during sequential patch application for '{edit.file}'."
+                    return (
+                        False,
+                        {},
+                        f"Search block not found during sequential patch application for '{edit.file}'.",
+                    )
                 # Replace exactly the unique occurrence
                 simulated[edit.file] = curr.replace(edit.search, edit.replace, 1)
 
@@ -276,19 +322,13 @@ class EditSynthesizer:
 
     @staticmethod
     def validate_syntax(simulated_contents: Mapping[str, str]) -> tuple[bool, str | None]:
-        """Stage E: Syntax validation for modified file contents."""
+        """Stage E: Multi-language syntax validation via shared CodeEditor AST validator."""
+        from agent.tools.code_editor import validate_syntax_content
+
         for file_path, content in simulated_contents.items():
-            norm = file_path.lower()
-            if norm.endswith(".py"):
-                try:
-                    ast.parse(content, filename=file_path)
-                except SyntaxError as exc:
-                    return False, f"Python syntax error in '{file_path}' line {exc.lineno}: {exc.msg}"
-            elif norm.endswith(".json"):
-                try:
-                    json.loads(content)
-                except json.JSONDecodeError as exc:
-                    return False, f"JSON syntax error in '{file_path}' line {exc.lineno}: {exc.msg}"
+            ok, err = validate_syntax_content(file_path, content)
+            if not ok:
+                return False, err
 
         return True, None
 
@@ -298,9 +338,66 @@ class EditSynthesizer:
         workspace_manager: Any = None,
         task_id: str | None = None,
     ) -> tuple[bool, str | None]:
-        """Stage F: Sandbox lint validation (Ruff / linter checks)."""
-        # If ruff is installed and task sandbox is available, we run a focused check.
-        # Fallback to passing if linter is not configured for the target environment.
+        """Stage F: Sandbox lint validation via ruff when available."""
+        py_files = {
+            path: content
+            for path, content in (simulated_contents or {}).items()
+            if str(path).lower().endswith((".py", ".pyi"))
+        }
+        if not py_files:
+            return True, None
+
+        ruff_bin = shutil.which("ruff")
+        if not ruff_bin:
+            logger.warning("edit_synthesizer_ruff_unavailable_lint_skipped")
+            return True, None
+
+        with tempfile.TemporaryDirectory(prefix="ruff-validate-") as tmp_dir:
+            tmp_root = Path(tmp_dir).resolve()
+            written_paths: list[str] = []
+            for rel_path, content in py_files.items():
+                clean_rel = str(rel_path).replace("\\", "/").lstrip("/")
+                parts = [p for p in Path(clean_rel).parts if p not in ("", ".", "..")]
+                if not parts:
+                    continue
+                target_file = tmp_root.joinpath(*parts)
+                target_file.parent.mkdir(parents=True, exist_ok=True)
+                target_file.write_text(content, encoding="utf-8")
+                written_paths.append(str(target_file))
+
+            if not written_paths:
+                return True, None
+
+            try:
+                proc = subprocess.run(
+                    [ruff_bin, "check", "--isolated", "--select", "E4,E7,E9,F", "--output-format=json", *written_paths],
+                    capture_output=True,
+                    text=True,
+                    timeout=15,
+                    shell=False,
+                    check=False,
+                )
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                logger.warning("edit_synthesizer_ruff_invocation_failed: %s", exc)
+                return True, None
+
+            if proc.returncode != 0:
+                try:
+                    findings = json.loads(proc.stdout or "[]")
+                except (json.JSONDecodeError, ValueError, TypeError):
+                    findings = []
+                if isinstance(findings, list) and findings:
+                    snippets = []
+                    for item in findings[:5]:
+                        code = item.get("code") or "LINT"
+                        msg = item.get("message") or ""
+                        row = (item.get("location") or {}).get("row") or "?"
+                        fname = Path(str(item.get("filename") or "")).name or "file"
+                        snippets.append(f"{fname}:{row} [{code}] {msg}")
+                    return False, "Ruff lint violation(s): " + "; ".join(snippets)
+                err_text = (proc.stderr or proc.stdout or "Lint check failed").strip()
+                return False, f"Ruff lint check failed: {redact(err_text[:400])}"
+
         return True, None
 
     # -----------------------------------------------------------------------
@@ -327,7 +424,10 @@ class EditSynthesizer:
             content = getattr(res, "content", "") or ""
             curr_hash = hashlib.sha256(content.encode("utf-8")).hexdigest()
             if curr_hash != expected_hash:
-                return False, f"Stale content detected: File '{file_path}' changed during synthesis."
+                return (
+                    False,
+                    f"Stale content detected: File '{file_path}' changed during synthesis.",
+                )
         return True, None
 
     # -----------------------------------------------------------------------
@@ -347,10 +447,14 @@ class EditSynthesizer:
         """Execute autonomous code synthesis with up to 3 bounded self-refinement attempts."""
         start_time = time.monotonic()
         step_id = step.step_id
-        action_type = str(getattr(step, "action_type", None) or getattr(step, "step_type", "edit")).lower()
+        action_type = str(
+            getattr(step, "action_type", None) or getattr(step, "step_type", "edit")
+        ).lower()
 
         # Build approved file list
-        step_files = list(getattr(step, "expected_files", []) or getattr(step, "target_files", []) or [])
+        step_files = list(
+            getattr(step, "expected_files", []) or getattr(step, "target_files", []) or []
+        )
         effective_allowed = list(allowed_files) if allowed_files is not None else step_files
 
         if not effective_allowed:
@@ -368,7 +472,9 @@ class EditSynthesizer:
             read_res = workspace_manager.read_file(task_id, f)
             if hasattr(read_res, "success") and not read_res.success:
                 if not (getattr(read_res, "error", None) or "").startswith("File not found:"):
-                    return EditSynthesisResult(step_id=step_id, status="FAILED", error_message=read_res.error)
+                    return EditSynthesisResult(
+                        step_id=step_id, status="FAILED", error_message=read_res.error
+                    )
                 missing_files.add(f)
                 file_contents[f] = ""
             else:
@@ -397,7 +503,11 @@ class EditSynthesizer:
                     task_id=task_id,
                     event_type=WorkspaceExecutionEventType.TOOL_INVOCATION,
                     message=f"Retrying synthesis for step '{step_id}' (attempt {attempt}/{self.max_attempts}).",
-                    payload={"step_id": step_id, "attempt": attempt, "previous_error": previous_error},
+                    payload={
+                        "step_id": step_id,
+                        "attempt": attempt,
+                        "previous_error": previous_error,
+                    },
                 )
 
             # Generate raw edits via the configured model.
@@ -412,10 +522,14 @@ class EditSynthesizer:
             )
 
             # Stage A: Structured output validation
-            parsed, err = self.validate_structured_output(raw_output) if raw_output else (None, explanation)
+            parsed, err = (
+                self.validate_structured_output(raw_output) if raw_output else (None, explanation)
+            )
             if err:
                 previous_error = err
-                self._record_audit_attempt(audit_repo, task_id, step_id, attempt, "FAILED", err, attempt_start)
+                self._record_audit_attempt(
+                    audit_repo, task_id, step_id, attempt, "FAILED", err, attempt_start
+                )
                 continue
 
             edits = [EditBlock(**item) for item in parsed.get("edits", [])]
@@ -426,42 +540,58 @@ class EditSynthesizer:
             valid_paths, path_err = self.validate_paths(edits, effective_allowed)
             if not valid_paths:
                 previous_error = path_err
-                self._record_audit_attempt(audit_repo, task_id, step_id, attempt, "FAILED", path_err, attempt_start)
+                self._record_audit_attempt(
+                    audit_repo, task_id, step_id, attempt, "FAILED", path_err, attempt_start
+                )
                 continue
 
             # Stage B: Exact match validation
             valid_match, match_err = self.validate_exact_match(edits, file_contents)
             if not valid_match:
                 previous_error = match_err
-                self._record_audit_attempt(audit_repo, task_id, step_id, attempt, "FAILED", match_err, attempt_start)
+                self._record_audit_attempt(
+                    audit_repo, task_id, step_id, attempt, "FAILED", match_err, attempt_start
+                )
                 continue
 
             # Stage D: Dry-run patch application
-            valid_apply, simulated, apply_err = self.validate_patch_application(edits, file_contents)
+            valid_apply, simulated, apply_err = self.validate_patch_application(
+                edits, file_contents
+            )
             if not valid_apply:
                 previous_error = apply_err
-                self._record_audit_attempt(audit_repo, task_id, step_id, attempt, "FAILED", apply_err, attempt_start)
+                self._record_audit_attempt(
+                    audit_repo, task_id, step_id, attempt, "FAILED", apply_err, attempt_start
+                )
                 continue
 
             # Stage E: Syntax validation
             valid_syntax, syntax_err = self.validate_syntax(simulated)
             if not valid_syntax:
                 previous_error = syntax_err
-                self._record_audit_attempt(audit_repo, task_id, step_id, attempt, "FAILED", syntax_err, attempt_start)
+                self._record_audit_attempt(
+                    audit_repo, task_id, step_id, attempt, "FAILED", syntax_err, attempt_start
+                )
                 continue
 
             # Stage F: Lint validation
             valid_lint, lint_err = self.validate_lint(simulated, workspace_manager, task_id)
             if not valid_lint:
                 previous_error = lint_err
-                self._record_audit_attempt(audit_repo, task_id, step_id, attempt, "FAILED", lint_err, attempt_start)
+                self._record_audit_attempt(
+                    audit_repo, task_id, step_id, attempt, "FAILED", lint_err, attempt_start
+                )
                 continue
 
             # Stage G: Verify no stale content before application
-            no_stale, stale_err = self.verify_no_stale_content(initial_hashes, workspace_manager, task_id)
+            no_stale, stale_err = self.verify_no_stale_content(
+                initial_hashes, workspace_manager, task_id
+            )
             if not no_stale:
                 previous_error = stale_err
-                self._record_audit_attempt(audit_repo, task_id, step_id, attempt, "FAILED", stale_err, attempt_start)
+                self._record_audit_attempt(
+                    audit_repo, task_id, step_id, attempt, "FAILED", stale_err, attempt_start
+                )
                 continue
 
             # Apply the validated content once per touched file.
@@ -471,7 +601,9 @@ class EditSynthesizer:
                 new_content = simulated[file_path]
                 if new_content == file_contents[file_path]:
                     continue
-                result = workspace_manager.write_file(task_id, file_path, new_content, create_parents=True)
+                result = workspace_manager.write_file(
+                    task_id, file_path, new_content, create_parents=True
+                )
                 if not result.success:
                     rollback_failed = []
                     for changed in reversed(changed_files):
@@ -479,7 +611,9 @@ class EditSynthesizer:
                             restored = (
                                 workspace_manager.delete_file(task_id, changed)
                                 if changed in missing_files
-                                else workspace_manager.write_file(task_id, changed, file_contents[changed]).success
+                                else workspace_manager.write_file(
+                                    task_id, changed, file_contents[changed]
+                                ).success
                             )
                         except Exception:
                             restored = False
@@ -488,7 +622,9 @@ class EditSynthesizer:
                     message = result.error or f"Write failed for '{file_path}'."
                     if rollback_failed:
                         message += f" Rollback failed for: {', '.join(rollback_failed)}."
-                    return EditSynthesisResult(step_id=step_id, status="FAILED", error_message=message)
+                    return EditSynthesisResult(
+                        step_id=step_id, status="FAILED", error_message=message
+                    )
                 p_hash = hashlib.sha256(new_content.encode("utf-8")).hexdigest()
                 patch_hashes.append(p_hash)
                 changed_files.append(file_path)
@@ -506,7 +642,9 @@ class EditSynthesizer:
             )
 
             total_ms = (time.monotonic() - start_time) * 1000
-            self._record_audit_attempt(audit_repo, task_id, step_id, attempt, "COMPLETED", None, attempt_start)
+            self._record_audit_attempt(
+                audit_repo, task_id, step_id, attempt, "COMPLETED", None, attempt_start
+            )
 
             workspace_manager.record_timeline_event(
                 task_id=task_id,
@@ -570,24 +708,44 @@ class EditSynthesizer:
                     context_lines.append(f"--- File: {f} ---\n{preview}\n")
 
                 loc_targets = getattr(step, "localization_targets", None) or (
-                    task_context.get("localization_targets") if isinstance(task_context, Mapping) else None
+                    task_context.get("localization_targets")
+                    if isinstance(task_context, Mapping)
+                    else None
                 )
                 loc_section = ""
                 if loc_targets:
                     loc_lines = []
                     for lt in loc_targets:
-                        fp = getattr(lt, "file_path", lt.get("file_path") if isinstance(lt, Mapping) else "")
-                        sym = getattr(lt, "symbol_name", lt.get("symbol_name") if isinstance(lt, Mapping) else None)
-                        sl = getattr(lt, "start_line", lt.get("start_line") if isinstance(lt, Mapping) else None)
-                        el = getattr(lt, "end_line", lt.get("end_line") if isinstance(lt, Mapping) else None)
-                        rat = getattr(lt, "rationale", lt.get("rationale") if isinstance(lt, Mapping) else "")
+                        fp = getattr(
+                            lt, "file_path", lt.get("file_path") if isinstance(lt, Mapping) else ""
+                        )
+                        sym = getattr(
+                            lt,
+                            "symbol_name",
+                            lt.get("symbol_name") if isinstance(lt, Mapping) else None,
+                        )
+                        sl = getattr(
+                            lt,
+                            "start_line",
+                            lt.get("start_line") if isinstance(lt, Mapping) else None,
+                        )
+                        el = getattr(
+                            lt, "end_line", lt.get("end_line") if isinstance(lt, Mapping) else None
+                        )
+                        rat = getattr(
+                            lt, "rationale", lt.get("rationale") if isinstance(lt, Mapping) else ""
+                        )
                         loc_lines.append(
                             f"- {fp}"
                             + (f" :: {sym}" if sym else "")
                             + (f" (lines {sl}..{el})" if sl and el else "")
                             + (f" — {rat}" if rat else "")
                         )
-                    loc_section = "HIERARCHICAL LOCALIZATION TARGETS (Focus edits on these regions):\n" + "\n".join(loc_lines) + "\n\n"
+                    loc_section = (
+                        "HIERARCHICAL LOCALIZATION TARGETS (Focus edits on these regions):\n"
+                        + "\n".join(loc_lines)
+                        + "\n\n"
+                    )
 
                 user_prompt = (
                     f"Task Step ID: {step.step_id}\n"
@@ -595,8 +753,7 @@ class EditSynthesizer:
                     f"Step Description: {step.description}\n"
                     f"Approved Target Files: {list(allowed_files)}\n\n"
                     f"{loc_section}"
-                    f"CURRENT FILE CONTENTS:\n"
-                    + "\n".join(context_lines)
+                    f"CURRENT FILE CONTENTS:\n" + "\n".join(context_lines)
                 )
 
                 if previous_error:
@@ -605,9 +762,15 @@ class EditSynthesizer:
                         f"Please analyze the failure and correct your edits."
                     )
 
-                system_prompt = _SYNTHESIZER_RETRY_SYSTEM_PROMPT if attempt > 1 else _SYNTHESIZER_SYSTEM_PROMPT
+                base_sys = _SYNTHESIZER_RETRY_SYSTEM_PROMPT if attempt > 1 else _SYNTHESIZER_SYSTEM_PROMPT
+                role_guidance = (
+                    str(task_context.get("role_guidance", "")).strip()
+                    if isinstance(task_context, Mapping)
+                    else ""
+                )
+                system_prompt = f"{base_sys}\n\n{role_guidance}" if role_guidance else base_sys
                 req = LLMRequest(
-                    model=self._model or "gemini-2.5-flash",
+                    model=self._resolve_model(),
                     messages=[
                         Message(role="system", content=system_prompt),
                         Message(role="user", content=user_prompt),
@@ -669,6 +832,7 @@ class EditSynthesizer:
         if loop and loop.is_running():
             # If already running inside an active event loop, run in a separate thread runner
             import concurrent.futures
+
             with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
                 return pool.submit(
                     asyncio.run,
@@ -679,7 +843,7 @@ class EditSynthesizer:
                         allowed_files=allowed_files,
                         task_context=task_context,
                         audit_repo=audit_repo,
-                    )
+                    ),
                 ).result()
         else:
             return asyncio.run(

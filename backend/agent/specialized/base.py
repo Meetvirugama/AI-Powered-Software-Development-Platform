@@ -7,7 +7,8 @@ Part of Phase 3 (task.md §5 & 17 / TASK_PLANNER_IMPLEMENTATION_PLAN.md Phase 3)
 from __future__ import annotations
 
 from enum import Enum
-from typing import Any
+import fnmatch
+from pathlib import PurePosixPath
 from pydantic import BaseModel, ConfigDict, Field
 
 
@@ -46,18 +47,35 @@ class SpecializedAgentSpec(BaseModel):
         description="Mandatory validation rules before an agent can declare a step completed.",
     )
 
+    def is_forbidden_file(self, file_path: str) -> bool:
+        """Return True if file_path matches any forbidden file glob pattern."""
+        norm = file_path.replace("\\", "/").strip().lstrip("./").lower()
+        name = PurePosixPath(norm).name
+        if name in (".env.example", ".env.sample", ".env.template", ".env.dist", ".env.default"):
+            return False
+        for forbidden in self.forbidden_file_patterns:
+            pat = forbidden.lower()
+            if fnmatch.fnmatch(norm, pat) or fnmatch.fnmatch(name, pat) or fnmatch.fnmatch(norm, f"*/{pat}"):
+                return True
+        return False
+
+    def format_prompt_guidance(self) -> str:
+        """Render compact role instructions and quality rules for edit synthesis prompts."""
+        rules = "\n".join(f"- {r}" for r in self.quality_gate_rules)
+        return (
+            f"ACTIVE SPECIALIZED AGENT ROLE: {self.name} ({self.role.value})\n"
+            f"{self.system_prompt.strip()}\n"
+            + (f"QUALITY GATES:\n{rules}\n" if rules else "")
+        )
+
     def can_touch_file(self, file_path: str) -> bool:
         """Evaluate whether a file path falls within the agent's specialization domain."""
-        norm = file_path.lower().replace("\\", "/").strip()
-        # Strictly enforce forbidden patterns
-        for forbidden in self.forbidden_file_patterns:
-            f_clean = forbidden.rstrip("*").lower()
-            if f_clean in norm:
-                return False
+        if self.is_forbidden_file(file_path):
+            return False
         if not self.allowed_file_patterns:
             return True
 
-        import fnmatch
+        norm = file_path.lower().replace("\\", "/").strip().lstrip("./")
         for pat in self.allowed_file_patterns:
             p_clean = pat.lower()
             if fnmatch.fnmatch(norm, p_clean) or fnmatch.fnmatch(norm, f"*/{p_clean.lstrip('/')}"):

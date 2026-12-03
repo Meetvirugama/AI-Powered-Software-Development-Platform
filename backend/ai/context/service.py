@@ -12,7 +12,7 @@ Guarantees:
 - Single retrieval and context contract across all features (DRY)
 - LRU context caching to avoid repeated database/file retrieval
 - Source revision consistency verification (fail-closed on revision drift)
-- Token budget allocation & Gemini/Groq-only provider policy enforcement
+- Token budget allocation & Groq-only provider policy enforcement
 """
 
 from __future__ import annotations
@@ -45,7 +45,7 @@ from ai.context.test_context import build_test_generation_context
 logger = logging.getLogger(__name__)
 
 # Permitted LLM providers under architectural security policy
-ALLOWED_AI_PROVIDERS = frozenset({"gemini", "groq"})
+ALLOWED_AI_PROVIDERS = frozenset({"groq"})
 
 
 class RevisionDriftError(ValueError):
@@ -139,8 +139,8 @@ class RepositoryContextService:
     @staticmethod
     def validate_provider_policy(provider_name: str) -> None:
         """
-        Enforce project architecture policy: only Gemini and Groq are permitted.
-        Raises ValueError if unauthorized provider (e.g. OpenAI) is requested.
+        Enforce project architecture policy: only Groq is permitted.
+        Raises ValueError if an unauthorized provider (e.g. Gemini, OpenAI) is requested.
         """
         norm_name = (provider_name or "").strip().lower()
         if norm_name not in ALLOWED_AI_PROVIDERS:
@@ -220,7 +220,9 @@ class RepositoryContextService:
             "token_budget": budget,
             "within_budget": within_budget,
             "utilization_ratio": utilization,
-            "status": context.status.value if hasattr(context.status, "value") else str(context.status),
+            "status": context.status.value
+            if hasattr(context.status, "value")
+            else str(context.status),
             "target_tokens": target_tokens,
             "symbol_tokens": symbol_tokens,
             "rule_tokens": rule_tokens,
@@ -327,7 +329,13 @@ class RepositoryContextService:
         t0 = time.time()
         rev = revision or target.revision
         ckey = self._cache_key(
-            "explain", repository_id, target.file_path, target.start_line, target.end_line, target.symbol_name, rev
+            "explain",
+            repository_id,
+            target.file_path,
+            target.start_line,
+            target.end_line,
+            target.symbol_name,
+            rev,
         )
 
         if use_cache:
@@ -382,7 +390,13 @@ class RepositoryContextService:
         t0 = time.time()
         rev = revision or target.revision
         ckey = self._cache_key(
-            "bug", repository_id, target.file_path, target.start_line, target.end_line, target.symbol_name, rev
+            "bug",
+            repository_id,
+            target.file_path,
+            target.start_line,
+            target.end_line,
+            target.symbol_name,
+            rev,
         )
 
         if use_cache:
@@ -438,7 +452,13 @@ class RepositoryContextService:
         t0 = time.time()
         rev = revision or target.revision
         ckey = self._cache_key(
-            f"test_{framework}", repository_id, target.file_path, target.start_line, target.end_line, target.symbol_name, rev
+            f"test_{framework}",
+            repository_id,
+            target.file_path,
+            target.start_line,
+            target.end_line,
+            target.symbol_name,
+            rev,
         )
 
         if use_cache:

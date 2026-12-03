@@ -22,7 +22,6 @@ class EmbeddingRateLimitExceededError(RuntimeError):
     """Raised when embedding rate limiter exceeds maximum wait time without obtaining quota."""
 
 
-
 _ACQUIRE_LUA = """
 redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', ARGV[1])
 local count = redis.call('ZCARD', KEYS[1])
@@ -42,7 +41,7 @@ class DistributedEmbeddingRateLimiter:
     Distributed sliding-window rate limiter for AI embedding providers.
 
     Coordinates concurrent workers to ensure total requests per minute across
-    all workers do not exceed provider quotas (e.g. Gemini 120 RPM).
+    all workers do not exceed provider quotas (e.g. Jina RPM limits).
     """
 
     def __init__(
@@ -53,7 +52,9 @@ class DistributedEmbeddingRateLimiter:
         window_seconds: float = 60.0,
     ) -> None:
         if max_requests_per_minute <= 0:
-            raise ValueError(f"max_requests_per_minute must be positive, got {max_requests_per_minute}")
+            raise ValueError(
+                f"max_requests_per_minute must be positive, got {max_requests_per_minute}"
+            )
         if window_seconds <= 0:
             raise ValueError(f"window_seconds must be positive, got {window_seconds}")
         self.redis = redis
@@ -64,7 +65,9 @@ class DistributedEmbeddingRateLimiter:
         self._local_history: list[float] = []
         self._local_lock = asyncio.Lock()
 
-    async def acquire(self, provider: str = "gemini", cost: int = 1, max_wait_total: float = 60.0) -> float:
+    async def acquire(
+        self, provider: str = "jina", cost: int = 1, max_wait_total: float = 60.0
+    ) -> float:
         """
         Acquire permission to make an embedding API request.
 
@@ -122,13 +125,19 @@ class DistributedEmbeddingRateLimiter:
                 if status == 1:
                     return True, 0.0
 
-                oldest_score = float(res[1]) if isinstance(res, (list, tuple)) and len(res) >= 2 else now
+                oldest_score = (
+                    float(res[1]) if isinstance(res, (list, tuple)) and len(res) >= 2 else now
+                )
                 retry_after = max(0.05, (oldest_score + self.window_seconds) - now)
                 return False, retry_after
             except Exception as exc:
                 logger.debug("redis_rate_limiter_fallback", extra={"error": str(exc)})
                 # Fall through to local fallback on Redis failure
-        elif self.redis is not None and hasattr(self.redis, "zremrangebyscore") and hasattr(self.redis, "zcard"):
+        elif (
+            self.redis is not None
+            and hasattr(self.redis, "zremrangebyscore")
+            and hasattr(self.redis, "zcard")
+        ):
             try:
                 await self.redis.zremrangebyscore(key, "-inf", window_start)
                 current_count = await self.redis.zcard(key)

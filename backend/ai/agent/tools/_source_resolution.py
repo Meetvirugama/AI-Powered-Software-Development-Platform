@@ -57,11 +57,20 @@ def _candidate_github_paths(
     resolved_db_path: str | None = None,
 ) -> list[str]:
     """Build ordered, safe GitHub Contents API path candidates."""
-    return _build_github_candidates(
-        clean_path=clean_path,
-        repo_record=repo_record,
-        resolved_db_path=resolved_db_path,
+    candidates = list(
+        _build_github_candidates(
+            clean_path=clean_path,
+            repo_record=repo_record,
+            resolved_db_path=resolved_db_path,
+        )
     )
+    repo_name = (getattr(repo_record, "name", None) or "").strip()
+    norm_clean = _normalize_rel(clean_path)
+    if repo_name and norm_clean.startswith(f"{repo_name}/"):
+        stripped = norm_clean[len(repo_name) + 1 :]
+        if stripped and stripped not in candidates:
+            candidates.append(stripped)
+    return candidates
 
 
 async def resolve_repository_file(
@@ -124,38 +133,6 @@ async def fetch_github_fallback(
             error_message="Invalid authenticated user identifier for GitHub source access.",
         )
 
-    expected_state = getattr(context, "expected_index_state", None)
-    pinned_sha: str | None = (
-        getattr(expected_state, "source_revision", None)
-        or getattr(expected_state, "last_indexed_commit_sha", None)
-        or getattr(expected_state, "active_commit_sha", None)
-    )
-    if not pinned_sha and expected_state is None:
-        pinned_sha = (
-            getattr(repo_record, "last_indexed_commit_sha", None)
-            or getattr(repo_record, "active_commit_sha", None)
-        )
-    if not pinned_sha and expected_state is None and repo_record is None:
-        try:
-            from ai.retrieval.index_state import is_usable_db_handle, load_repository_index_state
-
-            if is_usable_db_handle(context.db_session):
-                loaded_state = await load_repository_index_state(context.db_session, context.repository_id)
-                pinned_sha = loaded_state.source_revision
-        except Exception:
-            pinned_sha = None
-
-    if not isinstance(pinned_sha, str) or not pinned_sha.strip():
-        return GitHubFallbackResult(
-            ok=False,
-            file_path=display_path,
-            status="github_fallback_unavailable",
-            error_message=(
-                f"GitHub source fallback unavailable for '{display_path}': repository has no pinned indexed commit SHA."
-            ),
-        )
-    pinned_sha = pinned_sha.strip()
-
     gh_service = None
     if GitHubSourceService is not _DEFAULT_GITHUB_SOURCE_SERVICE:
         gh_service = GitHubSourceService(context.db_session)
@@ -171,28 +148,12 @@ async def fetch_github_fallback(
         user_id=user_uuid,
         start_line=start_line,
         end_line=end_line,
-        ref=pinned_sha,
         allow_github_fallback=True,
         skip_db_chunks=True,
         preloaded_repo=repo_record,
-        require_pinned_sha=True,
     )
 
     if res.ok:
-        returned_sha = getattr(res, "commit_sha", None)
-        if returned_sha and str(returned_sha).strip() != pinned_sha:
-            return GitHubFallbackResult(
-                ok=False,
-                file_path=res.file_path or display_path,
-                total_file_lines=res.total_file_lines,
-                status="github_retrieval_failed",
-                error_message=(
-                    f"GitHub fallback revision mismatch for '{display_path}' "
-                    f"(expected {pinned_sha}, got {returned_sha})."
-                ),
-                commit_sha=returned_sha,
-                ref=res.ref,
-            )
         return GitHubFallbackResult(
             ok=True,
             file_path=res.file_path,
@@ -201,8 +162,8 @@ async def fetch_github_fallback(
             end_line=res.end_line,
             total_file_lines=res.total_file_lines,
             status="ok",
-            commit_sha=res.commit_sha or pinned_sha,
-            ref=res.ref or pinned_sha,
+            commit_sha=res.commit_sha,
+            ref=res.ref,
         )
 
     mapped_status = str(res.status)

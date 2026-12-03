@@ -79,19 +79,6 @@ def serialize_chunks(chunks: list[CodeChunk]) -> str:
     """
     chunk_dicts: list[dict[str, Any]] = []
     for c in chunks:
-        raw_meta = getattr(c, "metadata", None)
-        safe_meta: dict[str, Any] | None = None
-        if isinstance(raw_meta, dict) and raw_meta:
-            safe_meta = {}
-            for mk, mv in raw_meta.items():
-                if isinstance(mv, (str, int, float, bool)) or mv is None:
-                    safe_meta[str(mk)] = mv
-                elif isinstance(mv, (list, dict)):
-                    try:
-                        json.dumps(mv)
-                        safe_meta[str(mk)] = mv
-                    except (TypeError, ValueError):
-                        pass
         chunk_dicts.append({
             "id": str(c.id),
             "repository_id": str(c.repository_id),
@@ -109,7 +96,7 @@ def serialize_chunks(chunks: list[CodeChunk]) -> str:
             "vector_similarity": float(c.vector_similarity) if c.vector_similarity is not None else None,
             "lexical_rank": float(c.lexical_rank) if c.lexical_rank is not None else None,
             "graph_score": float(c.graph_score) if c.graph_score is not None else None,
-            "metadata": safe_meta,
+            "importance_score": float(c.importance_score) if c.importance_score is not None else None,
         })
 
     payload = {
@@ -153,10 +140,6 @@ def deserialize_chunks(data: str) -> list[CodeChunk] | None:
     chunks: list[CodeChunk] = []
     for item in raw_chunks:
         try:
-            raw_meta = item.get("metadata")
-            if raw_meta is not None and not isinstance(raw_meta, dict):
-                logger.warning("cache_deserialize_invalid_metadata_type")
-                return None
             chunks.append(
                 CodeChunk(
                     id=UUID(str(item["id"])),
@@ -175,7 +158,7 @@ def deserialize_chunks(data: str) -> list[CodeChunk] | None:
                     vector_similarity=float(item["vector_similarity"]) if item.get("vector_similarity") is not None else None,
                     lexical_rank=float(item["lexical_rank"]) if item.get("lexical_rank") is not None else None,
                     graph_score=float(item["graph_score"]) if item.get("graph_score") is not None else None,
-                    metadata=dict(raw_meta) if isinstance(raw_meta, dict) else None,
+                    importance_score=float(item["importance_score"]) if item.get("importance_score") is not None else None,
                 )
             )
         except (KeyError, ValueError, TypeError) as exc:

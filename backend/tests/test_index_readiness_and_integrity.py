@@ -61,8 +61,8 @@ def _deterministic_vec(seed: float = 0.5, dim: int = 768) -> list[float]:
 
 class _HealthyEmbeddingService:
     dimensions = 768
-    model_name = "models/gemini-embedding-001"
-    profile_version = "v2"
+    model_name = "jina-embeddings-v2-base-code"
+    profile_version = "jina-code-v1"
 
     async def embed_documents(self, texts: list[str]) -> list[list[float]]:
         return [_deterministic_vec(float(i + 1)) for i in range(len(texts))]
@@ -192,12 +192,12 @@ def test_compute_index_readiness_all_states_and_precedence() -> None:
         sync_status=SyncStatus.FAILED,
         file_count=2,
         chunk_count=0,
-        last_sync_error="Gemini 429 quota exceeded",
+        last_sync_error="Jina 429 quota exceeded",
     )
     assert failed_no_chunks.status == IndexReadiness.FAILED
     assert failed_no_chunks.is_ready is False
     assert failed_no_chunks.has_any_chunks is False
-    assert failed_no_chunks.reason == "Gemini 429 quota exceeded"
+    assert failed_no_chunks.reason == "Jina 429 quota exceeded"
 
     failed_partial = compute_index_readiness(
         sync_status=SyncStatus.FAILED,
@@ -369,7 +369,7 @@ async def test_chunk_inspection_failure_logs_warning_and_fails_closed(
             db.commit()
 
         def fail_chunk_inspection(conn, cursor, statement, parameters, context, executemany):
-            if "SELECT file_id, metadata FROM code_chunks" in statement:
+            if "FROM code_chunks" in statement and "GROUP BY file_id" in statement:
                 raise RuntimeError("simulated code_chunks inspection outage")
 
         indexer = IncrementalIndexer(
@@ -463,8 +463,8 @@ async def test_missing_or_empty_vector_fails_closed_when_embedding_service_prese
 
         class _NoneVectorEmbeddingService:
             dimensions = 768
-            model_name = "models/gemini-embedding-001"
-            profile_version = "v2"
+            model_name = "jina-embeddings-v2-base-code"
+            profile_version = "jina-code-v1"
 
             async def embed_documents(self, texts: list[str]) -> list[Any]:
                 return [None for _ in texts]

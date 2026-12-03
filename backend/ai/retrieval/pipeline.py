@@ -134,6 +134,7 @@ class RAGPipeline:
                 answer="I could not find any relevant information in the repository.",
                 sources=[],
                 confidence="low",
+                status="no_match",
             )
 
         sources = [
