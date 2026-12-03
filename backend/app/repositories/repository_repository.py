@@ -224,7 +224,11 @@ class RepositoryRepository:
         skip: int = 0,
         limit: Optional[int] = None,
     ) -> List[Repository]:
-        stmt = select(Repository).where(Repository.user_id == user_id).order_by(Repository.created_at.desc())
+        stmt = (
+            select(Repository)
+            .where(Repository.user_id == user_id)
+            .order_by(Repository.created_at.desc(), Repository.id.desc())
+        )
         if skip:
             stmt = stmt.offset(skip)
         if limit is not None:

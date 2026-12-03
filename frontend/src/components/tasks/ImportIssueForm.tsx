@@ -1,4 +1,4 @@
-import { useState, useMemo } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   GitPullRequest,
@@ -17,6 +17,8 @@ import { LoadingSpinner } from '../shared/LoadingSpinner';
 import { ErrorMessage } from '../shared/ErrorMessage';
 import { cn } from '../../lib/utils';
 
+const ISSUE_PAGE_SIZE = 50;
+
 export function ImportIssueForm() {
   const navigate = useNavigate();
 
@@ -30,9 +32,27 @@ export function ImportIssueForm() {
   // Issue state filter and search
   const [issueState, setIssueState] = useState<'open' | 'closed' | 'all'>('open');
   const [issueSearch, setIssueSearch] = useState('');
+  const [debouncedIssueSearch, setDebouncedIssueSearch] = useState('');
+  const [issuePage, setIssuePage] = useState(1);
 
   // Selected issue for preview and import
   const [selectedIssueNumber, setSelectedIssueNumber] = useState<number | null>(null);
+
+  const trimmedSearch = issueSearch.trim().toLowerCase().replace(/^#(?=\d)/, '');
+  useEffect(() => {
+    if (trimmedSearch === debouncedIssueSearch) return;
+    const timer = setTimeout(() => {
+      setDebouncedIssueSearch(trimmedSearch);
+      setIssuePage(1);
+      setSelectedIssueNumber(null);
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [trimmedSearch, debouncedIssueSearch]);
+
+  function changeIssuePage(page: number) {
+    setIssuePage(page);
+    setSelectedIssueNumber(null);
+  }
 
   // Query issues for the active repository
   const {
@@ -42,8 +62,8 @@ export function ImportIssueForm() {
     error: issuesError,
   } = useRepositoryIssues(activeRepoId, {
     state: issueState,
-    page: 1,
-    page_size: 50,
+    page: issuePage,
+    page_size: ISSUE_PAGE_SIZE,
   });
 
   const issuesList = issuesData?.items;
@@ -51,15 +71,16 @@ export function ImportIssueForm() {
   // Filter issues by search term client-side
   const filteredIssues = useMemo(() => {
     if (!issuesList) return [];
-    if (!issueSearch.trim()) return issuesList;
-    const term = issueSearch.toLowerCase().trim();
+    if (!debouncedIssueSearch) return issuesList;
+    const term = debouncedIssueSearch;
     return issuesList.filter(
       (issue) =>
         issue.title.toLowerCase().includes(term) ||
         issue.issue_number.toString().includes(term) ||
         issue.labels.some((l) => l.toLowerCase().includes(term))
     );
-  }, [issuesList, issueSearch]);
+  }, [issuesList, debouncedIssueSearch]);
+  const hasNextIssuePage = issuePage * ISSUE_PAGE_SIZE < (issuesData?.total ?? 0);
 
   // Find currently selected issue details
   const selectedIssue = useMemo<GitHubIssue | undefined>(() => {
@@ -109,7 +130,7 @@ export function ImportIssueForm() {
                 value={activeRepoId}
                 onChange={(e) => {
                   setSelectedRepoId(e.target.value);
-                  setSelectedIssueNumber(null);
+                  changeIssuePage(1);
                 }}
                 className="w-full py-2 px-3 text-sm bg-background border border-border rounded-md text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
@@ -126,7 +147,7 @@ export function ImportIssueForm() {
                 value={activeRepoId}
                 onChange={(e) => {
                   setSelectedRepoId(e.target.value);
-                  setSelectedIssueNumber(null);
+                  changeIssuePage(1);
                 }}
                 className="w-full py-2 px-3 text-sm bg-background border border-border rounded-md text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               />
@@ -167,7 +188,7 @@ export function ImportIssueForm() {
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
             <input
               type="text"
-              placeholder="Search issues by title, #number, or label..."
+              placeholder="Search this page by title, #number, or label..."
               value={issueSearch}
               onChange={(e) => setIssueSearch(e.target.value)}
               className="w-full pl-9 pr-3 py-2 text-sm bg-background border border-border rounded-md text-foreground placeholder:text-muted-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -195,8 +216,8 @@ export function ImportIssueForm() {
                 <GitPullRequest className="h-8 w-8 mx-auto mb-2 opacity-50" />
                 <p className="text-sm font-medium">No issues found</p>
                 <p className="text-xs mt-1">
-                  {issueSearch
-                    ? 'No issues match your search criteria.'
+                  {debouncedIssueSearch
+                    ? 'No issues on this page match your search.'
                     : 'No issues match the selected repository and filter.'}
                 </p>
               </div>
@@ -262,6 +283,17 @@ export function ImportIssueForm() {
               })
             )}
           </div>
+          {(issuePage > 1 || hasNextIssuePage) && (
+            <nav aria-label="Issue pages" className="flex items-center justify-between gap-3 text-sm">
+              <button type="button" onClick={() => changeIssuePage(issuePage - 1)} disabled={issuePage === 1}>
+                Previous page
+              </button>
+              <span>Page {issuePage}</span>
+              <button type="button" onClick={() => changeIssuePage(issuePage + 1)} disabled={!hasNextIssuePage}>
+                Next page
+              </button>
+            </nav>
+          )}
         </div>
 
         {/* Right Column: Selected Issue Preview Card */}
