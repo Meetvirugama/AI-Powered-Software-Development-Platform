@@ -31,6 +31,11 @@ export function RepositoryReviewStudio() {
   const [activeMobileTab, setActiveMobileTab] = useState<'source' | 'results'>('source');
   const [issueFinding, setIssueFinding] = useState<FindingForIssue | null>(null);
 
+  const clearResults = useCallback(() => {
+    setActiveSourceReference(null);
+    setReviewResult(null);
+  }, []);
+
   const {
     selectedFile,
     activeTarget,
@@ -38,10 +43,7 @@ export function RepositoryReviewStudio() {
     setShowFilePicker,
     handleSelectFile,
     handleTargetChange,
-  } = useStudioFile(files, () => {
-    setActiveSourceReference(null);
-    setReviewResult(null);
-  });
+  } = useStudioFile(files, clearResults);
 
   // Review mutation
   const reviewMutation = useReviewCode(repoId, {

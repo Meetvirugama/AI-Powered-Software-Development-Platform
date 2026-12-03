@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import { Link } from 'react-router-dom';
 import {
   GitPullRequest,
@@ -46,7 +47,7 @@ function formatRelativeTime(dateStr: string): string {
   }
 }
 
-export function TaskCard({ task, className }: TaskCardProps) {
+export const TaskCard = memo(function TaskCard({ task, className }: TaskCardProps) {
   const reqCount = task.requirements?.length ?? 0;
 
   return (
@@ -180,4 +181,4 @@ export function TaskCard({ task, className }: TaskCardProps) {
       </div>
     </div>
   );
-}
+});

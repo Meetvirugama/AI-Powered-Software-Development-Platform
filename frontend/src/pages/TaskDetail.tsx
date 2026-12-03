@@ -65,7 +65,7 @@ function formatDate(dateStr: string): string {
 
 export function TaskDetail() {
   const { taskId } = useParams<{ taskId: string }>();
-  const { isRealtimeConnected, pendingApprovals, dismissApproval } = useRealtimeTasks(taskId);
+  const { pendingApprovals, dismissApproval } = useRealtimeTasks(taskId);
   const { data: persistedApprovals = [] } = useTaskApprovals(taskId || '', undefined, 'pending');
   const [dismissedIds, setDismissedIds] = useState<string[]>([]);
 
@@ -100,14 +100,7 @@ export function TaskDetail() {
     error,
     refetch,
     isFetching,
-  } = useTask(taskId, {
-    refetchInterval: (query) =>
-      isExecutionActive(query.state.data?.status ?? TaskStatus.CREATED)
-        ? isRealtimeConnected
-          ? 15000
-          : 3000
-        : false,
-  });
+  } = useTask(taskId);
 
   const queryClient = useQueryClient();
 
