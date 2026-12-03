@@ -202,4 +202,25 @@ describe('BugScannerView — Clean Scan Gating & Insufficient Context (SYNC-014)
     expect(screen.getByText('Guarded null dereference')).toBeInTheDocument();
     expect(screen.getByText('REFUTED')).toBeInTheDocument();
   });
+
+  it('displays completeness percentage and per-analyzer status pills when AI degrades (Phase 1)', () => {
+    const result = makeBaseResult({
+      status: 'COMPLETED',
+      source_analyzed: true,
+      completeness: 0.75,
+      analyzer_statuses: [
+        { analyzer: 'BuiltinRules', status: 'SUCCEEDED', files_scanned: 1, duration_ms: 4 },
+        { analyzer: 'ASTBugAnalyzer', status: 'SUCCEEDED', files_scanned: 1, duration_ms: 9 },
+        { analyzer: 'Semgrep', status: 'SKIPPED', reason: 'Semgrep CLI not installed', files_scanned: 0, duration_ms: 0 },
+        { analyzer: 'AIReasoning', status: 'FAILED', reason: 'rate_limited', files_scanned: 1, duration_ms: 120 },
+      ],
+    });
+
+    render(<BugScannerView result={result} />);
+
+    expect(screen.getByText('75% Complete')).toBeInTheDocument();
+    expect(screen.getByText('Builtin Rules')).toBeInTheDocument();
+    expect(screen.getByText('AI Reasoning')).toBeInTheDocument();
+    expect(screen.getByText('· FAILED')).toBeInTheDocument();
+  });
 });

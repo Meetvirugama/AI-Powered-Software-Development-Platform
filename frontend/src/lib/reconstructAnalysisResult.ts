@@ -161,6 +161,8 @@ export function reconstructAnalysisResult(
       source_analyzed: typeof payload?.source_analyzed === 'boolean' ? payload.source_analyzed : undefined,
       source_provenance: payload?.source_provenance ?? undefined,
       analyzers_run: Array.isArray(payload?.analyzers_run) ? payload.analyzers_run : undefined,
+      analyzer_statuses: Array.isArray(payload?.analyzer_statuses) ? payload.analyzer_statuses : undefined,
+      completeness: typeof payload?.completeness === 'number' ? payload.completeness : undefined,
       scanner_notes: Array.isArray(payload?.scanner_notes) ? payload.scanner_notes : undefined,
       created_at: detail.created_at,
       completed_at: detail.completed_at ?? undefined,

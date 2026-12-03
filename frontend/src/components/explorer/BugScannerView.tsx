@@ -203,18 +203,30 @@ function formatCategory(category: string): string {
 const ANALYZER_LABELS: Record<string, string> = {
   static_ast: 'AST Rules',
   ast: 'AST Rules',
+  astbuganalyzer: 'AST Rules',
+  builtinrules: 'Builtin Rules',
+  builtinstaticbugscanner: 'Builtin Rules',
   taint: 'Taint Analysis',
+  taintanalyzer: 'Taint Analysis',
   config: 'Config Rules',
+  configsecurityscanner: 'Config Rules',
   security: 'Security Scanner',
   multi_lang_security: 'Security Scanner',
+  multilangsecurityscanner: 'Security Scanner',
   change_risk: 'Change Risk',
+  changeriskanalyzer: 'Change Risk',
   ruff: 'Ruff',
   bandit: 'Bandit',
   semgrep: 'Semgrep',
   gitleaks: 'Gitleaks',
+  gitleakscli: 'Gitleaks',
+  gitleaksbuiltin: 'Gitleaks (Builtin)',
   osv: 'OSV',
+  osvscanner: 'OSV',
+  osvbuiltin: 'OSV (Builtin)',
   ai: 'AI Reasoning',
   ai_reasoning: 'AI Reasoning',
+  aireasoning: 'AI Reasoning',
   llm: 'AI Reasoning',
 };
 
@@ -443,6 +455,19 @@ export function BugScannerView({
                 missingContext: result.missing_context,
               }}
             />
+            {typeof result.completeness === 'number' && (
+              <span
+                className={cn(
+                  'px-2 py-0.5 rounded-full border font-semibold',
+                  result.completeness >= 1
+                    ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-400'
+                    : 'bg-amber-500/10 border-amber-500/30 text-amber-400'
+                )}
+                title="Share of requested analyzers that completed cleanly"
+              >
+                {Math.round(result.completeness * 100)}% Complete
+              </span>
+            )}
             <span className="px-2 py-0.5 rounded-full bg-primary/10 border border-primary/20 text-primary font-semibold">
               {result.total_findings} {result.total_findings === 1 ? 'Finding' : 'Findings'}
             </span>
@@ -485,6 +510,33 @@ export function BugScannerView({
             </div>
           </div>
         </div>
+
+        {/* Per-Analyzer Status Telemetry */}
+        {result.analyzer_statuses && result.analyzer_statuses.length > 0 && (
+          <div className="flex items-center gap-1.5 flex-wrap pt-1 border-t border-border/40 text-[10px] font-mono">
+            <span className="text-muted-foreground uppercase tracking-wider mr-1">Analyzers:</span>
+            {result.analyzer_statuses.map((st, idx) => {
+              const stClass =
+                st.status === 'SUCCEEDED'
+                  ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/25'
+                  : st.status === 'SKIPPED'
+                  ? 'bg-muted/30 text-muted-foreground border-border/50'
+                  : st.status === 'TIMED_OUT'
+                  ? 'bg-amber-500/15 text-amber-400 border-amber-500/30'
+                  : 'bg-rose-500/15 text-rose-400 border-rose-500/30';
+              return (
+                <span
+                  key={`${st.analyzer}-${idx}`}
+                  className={cn('inline-flex items-center gap-1 px-1.5 py-0.5 rounded border', stClass)}
+                  title={`${st.analyzer}: ${st.status}${st.reason ? ` (${st.reason})` : ''} · ${st.duration_ms}ms`}
+                >
+                  <span>{formatAnalyzerLabel(st.analyzer)}</span>
+                  <span className="opacity-75">· {st.status}</span>
+                </span>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {/* -------------------------------------------------------------- */}
