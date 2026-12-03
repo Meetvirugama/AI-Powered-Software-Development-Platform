@@ -58,11 +58,19 @@ def init_llm_gateway(app: FastAPI) -> bool:
 
         groq_keys = settings.all_groq_keys
 
+        redis_client = None
+        try:
+            from app.core.redis import get_async_redis_client
+            redis_client = get_async_redis_client()
+        except Exception as redis_exc:
+            logger.debug("Async Redis client unavailable for LLM key pool: %s", redis_exc)
+
         primary_provider = None
         if groq_keys:
             primary_provider = GroqProvider(
                 api_keys=groq_keys,
                 model=settings.groq_chat_model,
+                redis=redis_client,
                 timeout=settings.ai_request_timeout_seconds,
                 tpm_budget=getattr(settings, "groq_tpm_budget", None),
             )
@@ -386,6 +394,7 @@ def init_intelligence_services(app: FastAPI) -> bool:
                 app.state.service_readiness["task_planner"] = True
                 logger.info("task_planner_ready")
             else:
+                app.state.task_planner = None
                 app.state.service_readiness["task_planner"] = False
         else:
             app.state.service_readiness["task_planner"] = True

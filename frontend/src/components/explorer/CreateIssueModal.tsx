@@ -80,19 +80,36 @@ export function CreateIssueModal({
   finding,
   onCreated,
 }: CreateIssueModalProps) {
+  if (!isOpen || !finding) return null;
+
+  return (
+    <CreateIssueModalBody
+      key={finding.id}
+      isOpen={isOpen}
+      onClose={onClose}
+      repositoryId={repositoryId}
+      finding={finding}
+      onCreated={onCreated}
+    />
+  );
+}
+
+function CreateIssueModalBody({
+  isOpen,
+  onClose,
+  repositoryId,
+  finding,
+  onCreated,
+}: CreateIssueModalProps & { finding: NonNullable<CreateIssueModalProps['finding']> }) {
   const navigate = useNavigate();
 
-  const defaultTitle = finding
-    ? `[${finding.severity}] ${finding.title}`
-    : '';
-  const defaultBody = finding ? buildDefaultIssueBody(finding) : '';
-  const defaultLabels = finding
-    ? [
-        'ai-finding',
-        finding.category.toLowerCase().includes('security') ? 'security' : 'bug',
-        `severity:${finding.severity.toLowerCase()}`,
-      ].join(', ')
-    : 'bug, ai-finding';
+  const defaultTitle = `[${finding.severity}] ${finding.title}`;
+  const defaultBody = buildDefaultIssueBody(finding);
+  const defaultLabels = [
+    'ai-finding',
+    finding.category.toLowerCase().includes('security') ? 'security' : 'bug',
+    `severity:${finding.severity.toLowerCase()}`,
+  ].join(', ');
 
   const [title, setTitle] = useState(defaultTitle);
   const [body, setBody] = useState(defaultBody);
@@ -112,8 +129,6 @@ export function CreateIssueModal({
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isOpen, onClose]);
-
-  if (!isOpen || !finding) return null;
 
   // Older backends omit the flag; treat missing as published.
   const publishedToGitHub = createdResult?.issue?.published_to_github !== false;
@@ -266,10 +281,11 @@ export function CreateIssueModal({
             )}
 
             <div className="space-y-1.5">
-              <label className="text-xs font-semibold text-foreground block">
+              <label htmlFor="create-issue-title" className="text-xs font-semibold text-foreground block">
                 Issue Title
               </label>
               <input
+                id="create-issue-title"
                 type="text"
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
@@ -279,11 +295,12 @@ export function CreateIssueModal({
             </div>
 
             <div className="space-y-1.5">
-              <label className="text-xs font-semibold text-foreground flex items-center gap-1.5">
+              <label htmlFor="create-issue-labels" className="text-xs font-semibold text-foreground flex items-center gap-1.5">
                 <Tag className="h-3.5 w-3.5 text-primary" />
                 <span>Labels (comma-separated)</span>
               </label>
               <input
+                id="create-issue-labels"
                 type="text"
                 value={labelsInput}
                 onChange={(e) => setLabelsInput(e.target.value)}
@@ -292,10 +309,11 @@ export function CreateIssueModal({
             </div>
 
             <div className="space-y-1.5">
-              <label className="text-xs font-semibold text-foreground block">
+              <label htmlFor="create-issue-description" className="text-xs font-semibold text-foreground block">
                 Issue Description & Evidence (Markdown)
               </label>
               <textarea
+                id="create-issue-description"
                 rows={9}
                 value={body}
                 onChange={(e) => setBody(e.target.value)}

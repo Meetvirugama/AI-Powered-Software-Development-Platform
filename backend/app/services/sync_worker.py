@@ -426,7 +426,8 @@ async def process_sync_job(
     if redis is None:
         try:
             redis = await get_redis_async()
-        except Exception:
+        except Exception as redis_exc:
+            logger.debug("sync_worker_redis_init_skipped", extra={"error": str(redis_exc)})
             redis = None
 
     # Step 1: Validate entity existence and soft/hard deletion (Issue #183)
@@ -829,12 +830,13 @@ async def process_sync_job(
         )
 
         # Step 7: Initialize rate limiter and CachedEmbeddingService (batch_size=100)
+        jina_keys = settings.all_jina_keys
+        scaled_rpm = settings.embedding_max_requests_per_minute * max(1, len(jina_keys))
         rate_limiter = DistributedEmbeddingRateLimiter(
             redis=redis,
-            max_requests_per_minute=settings.embedding_max_requests_per_minute,
+            max_requests_per_minute=scaled_rpm,
         )
 
-        jina_keys = settings.all_jina_keys
         emb_batch_size = min(max(1, int(getattr(settings, "embedding_batch_size", 100))), 100)
         use_default_factory = (
             EmbeddingService is _DEFAULT_EMBEDDING_SERVICE
@@ -876,6 +878,7 @@ async def process_sync_job(
                     query_task_type=getattr(
                         settings, "embedding_query_task_type", "retrieval.query"
                     ),
+                    redis=redis,
                     rate_limiter=rate_limiter,
                     max_retry_delay=float(
                         getattr(settings, "embedding_max_retry_delay_seconds", 30.0)

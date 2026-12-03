@@ -141,9 +141,10 @@ def test_intelligence_context_modular_assembly():
     assert len(ctx.related_symbols) == 1
 
     data = render_intelligence_data(ctx)
-    assert "<<<REPO_DATA_START>>>" in data
+    import re
+    assert re.search(r"<<<REPO_DATA_[0-9a-f]{16}_START>>>", data)
     assert "calculate" in data
-    assert "<<<REPO_DATA_END>>>" in data
+    assert re.search(r"<<<REPO_DATA_[0-9a-f]{16}_END>>>", data)
 
 
 @pytest.mark.asyncio

@@ -57,11 +57,20 @@ def _candidate_github_paths(
     resolved_db_path: str | None = None,
 ) -> list[str]:
     """Build ordered, safe GitHub Contents API path candidates."""
-    return _build_github_candidates(
-        clean_path=clean_path,
-        repo_record=repo_record,
-        resolved_db_path=resolved_db_path,
+    candidates = list(
+        _build_github_candidates(
+            clean_path=clean_path,
+            repo_record=repo_record,
+            resolved_db_path=resolved_db_path,
+        )
     )
+    repo_name = (getattr(repo_record, "name", None) or "").strip()
+    norm_clean = _normalize_rel(clean_path)
+    if repo_name and norm_clean.startswith(f"{repo_name}/"):
+        stripped = norm_clean[len(repo_name) + 1 :]
+        if stripped and stripped not in candidates:
+            candidates.append(stripped)
+    return candidates
 
 
 async def resolve_repository_file(

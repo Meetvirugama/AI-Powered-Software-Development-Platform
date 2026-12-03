@@ -21,7 +21,7 @@ from app.core.secret_redaction import redact
 from app.schemas.workspace import WorkspaceCommandResult
 
 from sandbox.backend import SandboxBackend
-from sandbox.command_runner import WorkspaceCommandRunner
+from sandbox.command_runner import WorkspaceCommandRunner, filter_custom_env
 from sandbox.constants import (
     DEFAULT_WORKSPACE_SUBDIR,
     MAX_COMMAND_OUTPUT_BYTES,
@@ -78,6 +78,18 @@ class ContainerBackend(SandboxBackend):
         self._active_containers: dict[str, str] = {}
         self._command_runner = WorkspaceCommandRunner()
         self._gvisor_verified: bool = self._verify_gvisor_runtime()
+        self._assert_production_gvisor_ready()
+
+    @staticmethod
+    def _is_production_env() -> bool:
+        app_env = str(getattr(settings, "app_env", "") or "").strip().lower()
+        return bool(getattr(settings, "is_production", False)) or app_env in ("production", "prod")
+
+    def _assert_production_gvisor_ready(self) -> None:
+        if self._is_production_env() and self._use_gvisor and not self._gvisor_verified:
+            raise SandboxSecurityError(
+                "gVisor (runsc) runtime is required when sandbox_use_gvisor=True in production."
+            )
 
     @property
     def backend_type(self) -> str:
@@ -200,6 +212,7 @@ class ContainerBackend(SandboxBackend):
         network_enabled: bool = False,
     ) -> WorkspaceCommandResult:
         start_time = time.perf_counter()
+        self._assert_production_gvisor_ready()
         args = list(arguments or [])
         clean_id = str(task_id).strip()
 
@@ -277,7 +290,7 @@ class ContainerBackend(SandboxBackend):
             "--security-opt=no-new-privileges",
         ]
         git_metadata = ws_path / ".git"
-        if git_metadata.exists():
+        if git_metadata.is_dir():
             docker_cmd.extend(["-v", f"{git_metadata}:/workspace/.git:ro"])
 
         # Non-root user if not disabled
@@ -311,51 +324,9 @@ class ContainerBackend(SandboxBackend):
             container_env["PIP_DISABLE_PIP_VERSION_CHECK"] = "1"
             container_env["NPM_CONFIG_OFFLINE"] = "true"
 
-        # Safe custom environment overrides (preventing host path leaks and sensitive credential overrides)
+        # Safe custom environment overrides matching WorkspaceCommandRunner strict allowlist
         if custom_env:
-            blocked_env_keys = {
-                "PATH",
-                "HOME",
-                "TEMP",
-                "TMP",
-                "RUNNER_AUTH_SECRET",
-                "DATABASE_URL",
-                "REDIS_URL",
-                "SECRET_KEY",
-                "JWT_SECRET",
-                "OPENAI_API_KEY",
-                "ANTHROPIC_API_KEY",
-                "GEMINI_API_KEY",
-                "GEMINI_API_KEYS",
-                "GROQ_API_KEY",
-                "GROQ_API_KEYS",
-                "JINA_API_KEY",
-                "JINA_API_KEYS",
-                "GITHUB_TOKEN",
-                "GITHUB_PRIVATE_KEY",
-                "GITHUB_APP_PRIVATE_KEY",
-                "GITHUB_WEBHOOK_SECRET",
-                "GITHUB_CLIENT_SECRET",
-                "LD_PRELOAD",
-                "LD_LIBRARY_PATH",
-                "DYLD_INSERT_LIBRARIES",
-                "PYTHONINSPECT",
-                "PYTHONSTARTUP",
-            }
-            for k, v in custom_env.items():
-                k_upper = k.upper()
-                if (
-                    k_upper in blocked_env_keys
-                    or k_upper.startswith("AWS_")
-                    or k_upper.startswith("AZURE_")
-                    or k_upper.startswith("GCP_")
-                    or k_upper.startswith("GOOGLE_")
-                ):
-                    continue
-                if k_upper == "PYTHONPATH":
-                    container_env["PYTHONPATH"] = f"/workspace/.deps:/workspace:{v}"
-                else:
-                    container_env[k] = str(v)
+            container_env.update(filter_custom_env(custom_env))
 
         for k in sorted(container_env.keys()):
             docker_cmd.extend(["-e", f"{k}={container_env[k]}"])
@@ -415,7 +386,10 @@ class ContainerBackend(SandboxBackend):
             except subprocess.TimeoutExpired:
                 timed_out = True
                 # Kill container immediately
-                subprocess.run(["docker", "kill", container_name], capture_output=True, check=False)
+                try:
+                    subprocess.run(["docker", "kill", container_name], capture_output=True, timeout=15, check=False)
+                except (subprocess.SubprocessError, OSError) as kill_exc:
+                    logger.debug("Container docker kill error: %s", kill_exc)
                 try:
                     proc.kill()
                     proc.wait(timeout=2.0)
@@ -464,7 +438,10 @@ class ContainerBackend(SandboxBackend):
 
         except Exception as exc:
             # Cleanup container on failure
-            subprocess.run(["docker", "rm", "-f", container_name], capture_output=True, check=False)
+            try:
+                subprocess.run(["docker", "rm", "-f", container_name], capture_output=True, timeout=15, check=False)
+            except (subprocess.SubprocessError, OSError) as rm_exc:
+                logger.debug("Container cleanup rm error: %s", rm_exc)
             duration_ms = (time.perf_counter() - start_time) * 1000.0
             logger.error("container_execution_error", extra={"task_id": task_id, "error": str(exc)})
             return WorkspaceCommandResult(
@@ -526,7 +503,10 @@ class ContainerBackend(SandboxBackend):
         # Kill any active container for this task
         container_name = self._active_containers.pop(clean_id, None)
         if container_name:
-            subprocess.run(["docker", "rm", "-f", container_name], capture_output=True, check=False)
+            try:
+                subprocess.run(["docker", "rm", "-f", container_name], capture_output=True, timeout=15, check=False)
+            except (subprocess.SubprocessError, OSError) as rm_exc:
+                logger.debug("Container destroy rm error: %s", rm_exc)
 
         self._monitors.pop(clean_id, None)
 

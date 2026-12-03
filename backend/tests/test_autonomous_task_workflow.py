@@ -225,4 +225,66 @@ def test_api_workflow_status_endpoint(client, db_session, test_user, auth_header
     assert data["status"] == "COMPLETED"
     assert data["progress_percentage"] == 100
     assert "durability_mode" in data
-    assert data["durability_mode"] in ("NATIVE_TRANSIENT", "DBOS_DURABLE")
+    assert data["durability_mode"] in ("NATIVE_TRANSIENT", "DBOS_DURABLE", "REDIS_WORKER")
+
+
+def test_redis_worker_cross_process_workflow_status_sync(monkeypatch, fake_redis) -> None:
+    """Web process must see worker process state updates stored in Redis instead of stale QUEUED."""
+    from ai.workflows import autonomous_task_workflow as wf_mod
+
+    task_id = str(uuid.uuid4())
+    input_data = AutonomousWorkflowInput(task_id=task_id, approved_plan_version=1, run_tests=False)
+
+    monkeypatch.setattr(wf_mod, "get_redis", lambda: fake_redis)
+    monkeypatch.setattr("app.workers.workflow_worker.is_workflow_worker_alive", lambda _r: True)
+    monkeypatch.setattr("app.workers.workflow_worker.enqueue_workflow_job", lambda _r, _p: 1)
+
+    res, is_new = wf_mod.submit_autonomous_workflow(input_data, background=True)
+    assert is_new is True
+    assert res.durability_mode == "REDIS_WORKER"
+    assert res.status == AutonomousWorkflowStatus.QUEUED
+
+    # Simulate a separate workflow_worker process finishing the job and persisting state to Redis
+    worker_done = AutonomousWorkflowResult(
+        workflow_id=res.workflow_id,
+        task_id=task_id,
+        status=AutonomousWorkflowStatus.COMPLETED,
+        completed_steps=["VALIDATE_APPROVAL", "EXECUTE_APPROVED_PLAN"],
+        durability_mode="REDIS_WORKER",
+        updated_at="2099-01-01T00:00:00+00:00",
+    )
+    wf_mod._persist_workflow_state_to_redis(worker_done)
+
+    # Web process queries state and gets COMPLETED (not stuck on local QUEUED)
+    fetched = wf_mod.get_workflow_state(task_id)
+    assert fetched is not None
+    assert fetched.status == AutonomousWorkflowStatus.COMPLETED
+    assert fetched.completed_steps == ["VALIDATE_APPROVAL", "EXECUTE_APPROVED_PLAN"]
+    assert wf_mod.get_active_workflow(task_id) is None
+
+    # RunnerClient propagates execute timeout_seconds > 60s to HTTP request timeout
+    from sandbox.runner_client import RunnerClient
+
+    captured_timeouts: list[float] = []
+    client_inst = RunnerClient(base_url="http://localhost:8080", auth_secret="secret", timeout=60.0)
+    try:
+        mock_resp = MagicMock()
+        mock_resp.raise_for_status.return_value = None
+        mock_resp.json.return_value = {
+            "success": True,
+            "command": "pytest",
+            "exit_code": 0,
+            "stdout": "1 passed",
+            "stderr": "",
+            "duration_ms": 100.0,
+        }
+
+        def fake_post(url, json=None, timeout=None):
+            captured_timeouts.append(timeout)
+            return mock_resp
+
+        monkeypatch.setattr(client_inst._client, "post", fake_post)
+        client_inst.execute("task-1", "pytest", timeout_seconds=120)
+        assert captured_timeouts and captured_timeouts[0] >= 130.0
+    finally:
+        client_inst.close()

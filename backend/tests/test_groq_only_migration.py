@@ -326,7 +326,7 @@ class TestGroqProviderAndGatewayOnly:
                 assert secret_stream_key not in str(exc_info.value)
                 assert auth_calls == 1
 
-        # 2. 429 with Retry-After honors sleep, rotates keys, and recovers on retry
+        # 2a. 429 rotates immediately onto healthy alternate key with zero sleep
         rl_attempts = 0
         seen_auth_headers: list[str] = []
 
@@ -376,8 +376,50 @@ class TestGroqProviderAndGatewayOnly:
                 ]
             assert "".join(c.delta for c in chunks) == "Recovered stream"
             assert rl_attempts == 2
-            assert sleep_calls == [pytest.approx(0.25)]
+            assert sleep_calls == []
             assert seen_auth_headers[0] != seen_auth_headers[1]
+
+        # 2b. Single-key 429 honors Retry-After sleep when no healthy alternate key remains
+        single_attempts = 0
+        single_sleep_calls: list[float] = []
+
+        def _single_rl_handler(request: httpx.Request) -> httpx.Response:
+            nonlocal single_attempts
+            single_attempts += 1
+            if single_attempts == 1:
+                return httpx.Response(
+                    429,
+                    headers={"Retry-After": "0.25"},
+                    text="Rate limited",
+                    request=request,
+                )
+            sse_body = b'data: {"choices":[{"delta":{"content":"OK"},"finish_reason":"stop"}]}\ndata: [DONE]\n'
+            return httpx.Response(
+                200,
+                headers={"Content-Type": "text/event-stream"},
+                content=sse_body,
+                request=request,
+            )
+
+        async def _record_single_sleep(delay: float) -> None:
+            single_sleep_calls.append(delay)
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(_single_rl_handler)) as single_client:
+            single_prov = GroqProvider(api_keys=["gsk_test_stream_rl_only"], client=single_client)
+            with patch("asyncio.sleep", side_effect=_record_single_sleep):
+                chunks = [
+                    c
+                    async for c in single_prov.generate_stream(
+                        LLMRequest.create(
+                            model="openai/gpt-oss-120b",
+                            messages=[Message.user("stream retry single key")],
+                            stream=True,
+                        )
+                    )
+                ]
+            assert "".join(c.delta for c in chunks) == "OK"
+            assert single_attempts == 2
+            assert single_sleep_calls == [pytest.approx(0.25)]
 
         # 3. 5xx exhaustion raises LLMUnavailableError with key redaction
         leak_key = "gsk_test_5xx_stream_secret_leak_999"

@@ -96,6 +96,7 @@ def serialize_chunks(chunks: list[CodeChunk]) -> str:
             "vector_similarity": float(c.vector_similarity) if c.vector_similarity is not None else None,
             "lexical_rank": float(c.lexical_rank) if c.lexical_rank is not None else None,
             "graph_score": float(c.graph_score) if c.graph_score is not None else None,
+            "importance_score": float(c.importance_score) if c.importance_score is not None else None,
         })
 
     payload = {
@@ -157,6 +158,7 @@ def deserialize_chunks(data: str) -> list[CodeChunk] | None:
                     vector_similarity=float(item["vector_similarity"]) if item.get("vector_similarity") is not None else None,
                     lexical_rank=float(item["lexical_rank"]) if item.get("lexical_rank") is not None else None,
                     graph_score=float(item["graph_score"]) if item.get("graph_score") is not None else None,
+                    importance_score=float(item["importance_score"]) if item.get("importance_score") is not None else None,
                 )
             )
         except (KeyError, ValueError, TypeError) as exc:

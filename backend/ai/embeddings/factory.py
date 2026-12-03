@@ -69,6 +69,7 @@ def create_embedding_provider(
     settings: Settings | None = None,
     *,
     api_keys: Sequence[str] | None = None,
+    redis: Any = None,
     rate_limiter: Any = None,
     client: httpx.AsyncClient | None = None,
 ) -> JinaEmbeddingProvider:
@@ -134,6 +135,7 @@ def create_embedding_provider(
         profile_version=profile_version,
         document_task_type=doc_task,
         query_task_type=query_task,
+        redis=redis,
         rate_limiter=rate_limiter,
         max_retry_delay=float(getattr(cfg, "embedding_max_retry_delay_seconds", 30.0)),
         circuit_failure_threshold=int(getattr(cfg, "embedding_circuit_failure_threshold", 5)),
@@ -158,6 +160,7 @@ def create_embedding_service(
     provider = create_embedding_provider(
         cfg,
         api_keys=api_keys,
+        redis=redis_client,
         rate_limiter=rate_limiter,
         client=client,
     )

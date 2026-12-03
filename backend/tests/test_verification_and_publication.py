@@ -1514,6 +1514,7 @@ class TestGitHubServiceWeek3:
             mock_client = MagicMock()
             mock_client.create_pull_request = AsyncMock(return_value=mock_raw_pr)
             mock_client_cls.return_value = mock_client
+            mock_client_cls.get_installation_token = AsyncMock(return_value="ghs_facade_token")
 
             pr_info = await service.create_pull_request(
                 owner="acme",
@@ -1523,6 +1524,7 @@ class TestGitHubServiceWeek3:
                 title="feat: JWT",
                 body="PR Body",
                 draft=True,
+                installation_id="12345",
             )
 
             assert isinstance(pr_info, PullRequestInfo)
@@ -1540,12 +1542,14 @@ class TestGitHubServiceWeek3:
             mock_client = MagicMock()
             mock_client.create_issue = AsyncMock(return_value=mock_issue)
             mock_client_cls.return_value = mock_client
+            mock_client_cls.get_installation_token = AsyncMock(return_value="ghs_facade_token")
 
             res = await service.create_issue_from_finding(
                 owner="acme",
                 repo="platform",
                 title="Missing validation",
                 body="SQL injection potential",
+                installation_id="12345",
             )
 
             assert res["number"] == 101

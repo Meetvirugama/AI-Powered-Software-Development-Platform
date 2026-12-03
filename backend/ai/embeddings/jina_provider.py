@@ -31,6 +31,8 @@ from typing import Any
 
 import httpx
 
+from ai.key_pool import RedisAPIKeyPool, key_id_for, parse_retry_after
+
 from .client import (
     AuthenticationError,
     CircuitState,
@@ -236,6 +238,8 @@ class JinaEmbeddingProvider(EmbeddingProvider):
         task_type: JinaTaskType | str | None = None,
         document_task_type: JinaTaskType | str = JinaTaskType.RETRIEVAL_PASSAGE,
         query_task_type: JinaTaskType | str = JinaTaskType.RETRIEVAL_QUERY,
+        redis: Any = None,
+        key_pool: RedisAPIKeyPool | None = None,
         rate_limiter: Any = None,
         acquire_fn: Callable[[str], Any] | None = None,
         circuit_breaker: EmbeddingCircuitBreaker | None = None,
@@ -293,7 +297,11 @@ class JinaEmbeddingProvider(EmbeddingProvider):
         clean_profile_ver = (profile_version or "").strip() or _DEFAULT_PROFILE_VERSION
 
         self._api_keys = valid_keys
-        self._key_index: int = 0
+        self._key_pool = key_pool or RedisAPIKeyPool(
+            provider="jina_embeddings",
+            api_keys=self._api_keys,
+            redis=redis,
+        )
         self._key_cooldowns: dict[str, float] = {}
         self._model = clean_model
         self._dimensions = dimensions
@@ -364,6 +372,14 @@ class JinaEmbeddingProvider(EmbeddingProvider):
             "last_batch_attempts": self._last_batch_attempts,
         }
 
+    def reset_metrics(self) -> None:
+        """Reset cumulative provider request, retry, and failure counters."""
+        self._total_requests = 0
+        self._total_retries = 0
+        self._total_failures = 0
+        self._total_rate_limit_hits = 0
+        self._last_batch_attempts = 0
+
     @property
     def embedding_dimensions(self) -> int:
         return self._dimensions
@@ -406,29 +422,12 @@ class JinaEmbeddingProvider(EmbeddingProvider):
         return self._client
 
     def _next_key(self) -> str:
-        """Select next available key round-robin, skipping keys currently in cooldown when possible."""
-        total = len(self._api_keys)
-        now = time.monotonic()
-        best_idx = self._key_index % total
-        best_cooldown = self._key_cooldowns.get(self._api_keys[best_idx], 0.0)
-
-        for offset in range(total):
-            idx = (self._key_index + offset) % total
-            candidate = self._api_keys[idx]
-            cooldown_until = self._key_cooldowns.get(candidate, 0.0)
-            if cooldown_until <= now:
-                self._key_index = (idx + 1) % total
-                return candidate
-            if cooldown_until < best_cooldown:
-                best_cooldown = cooldown_until
-                best_idx = idx
-
-        self._key_index = (best_idx + 1) % total
-        return self._api_keys[best_idx]
+        """Select next available key round-robin using the shared key pool."""
+        return self._key_pool.acquire_sync()
 
     def _has_non_cooled_alternate_key(self, current_key: str) -> bool:
         now = time.monotonic()
-        return any(
+        return self._key_pool.has_untried_healthy_key({current_key}) or any(
             k != current_key and self._key_cooldowns.get(k, 0.0) <= now for k in self._api_keys
         )
 
@@ -663,6 +662,8 @@ class JinaEmbeddingProvider(EmbeddingProvider):
         )
 
         last_error: EmbeddingError | None = None
+        max_attempts = self._key_pool.max_attempts(self._max_retries)
+        tried_keys: set[str] = set()
         last_status_code: int | None = None
         last_key_masked = "none"
         last_attempt = 0
@@ -677,7 +678,8 @@ class JinaEmbeddingProvider(EmbeddingProvider):
                     last_status_code = rl_exc.status_code
                     break
 
-                api_key = self._next_key()
+                api_key = await self._key_pool.acquire(exclude=tried_keys)
+                tried_keys.add(api_key)
                 last_key_masked = _mask_key(api_key)
                 headers = {
                     "Authorization": f"Bearer {api_key}",
@@ -765,6 +767,9 @@ class JinaEmbeddingProvider(EmbeddingProvider):
                     if response.status_code == 429:
                         self._total_rate_limit_hits += 1
                         retry_after = _parse_retry_after(getattr(response, "headers", None))
+                        if retry_after is None:
+                            parsed_ra = parse_retry_after(getattr(response, "headers", None), default=0.0)
+                            retry_after = parsed_ra if parsed_ra > 0 else None
                         last_error = RateLimitError(
                             "Jina embedding rate limit exceeded (HTTP 429).",
                             retry_after=retry_after,
@@ -779,10 +784,23 @@ class JinaEmbeddingProvider(EmbeddingProvider):
                             if attempt < max_attempts
                             else 0.0
                         )
-                        self._mark_key_cooldown(
-                            api_key,
-                            max(retry_delay_s, self._key_cooldown_seconds),
-                        )
+                        cooldown = max(retry_after or 0.0, retry_delay_s, self._key_cooldown_seconds)
+                        await self._key_pool.mark_rate_limited(api_key, cooldown_seconds=cooldown)
+                        if attempt < max_attempts and self._key_pool.has_untried_healthy_key(tried_keys):
+                            logger.warning(
+                                "jina_embedding_rate_limit_rotating_key",
+                                extra=self._log_payload(
+                                    attempt=attempt,
+                                    max_attempts=max_attempts,
+                                    batch_size=batch_size,
+                                    retry_delay_s=0.0,
+                                    status_code=429,
+                                    key_masked=key_id_for(api_key),
+                                    circuit_state=self._circuit_breaker.state.value,
+                                    final_failure_reason=None,
+                                ),
+                            )
+                            continue
                         if attempt < max_attempts:
                             logger.warning(
                                 "jina_embedding_retry",
@@ -801,48 +819,8 @@ class JinaEmbeddingProvider(EmbeddingProvider):
                                 await asyncio.sleep(retry_delay_s)
                         continue
 
-                    if (
-                        response.status_code == 403
-                        and self._has_non_cooled_alternate_key(api_key)
-                        and attempt < max_attempts
-                    ):
-                        self._mark_key_cooldown(api_key, max(self._key_cooldown_seconds, 60.0))
-                        safe_body = _redact_secrets(
-                            str(getattr(response, "text", ""))[:200],
-                            self._api_keys,
-                            api_key,
-                        )
-                        last_error = AuthenticationError(
-                            f"Jina authentication failed (HTTP 403): {safe_body}",
-                            status_code=403,
-                            provider=self.provider_name,
-                        )
-                        retry_delay_s = self._compute_retry_delay(
-                            attempt=attempt,
-                            retry_after=None,
-                            job_deadline=job_deadline,
-                        )
-                        logger.warning(
-                            "jina_embedding_retry",
-                            extra=self._log_payload(
-                                attempt=attempt,
-                                max_attempts=max_attempts,
-                                batch_size=batch_size,
-                                retry_delay_s=retry_delay_s,
-                                status_code=403,
-                                key_masked=last_key_masked,
-                                circuit_state=self._circuit_breaker.state.value,
-                                final_failure_reason=None,
-                            ),
-                        )
-                        if retry_delay_s > 0:
-                            await asyncio.sleep(retry_delay_s)
-                        continue
-
                     if response.status_code in {401, 403}:
-                        self._total_failures += 1
-                        if is_probe:
-                            self._circuit_breaker.release_probe()
+                        await self._key_pool.mark_invalid(api_key)
                         safe_body = _redact_secrets(
                             str(getattr(response, "text", ""))[:200],
                             self._api_keys,
@@ -851,6 +829,29 @@ class JinaEmbeddingProvider(EmbeddingProvider):
                         err_msg = (
                             f"Jina authentication failed (HTTP {response.status_code}): {safe_body}"
                         )
+                        last_error = AuthenticationError(
+                            err_msg,
+                            status_code=response.status_code,
+                            provider=self.provider_name,
+                        )
+                        if attempt < max_attempts and self._key_pool.has_untried_healthy_key(tried_keys):
+                            logger.warning(
+                                "jina_embedding_retry",
+                                extra=self._log_payload(
+                                    attempt=attempt,
+                                    max_attempts=max_attempts,
+                                    batch_size=batch_size,
+                                    retry_delay_s=0.0,
+                                    status_code=response.status_code,
+                                    key_masked=last_key_masked,
+                                    circuit_state=self._circuit_breaker.state.value,
+                                    final_failure_reason=None,
+                                ),
+                            )
+                            continue
+                        self._total_failures += 1
+                        if is_probe:
+                            self._circuit_breaker.release_probe()
                         logger.error(
                             "jina_embedding_failed",
                             extra=self._log_payload(
@@ -864,11 +865,7 @@ class JinaEmbeddingProvider(EmbeddingProvider):
                                 final_failure_reason=err_msg,
                             ),
                         )
-                        raise AuthenticationError(
-                            err_msg,
-                            status_code=response.status_code,
-                            provider=self.provider_name,
-                        )
+                        raise last_error
 
                     if response.status_code in _RETRYABLE_STATUS_CODES:
                         safe_body = _redact_secrets(

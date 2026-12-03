@@ -89,16 +89,26 @@ class EmbeddingService:
             "dedup_reused": 0,
             "duration_ms": 0.0,
         }
+        self._provider_metrics_baseline: dict[str, int] = self._snapshot_provider_metrics()
+
+    def _snapshot_provider_metrics(self) -> dict[str, int]:
+        prov_metrics = getattr(self._provider, "metrics", None)
+        if not isinstance(prov_metrics, dict):
+            return {}
+        return {
+            k: int(prov_metrics[k])
+            for k in ("requests", "retries", "failures", "rate_limit_hits")
+            if isinstance(prov_metrics.get(k), int)
+        }
 
     @property
     def metrics(self) -> dict[str, Any]:
         """Return cumulative embedding service performance and batching metrics."""
-        prov_metrics = getattr(self._provider, "metrics", None)
+        prov_metrics = self._snapshot_provider_metrics()
         merged = dict(self._metrics)
-        if isinstance(prov_metrics, dict):
-            for k in ("requests", "retries", "failures", "rate_limit_hits"):
-                if isinstance(prov_metrics.get(k), int):
-                    merged[k] = max(int(merged.get(k, 0)), prov_metrics[k])
+        for k, curr_val in prov_metrics.items():
+            delta = max(0, curr_val - self._provider_metrics_baseline.get(k, 0))
+            merged[k] = max(int(merged.get(k, 0)), delta)
         return merged
 
     def reset_metrics(self) -> None:
@@ -114,6 +124,10 @@ class EmbeddingService:
             "dedup_reused": 0,
             "duration_ms": 0.0,
         }
+        reset_fn = getattr(self._provider, "reset_metrics", None)
+        if callable(reset_fn):
+            reset_fn()
+        self._provider_metrics_baseline = self._snapshot_provider_metrics()
 
     # ------------------------------------------------------------------
     # Properties
@@ -565,7 +579,7 @@ class CachedEmbeddingService(EmbeddingService):
             cand_keys = list(l2_candidates.keys())
             bulk_values: list[Any] | None = None
             mget_fn = getattr(self._redis, "mget", None)
-            if callable(mget_fn) and type(mget_fn).__name__ not in {"AsyncMock", "MagicMock"}:
+            if callable(mget_fn):
                 try:
                     raw_bulk = mget_fn(cand_keys)
                     if asyncio.iscoroutine(raw_bulk):
@@ -630,18 +644,21 @@ class CachedEmbeddingService(EmbeddingService):
         if self._redis is None or not keys:
             return
         pipe_fn = getattr(self._redis, "pipeline", None)
-        if callable(pipe_fn) and type(pipe_fn).__name__ not in {"AsyncMock", "MagicMock"}:
+        if callable(pipe_fn):
             try:
                 pipe = pipe_fn(transaction=False)
-                if callable(getattr(pipe, "setex", None)) and callable(
-                    getattr(pipe, "execute", None)
-                ):
+                if asyncio.iscoroutine(pipe):
+                    pipe.close()
+                elif callable(getattr(pipe, "setex", None)) and callable(getattr(pipe, "execute", None)):
                     for m_key, vec in zip(keys, vectors):
-                        pipe.setex(m_key, self._ttl_seconds, json.dumps(vec))
+                        queued = pipe.setex(m_key, self._ttl_seconds, json.dumps(vec))
+                        if asyncio.iscoroutine(queued):
+                            queued.close()
                     res = pipe.execute()
                     if asyncio.iscoroutine(res):
-                        await res
-                    return
+                        res = await res
+                    if isinstance(res, (list, tuple)) and len(res) == len(keys):
+                        return
             except Exception as exc:
                 logger.debug("embedding_doc_pipeline_write_failed", extra={"error": str(exc)})
         for m_key, vec in zip(keys, vectors):

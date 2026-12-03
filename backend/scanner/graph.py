@@ -30,7 +30,7 @@ _IGNORED_CALL_KEYWORDS: set[str] = {
     "if", "for", "while", "switch", "catch", "return", "sizeof", "typeof",
     "print", "len", "range", "str", "int", "float", "bool", "list", "dict",
     "set", "tuple", "super", "isinstance", "getattr", "setattr", "hasattr",
-    "min", "max", "sum", " abs", "sorted", "enumerate", "zip", "map", "filter",
+    "min", "max", "sum", "abs", "sorted", "enumerate", "zip", "map", "filter",
     "open", "Exception", "ValueError", "TypeError", "RuntimeError", "KeyError",
 }
 

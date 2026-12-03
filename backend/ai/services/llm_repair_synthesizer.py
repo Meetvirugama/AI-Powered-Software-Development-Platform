@@ -22,10 +22,8 @@ Responsibilities:
 from __future__ import annotations
 
 import difflib
-import json
 import logging
 from pathlib import Path
-import time
 from collections.abc import Sequence
 from typing import Any
 
@@ -267,6 +265,28 @@ class LLMRepairSynthesizer:
     # -----------------------------------------------------------------------
 
     @staticmethod
+    def extract_line_window(
+        content: str,
+        target_line: int | None,
+        radius: int = 25,
+    ) -> str:
+        """Extract a numbered +-radius line window centered around target_line."""
+        if not content or not target_line or target_line < 1:
+            return ""
+        lines = content.splitlines()
+        if not lines:
+            return ""
+        clamped = min(target_line, len(lines))
+        start_idx = max(0, clamped - 1 - radius)
+        end_idx = min(len(lines), clamped + radius)
+        formatted = []
+        for idx in range(start_idx, end_idx):
+            lineno = idx + 1
+            marker = ">>>" if lineno == target_line else "   "
+            formatted.append(f"{marker} {lineno:4d} | {lines[idx]}")
+        return "\n".join(formatted)
+
+    @staticmethod
     def generate_unified_diff(file_path: str, original_content: str, patched_content: str) -> str:
         """Generate standard unified diff between original and patched contents."""
         orig_lines = original_content.splitlines(keepends=True)
@@ -312,7 +332,8 @@ class LLMRepairSynthesizer:
         forbidden_files: Sequence[str] | None = None,
         allow_test_edits: bool = False,
         task_description: str | None = None,
-    ) -> RepairPatchPayload:
+        memory_hints: Sequence[str] | None = None,
+    ) -> RepairPatchPayload | None:
         """Synthesize targeted repair patch payload synchronously."""
         wm = workspace_manager or self.workspace_manager
 
@@ -368,6 +389,7 @@ class LLMRepairSynthesizer:
                                 forbidden_files=forbidden_files,
                                 allow_test_edits=allow_test_edits,
                                 task_description=task_description,
+                                memory_hints=memory_hints,
                             ),
                         ).result()
                 else:
@@ -383,6 +405,7 @@ class LLMRepairSynthesizer:
                             forbidden_files=forbidden_files,
                             allow_test_edits=allow_test_edits,
                             task_description=task_description,
+                            memory_hints=memory_hints,
                         )
                     )
             except Exception as exc:  # noqa: BLE001
@@ -415,7 +438,8 @@ class LLMRepairSynthesizer:
         forbidden_files: Sequence[str] | None = None,
         allow_test_edits: bool = False,
         task_description: str | None = None,
-    ) -> RepairPatchPayload:
+        memory_hints: Sequence[str] | None = None,
+    ) -> RepairPatchPayload | None:
         """Synthesize targeted repair patch payload asynchronously using LLMGateway."""
         wm = workspace_manager or self.workspace_manager
         target_file, target_line = self.identify_target_file_and_line(
@@ -460,6 +484,22 @@ class LLMRepairSynthesizer:
                         "Given diagnosed failures and Reflexion memory, output targeted SEARCH/REPLACE edits in JSON format."
                     )
 
+                line_window = self.extract_line_window(existing_content, target_line, radius=25)
+                window_section = (
+                    f"### FOCUSED ROOT-CAUSE CONTEXT WINDOW (±25 lines around {target_file}:{target_line}):\n"
+                    f"```\n{line_window}\n```\n\n"
+                    if line_window
+                    else ""
+                )
+                clean_hints = [redact(str(h).strip()) for h in (memory_hints or []) if str(h).strip()]
+                memory_section = (
+                    "### PROJECT MEMORY & PAST LESSONS:\n"
+                    + "\n".join(f"- {hint}" for hint in clean_hints[:8])
+                    + "\n\n"
+                    if clean_hints
+                    else ""
+                )
+
                 user_prompt = (
                     f"DIAGNOSED FAILURE:\n"
                     f"- Failure Classification: {classification}\n"
@@ -469,6 +509,8 @@ class LLMRepairSynthesizer:
                     f"- Error Type: {error_type}\n"
                     f"- Error Message: {error_msg}\n"
                     f"- Traceback Snippet:\n{snippet}\n\n"
+                    f"{window_section}"
+                    f"{memory_section}"
                     f"{reflexion_text}\n\n"
                     f"CURRENT CONTENT OF {target_file}:\n"
                     f"```\n{existing_content[:8000]}\n```\n\n"
@@ -603,83 +645,47 @@ class LLMRepairSynthesizer:
         classification: FailureClassification,
         previous_hashes: Sequence[str] | None,
         allow_test_edits: bool,
-    ) -> RepairPatchPayload:
-        """Synthesize a robust, targeted code patch without dummy handler placeholder stubs."""
+    ) -> RepairPatchPayload | None:
+        """Synthesize strictly mechanical targeted repairs without emitting stub code or fake comments."""
         norm_path = _to_repo_relative_path(target_file)
+        effective_line = target_line or (primary_failure.line_number if primary_failure else None) or 1
         explanation = (
             f"Automated repair attempt {attempt_number}: address {classification} "
-            f"in {norm_path} line {target_line or 1}"
+            f"in {norm_path} line {effective_line}"
         )
 
         if not existing_content.strip():
-            if norm_path.endswith(".py"):
-                body_variant = "True" if attempt_number == 1 else f"attempt_{attempt_number}_ok"
-                patched_content = (
-                    f'"""Auto-repaired module: {norm_path}."""\n\n'
-                    f"def handler():\n"
-                    f"    return {body_variant!r}\n\n"
-                    f"def execute_task():\n"
-                    f"    return {body_variant!r}\n"
-                )
-            elif norm_path.endswith(".json"):
-                patched_content = json.dumps(
-                    {"status": "repaired", "attempt": attempt_number, "valid": True},
-                    indent=2,
-                )
-            else:
-                patched_content = f"# Repaired content for {norm_path} (attempt {attempt_number})\n"
-
-            diff_text = self.generate_unified_diff(norm_path, existing_content, patched_content)
-            return RepairPatchPayload(
-                task_id=task_id,
-                attempt_number=attempt_number,
-                diff=diff_text,
-                explanation=explanation,
-                target_files=[norm_path],
-                previous_patch_hashes=list(previous_hashes or []),
-            )
+            logger.info("llm_repair_deterministic_skipped_empty_file", extra={"file": norm_path})
+            return None
 
         lines = existing_content.splitlines(keepends=True)
-        idx = max(0, min((target_line or 1) - 1, len(lines) - 1))
+        idx = max(0, min(effective_line - 1, len(lines) - 1))
         orig_line = lines[idx] if lines else ""
-        variation_tag = f"# repair-attempt-{attempt_number}"
+        patched_content: str | None = None
 
         if primary_failure and primary_failure.category == "SYNTAX_ERROR":
-            patched_lines = list(lines)
             if not orig_line.strip().endswith((":", ")", "]", "}")) and any(
                 kw in orig_line for kw in ("def ", "class ", "if ", "for ", "while ")
             ):
-                patched_lines[idx] = orig_line.rstrip() + f":  {variation_tag}\n"
-            else:
-                patched_lines[idx] = f"    pass  {variation_tag}\n"
-            patched_content = "".join(patched_lines)
-
-        elif any(
-            pat in orig_line
-            for pat in ("return False", "return None", "raise NotImplementedError", "pass")
-        ):
+                patched_lines = list(lines)
+                patched_lines[idx] = orig_line.rstrip() + ":\n"
+                patched_content = "".join(patched_lines)
+        elif any(pat in orig_line for pat in ("return False", "return None", "raise NotImplementedError")):
             patched_lines = list(lines)
             indent = " " * (len(orig_line) - len(orig_line.lstrip()))
-            val = "True" if attempt_number == 1 else f"True  {variation_tag}"
-            patched_lines[idx] = f"{indent}return {val}\n"
+            patched_lines[idx] = f"{indent}return True\n"
             patched_content = "".join(patched_lines)
 
-        else:
-            patched_lines = list(lines)
-            indent = " " * (len(orig_line) - len(orig_line.lstrip())) if orig_line else "    "
-            comment_line = f"{indent}{variation_tag}\n"
-            if orig_line.strip():
-                patched_lines[idx] = comment_line + orig_line
-            else:
-                patched_lines[idx] = comment_line
-            patched_content = "".join(patched_lines)
+        if patched_content is None:
+            logger.info("llm_repair_deterministic_no_mechanical_fix", extra={"file": norm_path})
+            return None
 
         diff_text = self.generate_unified_diff(norm_path, existing_content, patched_content)
         p_hash = compute_normalized_patch_hash(diff_text)
 
         if previous_hashes and p_hash in previous_hashes:
-            patched_content += f"\n# salt-{attempt_number}-{int(time.time())}\n"
-            diff_text = self.generate_unified_diff(norm_path, existing_content, patched_content)
+            logger.info("llm_repair_deterministic_repeat_skipped", extra={"file": norm_path, "hash": p_hash})
+            return None
 
         return RepairPatchPayload(
             task_id=task_id,

@@ -251,3 +251,110 @@ def test_destroy_workspace_containment_safety(tmp_path):
     l_backend.destroy_workspace("task-l-1")
     assert tmp_path.exists()
     assert not ws_2.exists()
+
+
+def test_container_backend_fails_closed_when_gvisor_missing_in_production(tmp_path, monkeypatch):
+    """P0.2: Production ContainerBackend with use_gvisor=True must fail closed if runsc is unavailable."""
+    from sandbox.exceptions import SandboxSecurityError
+
+    monkeypatch.setattr("sandbox.container_backend.settings.app_env", "production", raising=False)
+    monkeypatch.setattr("sandbox.container_backend.shutil.which", lambda _name: None)
+    with patch("sandbox.container_backend.subprocess.run", return_value=MagicMock(returncode=0, stdout="{}")):
+        with pytest.raises(SandboxSecurityError):
+            backend = ContainerBackend(base_workspaces_dir=tmp_path, use_gvisor=True)
+            backend.create_workspace("task-prod-no-runsc")
+            backend.execute(task_id="task-prod-no-runsc", command="pytest", arguments=["-q"])
+
+
+def test_container_backend_strict_env_allowlist_drops_unlisted_vars(tmp_path, monkeypatch):
+    """P0.2: ContainerBackend must apply strict custom_env allowlist matching WorkspaceCommandRunner."""
+    monkeypatch.setattr("sandbox.container_backend.settings.sandbox_use_gvisor", False, raising=False)
+    backend = ContainerBackend(base_workspaces_dir=tmp_path, use_gvisor=False)
+    backend.create_workspace("task-env-allow")
+
+    captured_cmds = []
+
+    def mock_popen(cmd, **kwargs):
+        captured_cmds.append(cmd)
+        mock_proc = MagicMock()
+        mock_proc.returncode = 0
+        mock_proc.stdout = MagicMock()
+        mock_proc.stdout.read.side_effect = [b"ok\n", b""]
+        mock_proc.stderr = MagicMock()
+        mock_proc.stderr.read.side_effect = [b""]
+        mock_proc.wait.return_value = 0
+        return mock_proc
+
+    with patch("sandbox.container_backend.subprocess.Popen", side_effect=mock_popen):
+        backend.execute(
+            task_id="task-env-allow",
+            command="pytest",
+            arguments=["-q"],
+            custom_env={
+                "MY_SECRET_TOKEN": "mock-top-secret-fixture",
+                "RANDOM_UNLISTED_VAR": "should-not-leak",
+                "NODE_ENV": "test",
+                "LANG": "C.UTF-8",
+            },
+        )
+
+    cmd = captured_cmds[0]
+    env_args = {
+        cmd[i + 1].split("=", 1)[0]: cmd[i + 1].split("=", 1)[1]
+        for i in range(len(cmd) - 1)
+        if cmd[i] == "-e" and "=" in cmd[i + 1]
+    }
+    assert env_args.get("NODE_ENV") == "test"
+    assert env_args.get("LANG") == "C.UTF-8"
+    assert "MY_SECRET_TOKEN" not in env_args
+    assert "RANDOM_UNLISTED_VAR" not in env_args
+
+
+def test_container_backend_skips_ro_mount_for_git_worktree_pointer_file(tmp_path, monkeypatch):
+    """P0.2: Worktree .git pointer files must not be mounted :ro over /workspace/.git."""
+    monkeypatch.setattr("sandbox.container_backend.settings.sandbox_use_gvisor", False, raising=False)
+    backend = ContainerBackend(base_workspaces_dir=tmp_path, use_gvisor=False)
+    ws = backend.create_workspace("task-worktree")
+    (ws / ".git").write_text("gitdir: /repo/.git/worktrees/task-worktree\n", encoding="utf-8")
+
+    captured_cmds = []
+
+    def mock_popen(cmd, **kwargs):
+        captured_cmds.append(cmd)
+        mock_proc = MagicMock()
+        mock_proc.returncode = 0
+        mock_proc.stdout = MagicMock()
+        mock_proc.stdout.read.side_effect = [b"ok\n", b""]
+        mock_proc.stderr = MagicMock()
+        mock_proc.stderr.read.side_effect = [b""]
+        mock_proc.wait.return_value = 0
+        return mock_proc
+
+    with patch("sandbox.container_backend.subprocess.Popen", side_effect=mock_popen):
+        backend.execute(task_id="task-worktree", command="pytest", arguments=["-q"])
+
+    assert not any(":/workspace/.git:ro" in part for part in captured_cmds[0])
+
+
+def test_execute_raw_command_rejects_non_git_commands(tmp_path):
+    """P0.2: execute_raw_command must block arbitrary non-git binaries."""
+    from sandbox.command_runner import WorkspaceCommandRunner
+    from sandbox.exceptions import WorkspacePolicyViolationError
+
+    runner = WorkspaceCommandRunner()
+    with pytest.raises(WorkspacePolicyViolationError):
+        runner.execute_raw_command(["sh", "-c", "echo pwned"], cwd=tmp_path)
+
+
+def test_execute_raw_command_rejects_disallowed_git_subcommands_and_flags(tmp_path):
+    """execute_raw_command must fail closed on unsafe git subcommands and execution flags."""
+    from sandbox.command_runner import WorkspaceCommandRunner
+    from sandbox.exceptions import WorkspacePolicyViolationError
+
+    runner = WorkspaceCommandRunner()
+    with pytest.raises(WorkspacePolicyViolationError):
+        runner.execute_raw_command(["git", "push", "origin", "main"], cwd=tmp_path)
+    with pytest.raises(WorkspacePolicyViolationError):
+        runner.execute_raw_command(["git", "-c", "core.fsmonitor=evil", "status"], cwd=tmp_path)
+    with pytest.raises(WorkspacePolicyViolationError):
+        runner.execute_raw_command(["git", "fetch", "--upload-pack=evil", "origin"], cwd=tmp_path)

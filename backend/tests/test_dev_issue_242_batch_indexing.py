@@ -27,7 +27,7 @@ from app.models.repository import Repository
 from app.models.repository_file import RepositoryFile
 from app.repositories.chunk_repository import ChunkRepository
 from app.repositories.code_symbol_repository import CodeSymbolRepository
-from indexer.incremental import IncrementalIndexer
+from indexer.incremental import IncrementalIndexer, IndexingError
 from scanner.symbols import FileInfo, Symbol
 
 
@@ -327,4 +327,138 @@ async def test_chunk_repository_create_batch(memory_db: Session):
         {"rid": repo_id},
     ).scalar()
     assert rows == 30
+
+
+@pytest.mark.asyncio
+async def test_indexer_30_files_single_embed_documents_call(memory_db: Session, tmp_path: Path):
+    """30 files within default file_batch_size=30 coalesce into a single embed_documents call."""
+    repo_id = uuid4()
+    memory_db.execute(
+        text(
+            "INSERT INTO repositories (id, name, owner, default_branch, sync_status) "
+            "VALUES (:id, 'batch30-repo', 'platform', 'main', 'PENDING')"
+        ),
+        {"id": repo_id.hex},
+    )
+    memory_db.commit()
+
+    scanned: list[FileInfo] = []
+    for idx in range(30):
+        rel = f"mod_{idx:02d}.py"
+        fp = tmp_path / rel
+        fp.write_text(f"def fn_{idx}():\n    return {idx}\n", encoding="utf-8")
+        scanned.append(FileInfo(path=rel, size_bytes=fp.stat().st_size, language="Python", is_binary=False))
+
+    class SpyEmbeddingService(FakeEmbeddingService):
+        def __init__(self) -> None:
+            super().__init__()
+            self.calls: list[list[str]] = []
+
+        async def embed_documents(self, texts: list[str]) -> list[list[float]]:
+            self.calls.append(list(texts))
+            return await super().embed_documents(texts)
+
+    spy_emb = SpyEmbeddingService()
+    indexer = IncrementalIndexer(db_session=memory_db, embedding_service=spy_emb)
+    stats = await indexer.sync(repo_id, scanned, root_path=str(tmp_path))
+
+    assert stats["indexed"] == 30
+    assert len(spy_emb.calls) == 1
+    assert len(spy_emb.calls[0]) == 30
+
+
+@pytest.mark.asyncio
+async def test_indexer_commits_per_batch_across_multiple_batches(
+    memory_db: Session, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Multiple file batches commit incrementally after each batch rather than one giant commit."""
+    repo_id = uuid4()
+    memory_db.execute(
+        text(
+            "INSERT INTO repositories (id, name, owner, default_branch, sync_status) "
+            "VALUES (:id, 'per-batch-commit-repo', 'platform', 'main', 'PENDING')"
+        ),
+        {"id": repo_id.hex},
+    )
+    memory_db.commit()
+
+    scanned: list[FileInfo] = []
+    for idx in range(5):
+        rel = f"file_{idx}.py"
+        fp = tmp_path / rel
+        fp.write_text(f"def helper_{idx}():\n    return {idx}\n", encoding="utf-8")
+        scanned.append(FileInfo(path=rel, size_bytes=fp.stat().st_size, language="Python", is_binary=False))
+
+    indexer = IncrementalIndexer(db_session=memory_db, embedding_service=FakeEmbeddingService(), file_batch_size=2)
+
+    commit_counts: list[int] = []
+    orig_commit = indexer._commit
+
+    async def _counting_commit(*args, **kwargs):
+        persisted = memory_db.execute(
+            text("SELECT count(*) FROM repository_files WHERE repository_id = :rid"),
+            {"rid": repo_id.hex},
+        ).scalar()
+        commit_counts.append(int(persisted or 0))
+        return await orig_commit(*args, **kwargs)
+
+    monkeypatch.setattr(indexer, "_commit", _counting_commit)
+    stats = await indexer.sync(repo_id, scanned, root_path=str(tmp_path))
+
+    assert stats["indexed"] == 5
+    # 5 files with batch_size=2 -> 3 batches: batch 0 (2 files), batch 1 (4 files), final (5 files)
+    assert len(commit_counts) >= 3
+    assert commit_counts[0] == 2
+    assert commit_counts[1] == 4
+    assert commit_counts[-1] == 5
+
+
+@pytest.mark.asyncio
+async def test_indexer_failed_embedding_isolates_bad_file_without_corrupting_valid_files(
+    memory_db: Session, tmp_path: Path
+):
+    """When batch embedding fails, fallback isolates the failing file so valid files still persist cleanly."""
+    repo_id = uuid4()
+    memory_db.execute(
+        text(
+            "INSERT INTO repositories (id, name, owner, default_branch, sync_status) "
+            "VALUES (:id, 'partial-fail-repo', 'platform', 'main', 'PENDING')"
+        ),
+        {"id": repo_id.hex},
+    )
+    memory_db.commit()
+
+    good_fp = tmp_path / "good.py"
+    good_fp.write_text("def good_fn():\n    return 1\n", encoding="utf-8")
+    bad_fp = tmp_path / "bad.py"
+    bad_fp.write_text("def poison_token_fn():\n    return 2\n", encoding="utf-8")
+
+    scanned = [
+        FileInfo(path="good.py", size_bytes=good_fp.stat().st_size, language="Python", is_binary=False),
+        FileInfo(path="bad.py", size_bytes=bad_fp.stat().st_size, language="Python", is_binary=False),
+    ]
+
+    class PartialFailingEmbeddingService(FakeEmbeddingService):
+        async def embed_documents(self, texts: list[str]) -> list[list[float]]:
+            if any("poison_token_fn" in t for t in texts):
+                raise RuntimeError("Simulated embedding provider failure")
+            return await super().embed_documents(texts)
+
+    indexer = IncrementalIndexer(db_session=memory_db, embedding_service=PartialFailingEmbeddingService())
+    with pytest.raises(IndexingError) as exc_info:
+        await indexer.sync(repo_id, scanned, root_path=str(tmp_path))
+
+    stats = exc_info.value.stats
+    assert stats["indexed"] == 1
+    assert stats["files_failed"] == 1
+    assert stats["embedding_failed"] == 1
+
+    persisted_paths = [
+        row[0]
+        for row in memory_db.execute(
+            text("SELECT path FROM repository_files WHERE repository_id = :rid"),
+            {"rid": repo_id.hex},
+        ).fetchall()
+    ]
+    assert persisted_paths == ["good.py"]
 

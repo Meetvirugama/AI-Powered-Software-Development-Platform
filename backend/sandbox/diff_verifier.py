@@ -672,21 +672,29 @@ class WorkspaceDiffVerifier:
         except Exception as exc:
             logger.debug("Failed updating .git/info/exclude in workspace: %s", exc)
 
-        # Include untracked files in diff via intent-to-add
+        # Discover untracked files read-only (never mutate .git/index via `git add -N`)
+        untracked_files: list[str] = []
         try:
-            subprocess.run(
-                ["git", "-C", str(workspace_path), "add", "-N", "."],
+            ls_proc = subprocess.run(
+                ["git", "-C", str(workspace_path), "ls-files", "--others", "--exclude-standard", "-z"],
                 capture_output=True,
                 check=False,
                 timeout=10,
             )
+            if ls_proc.returncode == 0 and ls_proc.stdout:
+                untracked_files = [
+                    entry.decode("utf-8", errors="replace")
+                    for entry in ls_proc.stdout.split(b"\x00")
+                    if entry
+                ]
         except Exception as exc:
-            logger.debug("Failed git add -N in workspace: %s", exc)
+            logger.debug("Failed listing untracked files in workspace: %s", exc)
 
         git_diff = ["git", "-C", str(workspace_path), "diff", "--full-index", "--no-ext-diff", "--no-textconv", "--no-renames"]
         candidate_cmds = [git_diff + [revision, "--", "."] for revision in (base_revision, "HEAD", "--cached")]
 
         total_bytes = 0
+        truncated = False
 
         for cmd in candidate_cmds:
             proc: subprocess.Popen[str] | None = None
@@ -727,12 +735,13 @@ class WorkspaceDiffVerifier:
                         except subprocess.TimeoutExpired:
                             proc.kill()
                         yield DIFF_TRUNCATION_MARKER
+                        truncated = True
                         return
                     total_bytes += line_len
                     yield line
 
-                # Successful stream from this command, break candidate loop
-                return
+                # Successful stream from first matching candidate command; proceed to untracked files
+                break
             except Exception as exc:
                 logger.debug("Candidate git diff command failed: %s", exc)
             finally:
@@ -750,6 +759,67 @@ class WorkspaceDiffVerifier:
                         proc.stdout.close()
                     if proc.stderr:
                         proc.stderr.close()
+
+        # Stream read-only unified diffs for untracked files without modifying .git/index
+        if not truncated:
+            for rel_path in untracked_files:
+                proc_u: subprocess.Popen[str] | None = None
+                try:
+                    proc_u = subprocess.Popen(
+                        [
+                            "git",
+                            "diff",
+                            "--no-index",
+                            "--full-index",
+                            "--no-ext-diff",
+                            "--no-textconv",
+                            "--",
+                            "/dev/null",
+                            rel_path,
+                        ],
+                        cwd=str(workspace_path),
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                        text=True,
+                        errors="replace",
+                        bufsize=1,
+                    )
+                    if proc_u.stdout is None:
+                        continue
+                    for line in proc_u.stdout:
+                        line_len = len(line.encode("utf-8", errors="replace"))
+                        if total_bytes + line_len > limit:
+                            logger.warning(
+                                "Git diff exceeded stream memory limit (%d bytes); truncating and killing subprocess.",
+                                limit,
+                            )
+                            proc_u.terminate()
+                            try:
+                                proc_u.wait(timeout=2)
+                            except subprocess.TimeoutExpired:
+                                proc_u.kill()
+                            yield DIFF_TRUNCATION_MARKER
+                            return
+                        total_bytes += line_len
+                        yield line
+                    proc_u.wait(timeout=5)
+                except Exception as exc:
+                    logger.debug("Failed read-only diff for untracked file %s: %s", rel_path, exc)
+                finally:
+                    if proc_u is not None:
+                        if proc_u.poll() is None:
+                            try:
+                                proc_u.terminate()
+                                proc_u.wait(timeout=1)
+                            except Exception:
+                                try:
+                                    proc_u.kill()
+                                except Exception:
+                                    pass
+                        if proc_u.stdout:
+                            proc_u.stdout.close()
+                        if proc_u.stderr:
+                            proc_u.stderr.close()
 
     def _run_git_diff(self, workspace_path: Path, base_revision: str) -> str:
         """Backward-compatible git diff execution returning unified diff string."""

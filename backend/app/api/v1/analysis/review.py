@@ -434,75 +434,92 @@ async def publish_review_to_github(
     if payload.force_publish and not getattr(repo, "pr_review_enabled", False):
         ensure_min_role(request, UserRole.ADMIN)
 
-    findings_data = []
     commit_sha = payload.commit_sha
-    run_record = None
 
-    if payload.run_id:
-        # An explicit run must exist, belong to this repository and be a review.
-        # It used to fall back to the latest review of *any* PR, which could post
-        # another PR's findings onto this one.
-        try:
-            r_uuid = UUID(payload.run_id)
-        except ValueError as exc:
-            raise APIError(400, ErrorCode.INVALID_REQUEST, "Invalid run_id.") from exc
-        run_record = (
-            db.query(AnalysisRun)
-            .filter(AnalysisRun.id == r_uuid, AnalysisRun.repository_id == repository_id)
-            .first()
-        )
-        if run_record is None or run_record.feature_type != "review":
-            raise APIError(404, ErrorCode.NOT_FOUND, f"Review run '{payload.run_id}' was not found in this repository.")
-        if run_record.status != "COMPLETED":
-            raise APIError(409, ErrorCode.CONFLICT, "Only completed review runs can be published.")
-    else:
-        # No run given: use the latest completed review *of this PR*.
-        recent_runs = (
-            db.query(AnalysisRun)
-            .filter(
-                AnalysisRun.repository_id == repository_id,
-                AnalysisRun.feature_type == "review",
-                AnalysisRun.status == "COMPLETED",
+    def _load_review_publish_context() -> tuple[UUID, str | None, list[dict[str, Any]], int | str | None]:
+        if payload.run_id:
+            try:
+                r_uuid = UUID(payload.run_id)
+            except ValueError as exc:
+                raise APIError(400, ErrorCode.INVALID_REQUEST, "Invalid run_id.") from exc
+            run_record = (
+                db.query(AnalysisRun)
+                .filter(AnalysisRun.id == r_uuid, AnalysisRun.repository_id == repository_id)
+                .first()
             )
-            .order_by(AnalysisRun.created_at.desc())
-            .limit(50)
-            .all()
-        )
-        run_record = next(
-            (r for r in recent_runs if _review_run_pr_number(r) == payload.pr_number),
-            None,
-        )
-        if run_record is None:
-            raise APIError(
-                404,
-                ErrorCode.NOT_FOUND,
-                f"No completed review of pull request #{payload.pr_number} was found. Run a PR review first.",
+            if run_record is None or run_record.feature_type != "review":
+                raise APIError(
+                    404,
+                    ErrorCode.NOT_FOUND,
+                    f"Review run '{payload.run_id}' was not found in this repository.",
+                )
+            if run_record.status != "COMPLETED":
+                raise APIError(409, ErrorCode.CONFLICT, "Only completed review runs can be published.")
+        else:
+            recent_runs = (
+                db.query(AnalysisRun)
+                .filter(
+                    AnalysisRun.repository_id == repository_id,
+                    AnalysisRun.feature_type == "review",
+                    AnalysisRun.status == "COMPLETED",
+                )
+                .order_by(AnalysisRun.created_at.desc())
+                .limit(50)
+                .all()
             )
+            run_record = next(
+                (r for r in recent_runs if _review_run_pr_number(r) == payload.pr_number),
+                None,
+            )
+            if run_record is None:
+                raise APIError(
+                    404,
+                    ErrorCode.NOT_FOUND,
+                    f"No completed review of pull request #{payload.pr_number} was found. Run a PR review first.",
+                )
 
-    commit_sha = commit_sha or run_record.source_revision
-    if run_record.findings:
-        findings_data = [
-            {
-                "id": str(f.id),
-                "category": f.category,
-                "severity": f.severity,
-                "confidence": f.confidence,
-                "title": f.title,
-                "description": f.description,
-                "evidence": f.evidence,
-                "suggested_fix": f.suggested_fix,
-                "source_reference": f.source_reference,
-            }
-            for f in run_record.findings
-        ]
-    elif run_record.result_payload and "report" in run_record.result_payload:
-        findings_data = run_record.result_payload["report"].get("findings", [])
+        resolved_sha = commit_sha or run_record.source_revision
+        loaded_findings: list[dict[str, Any]] = []
+        if run_record.findings:
+            loaded_findings = [
+                {
+                    "id": str(f.id),
+                    "category": f.category,
+                    "severity": f.severity,
+                    "confidence": f.confidence,
+                    "title": f.title,
+                    "description": f.description,
+                    "evidence": f.evidence,
+                    "suggested_fix": f.suggested_fix,
+                    "source_reference": f.source_reference,
+                }
+                for f in run_record.findings
+            ]
+        elif run_record.result_payload and "report" in run_record.result_payload:
+            loaded_findings = run_record.result_payload["report"].get("findings", [])
+
+        inst_id_val: int | str | None = None
+        if getattr(repo, "installation_id", None):
+            from app.models.github_installation import GitHubInstallation
+
+            inst = db.get(GitHubInstallation, repo.installation_id)
+            if inst and inst.installation_id:
+                try:
+                    inst_id_val = int(inst.installation_id)
+                except (ValueError, TypeError):
+                    inst_id_val = inst.installation_id
+
+        return run_record.id, resolved_sha, loaded_findings, inst_id_val
+
+    run_record_id, commit_sha, findings_data, gh_installation_id = await run_db(
+        db, _load_review_publish_context
+    )
 
     # Request values override; otherwise the repository's saved settings apply
     # (they were previously ignored in favour of hard-coded request defaults).
     from app.services.review_settings_service import get_repo_review_settings
 
-    repo_settings = get_repo_review_settings(repository_id)
+    repo_settings = await asyncio.to_thread(get_repo_review_settings, repository_id)
     max_comments = payload.max_comments or repo_settings["max_comments"]
     min_confidence = (payload.min_confidence or repo_settings["min_confidence"]).lower()
     if min_confidence not in ("low", "medium", "high"):
@@ -517,17 +534,8 @@ async def publish_review_to_github(
     if not github_service:
         from app.core.config import get_settings
         from app.services.github_service import GitHubService
-        github_service = GitHubService(settings=get_settings(), db=db)
 
-    gh_installation_id = None
-    if getattr(repo, "installation_id", None):
-        from app.models.github_installation import GitHubInstallation
-        inst = db.get(GitHubInstallation, repo.installation_id)
-        if inst and inst.installation_id:
-            try:
-                gh_installation_id = int(inst.installation_id)
-            except (ValueError, TypeError):
-                gh_installation_id = inst.installation_id
+        github_service = GitHubService(settings=get_settings(), db=db)
 
     pub_service = ReviewPublicationService()
     res = await pub_service.publish_pull_request_review(
@@ -548,11 +556,15 @@ async def publish_review_to_github(
         changed_lines_only=changed_lines_only,
     )
 
-    if run_record.result_payload:
-        payload_dict = dict(run_record.result_payload)
-        payload_dict["review_publication"] = res.to_dict()
-        run_record.result_payload = payload_dict
-        db.commit()
+    def _persist_publication_result() -> None:
+        rec = db.get(AnalysisRun, run_record_id)
+        if rec is not None and rec.result_payload:
+            payload_dict = dict(rec.result_payload)
+            payload_dict["review_publication"] = res.to_dict()
+            rec.result_payload = payload_dict
+            db.commit()
+
+    await run_db(db, _persist_publication_result)
 
     return ReviewPublicationResponse(
         status=res.status,

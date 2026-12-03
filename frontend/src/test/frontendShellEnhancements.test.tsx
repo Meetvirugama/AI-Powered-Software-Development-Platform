@@ -6,10 +6,8 @@ import {
   parseUnifiedDiffWithTokens,
 } from '../utils/virtualizationAndSyntax';
 import {
-  TaskPlanPhasePanel,
-  TaskExecutionPhasePanel,
-  TaskVerificationPhasePanel,
-  TaskPublicationPhasePanel,
+  RepositoryTaskPlanTab,
+  RepositoryTaskPrTab,
 } from '../components/taskStudio/TaskPhasePanels';
 import { ToolsIntegrationsAdminPage } from '../pages/ToolsIntegrationsAdminPage';
 import { listMCPServers, pingMCPServer } from '../services/mcp';
@@ -47,39 +45,54 @@ describe('Issue 2 Frontend Shell: Virtualization, Syntax Highlighting, TaskPhase
     expect(diffLines[2].type).toBe('add');
   });
 
-  it('renders decomposed TaskPhasePanels and handles user approvals', () => {
+  it('renders live RepositoryTaskPlanTab and RepositoryTaskPrTab and handles approvals and publication', () => {
     const onApprovePlan = vi.fn();
-    const onResolveApproval = vi.fn();
     const onPublishPR = vi.fn();
 
     render(
       <div>
-        <TaskPlanPhasePanel
-          taskId="t-1"
-          candidates={[{ filePath: 'backend/app/api/v1/events.py', symbolName: 'stream_events', score: 0.94, rationale: 'SSE endpoint' }]}
-          steps={[{ id: 's1', title: 'Add Redis Streams cursor replay', status: 'completed', targetFiles: ['backend/app/api/v1/events.py'] }]}
-          isApproved={false}
-          onApprovePlan={onApprovePlan}
+        <RepositoryTaskPlanTab
+          taskDetail={{
+            status: 'PENDING_APPROVAL',
+            requirements: [{ id: 'req-1', description: 'Add Redis Streams cursor replay' }],
+            constraints: [{ forbidden_files: ['.env'] }],
+          }}
+          latestPlan={{
+            plan_version: 1,
+            summary: 'Stream events with Redis Streams replay',
+            steps: [
+              {
+                step_id: 's1',
+                title: 'Add Redis Streams cursor replay',
+                description: 'Implement XREADGROUP cursor resume',
+                step_type: 'edit',
+                expected_files: ['backend/app/api/v1/events.py'],
+              },
+            ],
+          }}
+          showRevisionInput={false}
+          setShowRevisionInput={vi.fn()}
+          showRejectionInput={false}
+          setShowRejectionInput={vi.fn()}
+          revisionNotes=""
+          setRevisionNotes={vi.fn()}
+          rejectionReason=""
+          setRejectionReason={vi.fn()}
+          approvalComment=""
+          approvalBlocked={false}
+          setApprovalComment={vi.fn()}
+          actionBusy={null}
+          handleGenerateOrRevisePlan={vi.fn()}
+          handleRejectPlan={vi.fn()}
+          handleApprovePlan={onApprovePlan}
         />
-        <TaskExecutionPhasePanel
-          activeTools={[{ callId: 'c1', toolName: 'repo_read_file', stage: 'progress', progressPct: 65, message: 'Reading file' }]}
-          pendingApprovals={[{ approvalId: 'ap-1', toolName: 'sandbox_execute_patch', riskTier: 'high', argumentsJson: '{"path":"events.py"}' }]}
-          streamingAssistantText="Streaming token delta..."
-          onResolveApproval={onResolveApproval}
-        />
-        <TaskVerificationPhasePanel
-          unifiedDiff={"@@ -1,1 +1,1 @@\n-old\n+new"}
-          repairAttempt={1}
-          maxRepairAttempts={3}
-          testsPassed={12}
-          testsFailed={0}
-        />
-        <TaskPublicationPhasePanel
-          branchName="agent/task-1"
-          commitSha="f8f5ade"
-          pullRequestUrl={null}
-          secretsRedactedCount={2}
-          onPublishPullRequest={onPublishPR}
+        <RepositoryTaskPrTab
+          draftPR={null}
+          verificationResult={{ status: 'PASS', verified_revision: 'f8f5ade1234567890abcdef' }}
+          publicationAuthorized
+          setPublicationAuthorized={vi.fn()}
+          actionBusy={null}
+          handleCreateDraftPR={onPublishPR}
         />
       </div>
     );
@@ -87,10 +100,7 @@ describe('Issue 2 Frontend Shell: Virtualization, Syntax Highlighting, TaskPhase
     fireEvent.click(screen.getByRole('button', { name: /Approve Plan/i }));
     expect(onApprovePlan).toHaveBeenCalledOnce();
 
-    fireEvent.click(screen.getByRole('button', { name: /^Approve$/i }));
-    expect(onResolveApproval).toHaveBeenCalledWith('ap-1', true);
-
-    fireEvent.click(screen.getByRole('button', { name: /Publish Pull Request/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Publish Draft Pull Request/i }));
     expect(onPublishPR).toHaveBeenCalledOnce();
   });
 

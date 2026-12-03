@@ -89,7 +89,7 @@ jobs:
 
       - name: Run Gate Evaluator Unit Tests
         run: |
-          pytest backend/tests/test_benchmark_gate_evaluator.py backend/tests/test_evaluation_fixtures.py -v
+          pytest --no-cov backend/tests/test_benchmark_gate_evaluator.py backend/tests/test_evaluation_fixtures.py -v
 
       - name: Upload Quality Evaluation Artifacts
         if: always()

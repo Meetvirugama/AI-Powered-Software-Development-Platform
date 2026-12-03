@@ -760,6 +760,7 @@ async def resolve_bug_target_and_build_context_async(
         end_line=target.end_line,
         ref=target.revision,
         allow_github_fallback=True,
+        include_raw_for_static_scan=True,
         preloaded_repo=path_info.repo_record,
         preloaded_file=file_record,
     )
@@ -963,9 +964,8 @@ async def resolve_bug_target_and_build_context_async(
 
         return c_sites, rel_paths, sample_files, raw_static_src
 
-    caller_sites, related_file_paths, sample_repo_files, static_scan_content = await run_db(
-        db, _build_bug_enrichment
-    )
+    caller_sites, related_file_paths, sample_repo_files, enrichment_static_src = await run_db(db, _build_bug_enrichment)
+    static_scan_content = getattr(src_res, "raw_content", None) or enrichment_static_src
 
     extractor = BugContextExtractor()
     defensive_guards = extractor.extract_error_handling_blocks(

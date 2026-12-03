@@ -1172,26 +1172,65 @@ class GitHubService(GitHubIntegrationBase, GitHubSourceService):
             is_pull_request="pull_request" in data,
         )
 
-    async def _resolve_token(self, installation_id: UUID | str | None) -> str:
-        """Resolve installation token from DB installation_id or config."""
-        if installation_id is not None:
-            if self._token_manager is not None and isinstance(installation_id, int):
+    async def _resolve_token(self, installation_id: UUID | int | str | None) -> str:
+        """Resolve installation token from DB installation_id or app token manager, failing closed."""
+        if installation_id is None:
+            raise GitHubAuthError("GitHub installation_id is required to resolve an installation token.")
+
+        numeric_id: int | None = None
+        raw_id_str = ""
+        inst_uuid: UUID | None = None
+
+        if isinstance(installation_id, int) and not isinstance(installation_id, bool):
+            numeric_id = installation_id
+            raw_id_str = str(installation_id)
+        elif isinstance(installation_id, UUID):
+            inst_uuid = installation_id
+        elif isinstance(installation_id, str):
+            cleaned = installation_id.strip()
+            if not cleaned:
+                raise GitHubAuthError("GitHub installation_id cannot be blank.")
+            if cleaned.isdigit():
+                numeric_id = int(cleaned)
+                raw_id_str = cleaned
+            else:
                 try:
-                    return await self._token_manager.get_token(installation_id)
-                except Exception as exc:
-                    logger.debug("Failed getting token from token_manager for installation %s: %s", installation_id, exc)
-            inst = (
-                self._db.get(DBGitHubInstallation, installation_id)
-                if (isinstance(installation_id, UUID) and self._db)
-                else None
-            )
-            if inst and getattr(inst, "access_token", None):
-                return inst.access_token
+                    inst_uuid = UUID(cleaned)
+                except ValueError:
+                    raw_id_str = cleaned
+
+        inst = None
+        if inst_uuid is not None and self._db is not None:
+            inst = self._db.get(DBGitHubInstallation, inst_uuid)
+            if inst is not None:
+                db_inst_id = str(getattr(inst, "installation_id", "") or "").strip()
+                if db_inst_id:
+                    raw_id_str = db_inst_id
+                    if db_inst_id.isdigit():
+                        numeric_id = int(db_inst_id)
+
+        if self._token_manager is not None and numeric_id is not None:
             try:
-                return await GitHubClient.get_installation_token(str(installation_id))
-            except Exception:
-                return "mock-token"
-        return "mock-token"
+                token = await self._token_manager.get_token(numeric_id)
+                if token:
+                    return token
+            except Exception as exc:
+                logger.debug("Failed getting token from token_manager for installation %s: %s", installation_id, exc)
+
+        if inst and getattr(inst, "access_token", None):
+            return str(inst.access_token)
+
+        if raw_id_str:
+            try:
+                token = await GitHubClient.get_installation_token(raw_id_str)
+                if token:
+                    return str(token)
+            except Exception as exc:
+                raise GitHubAuthError(
+                    f"Unable to mint GitHub installation token for '{raw_id_str}'."
+                ) from exc
+
+        raise GitHubAuthError("Unable to resolve GitHub installation token.")
 
     @staticmethod
     def _parse_pull_request(data: dict) -> PullRequestInfo:

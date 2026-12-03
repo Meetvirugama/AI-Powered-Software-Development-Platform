@@ -226,7 +226,7 @@ def should_reindex(
 def _vec_to_pg_literal(vector: list[float]) -> str:
     """Format Python float list as compact PostgreSQL vector literal using C-level serializer."""
     vec_list = vector if isinstance(vector, list) else list(vector)
-    return json.dumps(vec_list, separators=(",", ":"))
+    return json.dumps(vec_list, separators=(",", ":"), allow_nan=False)
 
 
 def _should_use_embed_documents(embedding_service: Any) -> bool:
@@ -2230,6 +2230,7 @@ class IncrementalIndexer:
         expected_dim: int,
         embedding_model_name: str,
         prof_version: str,
+        chunk_size: int = 200,
     ) -> dict[str, list[float]]:
         """Load persisted valid L2 vectors keyed by index_fingerprint for unchanged chunks on modified files."""
         reusable: dict[str, list[float]] = {}
@@ -2239,11 +2240,13 @@ class IncrementalIndexer:
             "SELECT embedding, metadata FROM code_chunks "
             "WHERE repository_id = :repo_id AND file_id IN :file_ids"
         ).bindparams(bindparam("file_ids", expanding=True))
+        rows: list[Any] = []
         try:
-            res = await self._execute(
-                stmt, {"repo_id": repository_id, "file_ids": file_ids}, sess=session
-            )
-            rows = res.fetchall() if hasattr(res, "fetchall") else []
+            for i in range(0, len(file_ids), chunk_size):
+                slice_ids = file_ids[i : i + chunk_size]
+                res = await self._execute(stmt, {"repo_id": repository_id, "file_ids": slice_ids}, sess=session)
+                if hasattr(res, "fetchall"):
+                    rows.extend(res.fetchall())
         except Exception as exc:
             logger.debug("Reusable chunk vector lookup skipped: %s", exc)
             return reusable
@@ -2568,11 +2571,11 @@ class ReembeddingMigrationManager:
         self._progress_by_repo[repository_id] = progress
         return progress
 
-    async def activate_v2(self, repository_id: UUID) -> ReembeddingProgress:
+    async def activate_v2(self, repository_id: UUID, *, batch_size: int = 500) -> ReembeddingProgress:
         """
         Atomically cut over `code_chunks` from `v1` to `v2` after verifying that the staged
-        `v2` index is complete and validated. Preserves a `v1` backup for rollback and frees
-        in-memory staged buffers upon commit.
+        `v2` index is complete and validated. Streams existing `v1` rows in bounded batches
+        for rollback backup and frees in-memory staged buffers upon commit.
         """
         progress = self._progress_by_repo.get(repository_id)
         if progress is None or progress.status != "STAGED_VALIDATED":
@@ -2590,41 +2593,50 @@ class ReembeddingMigrationManager:
                 retryable=False,
             )
 
-        # Backup existing v1 chunks and active generation before replacing
-        existing_res = await self._indexer._execute(
-            text(
-                "SELECT id, repository_id, file_id, symbol_id, content, code_search_text, "
-                "token_count, embedding, start_line, end_line, content_hash, metadata "
-                "FROM code_chunks WHERE repository_id = :rid"
-            ),
-            {"rid": repository_id},
-        )
-        old_rows = existing_res.fetchall() if hasattr(existing_res, "fetchall") else []
+        # Backup existing v1 chunks in bounded paginated batches before replacing
+        safe_batch = max(1, int(batch_size))
         backup_records: list[dict[str, Any]] = []
-        for r in old_rows:
-            emb_val = r[7]
-            if isinstance(emb_val, list):
-                emb_str = _vec_to_pg_literal(emb_val)
-            else:
-                emb_str = str(emb_val)
-            meta_val = r[11]
-            meta_str = meta_val if isinstance(meta_val, str) else json.dumps(meta_val or {})
-            backup_records.append(
-                {
-                    "id": UUID(str(r[0])) if not isinstance(r[0], UUID) else r[0],
-                    "repo_id": repository_id,
-                    "file_id": UUID(str(r[2])) if not isinstance(r[2], UUID) else r[2],
-                    "symbol_id": (UUID(str(r[3])) if r[3] and not isinstance(r[3], UUID) else r[3]),
-                    "content": r[4],
-                    "code_search_text": r[5],
-                    "tokens": r[6],
-                    "embedding": emb_str,
-                    "start": r[8],
-                    "end": r[9],
-                    "hash": r[10],
-                    "metadata": meta_str,
-                }
+        offset = 0
+        select_stmt = text(
+            "SELECT id, repository_id, file_id, symbol_id, content, code_search_text, "
+            "token_count, embedding, start_line, end_line, content_hash, metadata "
+            "FROM code_chunks WHERE repository_id = :rid ORDER BY id LIMIT :limit OFFSET :offset"
+        )
+        while True:
+            existing_res = await self._indexer._execute(
+                select_stmt,
+                {"rid": repository_id, "limit": safe_batch, "offset": offset},
             )
+            batch_rows = existing_res.fetchall() if hasattr(existing_res, "fetchall") else []
+            if not batch_rows:
+                break
+            for r in batch_rows:
+                emb_val = r[7]
+                if isinstance(emb_val, list):
+                    emb_str = _vec_to_pg_literal(emb_val)
+                else:
+                    emb_str = str(emb_val)
+                meta_val = r[11]
+                meta_str = meta_val if isinstance(meta_val, str) else json.dumps(meta_val or {})
+                backup_records.append(
+                    {
+                        "id": UUID(str(r[0])) if not isinstance(r[0], UUID) else r[0],
+                        "repo_id": repository_id,
+                        "file_id": UUID(str(r[2])) if not isinstance(r[2], UUID) else r[2],
+                        "symbol_id": (UUID(str(r[3])) if r[3] and not isinstance(r[3], UUID) else r[3]),
+                        "content": r[4],
+                        "code_search_text": r[5],
+                        "tokens": r[6],
+                        "embedding": emb_str,
+                        "start": r[8],
+                        "end": r[9],
+                        "hash": r[10],
+                        "metadata": meta_str,
+                    }
+                )
+            if len(batch_rows) < safe_batch:
+                break
+            offset += safe_batch
         self._v1_backup_by_repo[repository_id] = backup_records
 
         gen_res = await self._indexer._execute(

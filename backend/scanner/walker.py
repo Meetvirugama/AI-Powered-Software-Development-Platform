@@ -191,9 +191,8 @@ class FileWalker:
                 name = entry.name
                 try:
                     if entry.is_symlink():
-                        if not entry.is_dir(follow_symlinks=True):
-                            posix_rel = f"{rel_dir}/{name}" if rel_dir else name
-                            logger.warning("walker_skipped_symlink", extra={"path": posix_rel})
+                        posix_rel = f"{rel_dir}/{name}" if rel_dir else name
+                        logger.warning("walker_skipped_symlink", extra={"path": posix_rel})
                         continue
                     if entry.is_dir(follow_symlinks=False):
                         if name in SKIP_DIRS:

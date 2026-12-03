@@ -59,6 +59,7 @@ jobs:
       DATABASE_URL: postgresql+psycopg://postgres:postgres_ci_password@localhost:5432/platform_ci
       TEST_DATABASE_URL: postgresql+psycopg://postgres:postgres_ci_password@localhost:5432/platform_ci
       SECRET_KEY: ci-ephemeral-secret-key-not-for-production-use-32b
+      JWT_SECRET: ci-ephemeral-jwt-key-not-for-production-use-32b
       JWT_SECRET_KEY: ci-ephemeral-jwt-key-not-for-production-use-32b
       REDIS_URL: redis://localhost:6379/0
       GITHUB_TOKEN_ENCRYPTION_KEY: ""

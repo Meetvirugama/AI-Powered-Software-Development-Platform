@@ -113,6 +113,40 @@ export interface McpNotificationPayload {
   params: Record<string, unknown>;
 }
 
+/** Payload for task.status.updated SSE events. */
+export interface TaskStatusUpdatedPayload {
+  task_id: string;
+  status: string;
+  previous_status?: string | null;
+  workflow_id?: string | null;
+  current_step?: string | null;
+  message?: string | null;
+  timestamp?: string;
+}
+
+/** Payload for task.step.updated SSE events. */
+export interface TaskStepUpdatedPayload {
+  task_id: string;
+  workflow_id?: string | null;
+  step_name: string;
+  step_status: string;
+  output?: Record<string, unknown>;
+  error?: string | null;
+  timestamp?: string;
+}
+
+/** Payload for tool.approval.requested / tool.approval.resolved SSE events. */
+export interface ToolApprovalPayload {
+  task_id: string;
+  approval_id: string;
+  tool_name: string;
+  decision: string;
+  risk_tier?: string | null;
+  arguments_preview?: Record<string, unknown>;
+  reason?: string | null;
+  timestamp?: string;
+}
+
 /** Payload for sse.stream.gap_detected events when Last-Event-ID is older than ring/stream retention. */
 export interface SseGapDetectedPayload {
   requested_cursor: string;
@@ -121,13 +155,13 @@ export interface SseGapDetectedPayload {
 
 /**
  * Map of event type -> handler function.
- * Pass this into RealtimeClient.connect() to register listeners.
+ * Pass this into RealtimeClient.connect() or subscribe() to register listeners.
  */
 export type SseHandlers = Partial<{
   [REPO_UPDATED]: (payload: RepoUpdatedPayload) => void;
   [REPO_SYNC_PROGRESS]: (payload: RepoSyncProgressPayload) => void;
-  [TASK_STATUS_UPDATED]: (payload: Record<string, unknown>) => void;
-  [TASK_STEP_UPDATED]: (payload: Record<string, unknown>) => void;
+  [TASK_STATUS_UPDATED]: (payload: TaskStatusUpdatedPayload) => void;
+  [TASK_STEP_UPDATED]: (payload: TaskStepUpdatedPayload) => void;
   [CHAT_STREAM_STARTED]: (payload: Record<string, unknown>) => void;
   [CHAT_TOKEN]: (payload: ChatTokenPayload) => void;
   [CHAT_STREAM_CHUNK]: (payload: ChatTokenPayload) => void;
@@ -137,8 +171,8 @@ export type SseHandlers = Partial<{
   [TOOL_INVOCATION_PROGRESS]: (payload: ToolProgressPayload) => void;
   [TOOL_INVOCATION_COMPLETED]: (payload: ToolProgressPayload) => void;
   [TOOL_INVOCATION_FAILED]: (payload: ToolProgressPayload) => void;
-  [TOOL_APPROVAL_REQUESTED]: (payload: Record<string, unknown>) => void;
-  [TOOL_APPROVAL_RESOLVED]: (payload: Record<string, unknown>) => void;
+  [TOOL_APPROVAL_REQUESTED]: (payload: ToolApprovalPayload) => void;
+  [TOOL_APPROVAL_RESOLVED]: (payload: ToolApprovalPayload) => void;
   [MCP_NOTIFICATION]: (payload: McpNotificationPayload) => void;
   [MCP_PROGRESS]: (payload: McpNotificationPayload) => void;
   [MCP_ELICITATION_REQUESTED]: (payload: McpNotificationPayload) => void;

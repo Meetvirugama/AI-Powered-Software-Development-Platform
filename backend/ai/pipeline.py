@@ -58,6 +58,14 @@ from ai.schemas.output import RepositoryAnswer
 from ai.schemas.prompt_builder import PromptBuilder
 from ai.schemas.validator import OutputValidator
 
+
+def _is_mock_db_handle(db: Any) -> bool:
+    """Detect synthetic/test-double DB objects structurally without importing test-mock types."""
+    if db is None:
+        return True
+    flag = getattr(db, "_is_mock_db", False)
+    return (flag is True) or not isinstance(flag, bool)
+
 logger = logging.getLogger(__name__)
 
 
@@ -399,7 +407,7 @@ class RAGPipeline:
             APIError(503, SERVICE_UNAVAILABLE, retryable=True)  — LLM timeout / down / rate limit.
             APIError(500, INTERNAL_SERVER_ERROR)                 — unrecoverable LLM error.
         """
-        start_time = time.monotonic()
+        start_time = time.perf_counter()
         prepared = await self._prepare_chat(
             question,
             repository_id,
@@ -412,13 +420,13 @@ class RAGPipeline:
         if isinstance(prepared, RepositoryAnswer):
             return prepared
 
-        llm_start = time.monotonic()
+        llm_start = time.perf_counter()
         raw_answer = await self._generate_with_repair(
             messages=prepared.messages,
             original_question=prepared.question,
             model=prepared.model,
         )
-        llm_latency_ms = (time.monotonic() - llm_start) * 1000
+        llm_latency_ms = (time.perf_counter() - llm_start) * 1000.0
 
         validated = await self._ground_and_redact(raw_answer, prepared)
         self._log_completion(prepared, raw_answer, validated, start_time, llm_latency_ms)
@@ -446,7 +454,7 @@ class RAGPipeline:
         grounding validation. If the provider cannot stream, or the streamed JSON is invalid,
         the method falls back to the normal (non-streaming) generation + repair loop.
         """
-        start_time = time.monotonic()
+        start_time = time.perf_counter()
         yield {"event": "status", "stage": "retrieving"}
         prepared = await self._prepare_chat(
             question,
@@ -462,7 +470,7 @@ class RAGPipeline:
             return
 
         yield {"event": "status", "stage": "generating"}
-        llm_start = time.monotonic()
+        llm_start = time.perf_counter()
         raw_answer: RepositoryAnswer | None = None
         stream_fn = getattr(self.llm, "generate_stream", None)
         if callable(stream_fn) and inspect.isasyncgenfunction(
@@ -510,7 +518,7 @@ class RAGPipeline:
                 original_question=prepared.question,
                 model=prepared.model,
             )
-        llm_latency_ms = (time.monotonic() - llm_start) * 1000
+        llm_latency_ms = (time.perf_counter() - llm_start) * 1000.0
 
         yield {"event": "status", "stage": "grounding"}
         validated = await self._ground_and_redact(raw_answer, prepared)
@@ -567,7 +575,7 @@ class RAGPipeline:
         # ---- Step 1: Retrieval & Repo Metadata ---------------------------
         import asyncio
 
-        retrieval_start = time.monotonic()
+        retrieval_start = time.perf_counter()
         try:
             chunks, related_files = await asyncio.gather(
                 self._retrieve(self._retrieval_query(cleaned_question, chat_history), repo_uuid),
@@ -586,22 +594,14 @@ class RAGPipeline:
             ) from exc
         except APIError:
             raise
-        retrieval_latency_ms = (time.monotonic() - retrieval_start) * 1000
+        retrieval_latency_ms = (time.perf_counter() - retrieval_start) * 1000.0
 
         # ---- Step 2: Shared SourceResolver fallback on explicit paths ----
         fallback_failures: list[dict[str, Any]] = []
         if not chunks and user_id is not None:
             db = self._db_session or getattr(self.grounding_validator, "_db", None)
-            from unittest.mock import Mock
-
-            if (
-                db is not None
-                and not isinstance(db, Mock)
-                and getattr(db, "_is_mock_db", False) is not True
-            ):
-                candidate_paths = self._extract_candidate_file_paths(
-                    cleaned_question, related_files
-                )
+            if not _is_mock_db_handle(db):
+                candidate_paths = self._extract_candidate_file_paths(cleaned_question, related_files)
                 if candidate_paths:
                     from ai.retrieval.base import CodeChunk as AICodeChunk
                     from app.services.source_resolver import SourceResolver
@@ -868,7 +868,7 @@ class RAGPipeline:
         llm_latency_ms: float,
     ) -> None:
         ctx = prepared.ctx
-        total_ms = (time.monotonic() - start_time) * 1000
+        total_ms = (time.perf_counter() - start_time) * 1000.0
         self.last_metrics = {
             **dict(self.last_metrics),
             "llm_latency_ms": round(llm_latency_ms, 3),
@@ -940,7 +940,7 @@ class RAGPipeline:
         and secret redaction to ensure that agent-generated answers strictly adhere
         to the exact same citation and grounding standards as normal chat.
         """
-        start_time = time.monotonic()
+        start_time = time.perf_counter()
         cleaned_question = (question or "").strip()
         repo_uuid = self._coerce_uuid(repository_id)
         memory = memory or []
@@ -1055,7 +1055,7 @@ class RAGPipeline:
         except TypeError:
             validated = await self.grounding_validator.validate_sources(raw_answer, repo_uuid)
 
-        total_latency_ms = (time.monotonic() - start_time) * 1000.0
+        total_latency_ms = (time.perf_counter() - start_time) * 1000.0
         context_metrics = self._build_context_metrics(
             ctx=ctx,
             chunks_input=len(normalized_evidence),
@@ -1293,11 +1293,7 @@ class RAGPipeline:
             "file_count": None,
             "readiness": None,
         }
-        if db is None:
-            return state_info
-        from unittest.mock import Mock
-
-        if isinstance(db, Mock) or getattr(db, "_is_mock_db", False) is True:
+        if _is_mock_db_handle(db):
             return state_info
 
         try:

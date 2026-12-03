@@ -19,7 +19,7 @@ function createTestQueryClient() {
   });
 }
 
-function renderTaskStudio(initialRoute = '/app/repositories/repo-1/studios/tasks') {
+function renderTaskStudio(initialRoute = '/app/repositories/repo-1/tasks') {
   const queryClient = createTestQueryClient();
   return {
     queryClient,
@@ -27,7 +27,7 @@ function renderTaskStudio(initialRoute = '/app/repositories/repo-1/studios/tasks
       <QueryClientProvider client={queryClient}>
         <MemoryRouter initialEntries={[initialRoute]}>
           <Routes>
-            <Route path="/app/repositories/:id/studios/tasks" element={<RepositoryTaskStudio />} />
+            <Route path="/app/repositories/:id/tasks" element={<RepositoryTaskStudio />} />
           </Routes>
         </MemoryRouter>
       </QueryClientProvider>
@@ -59,7 +59,7 @@ describe('RepositoryTaskStudio Selection & Query Invalidation (P0.3 & P0.4)', ()
       }),
     );
 
-    renderTaskStudio('/app/repositories/repo-1/studios/tasks?taskId=task-seed-1');
+    renderTaskStudio('/app/repositories/repo-1/tasks?taskId=task-seed-1');
     await screen.findByText('Plan returned by the saved-plan API');
     fireEvent.click(screen.getByRole('button', { name: 'Review Plan' }));
     await waitFor(() => expect(requestedVersions).toEqual(['1', '1']));
@@ -79,13 +79,13 @@ describe('RepositoryTaskStudio Selection & Query Invalidation (P0.3 & P0.4)', ()
       })),
     );
 
-    renderTaskStudio('/app/repositories/repo-1/studios/tasks?taskId=task-seed-2');
+    renderTaskStudio('/app/repositories/repo-1/tasks?taskId=task-seed-2');
     expect(await screen.findByText(/execution sandbox is unavailable/i)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Run Approved Plan' })).toBeDisabled();
   });
 
   it('auto-selects first task when no taskId is in URL', async () => {
-    renderTaskStudio('/app/repositories/repo-1/studios/tasks');
+    renderTaskStudio('/app/repositories/repo-1/tasks');
 
     // Wait for task list to load and verify first task heading renders in canvas
     await waitFor(() => {
@@ -96,7 +96,7 @@ describe('RepositoryTaskStudio Selection & Query Invalidation (P0.3 & P0.4)', ()
   });
 
   it('selects taskId specified in URL query parameter over default selection', async () => {
-    renderTaskStudio('/app/repositories/repo-1/studios/tasks?taskId=task-seed-1');
+    renderTaskStudio('/app/repositories/repo-1/tasks?taskId=task-seed-1');
 
     await waitFor(() => {
       expect(
@@ -106,7 +106,7 @@ describe('RepositoryTaskStudio Selection & Query Invalidation (P0.3 & P0.4)', ()
   });
 
   it('switching selected task updates active task view', async () => {
-    renderTaskStudio('/app/repositories/repo-1/studios/tasks');
+    renderTaskStudio('/app/repositories/repo-1/tasks');
 
     await waitFor(() => {
       expect(
@@ -134,7 +134,7 @@ describe('RepositoryTaskStudio Selection & Query Invalidation (P0.3 & P0.4)', ()
       })
     );
 
-    renderTaskStudio('/app/repositories/repo-1/studios/tasks?taskId=task-seed-1');
+    renderTaskStudio('/app/repositories/repo-1/tasks?taskId=task-seed-1');
 
     // Main task details must still render successfully
     await waitFor(() => {
@@ -169,7 +169,7 @@ describe('RepositoryTaskStudio Selection & Query Invalidation (P0.3 & P0.4)', ()
       })
     );
 
-    renderTaskStudio('/app/repositories/repo-1/studios/tasks');
+    renderTaskStudio('/app/repositories/repo-1/tasks');
 
     await waitFor(() => {
       expect(

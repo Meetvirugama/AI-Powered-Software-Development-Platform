@@ -19,6 +19,7 @@ import {
   cancelTask,
   getTaskWorkspace,
   getTaskDiff,
+  revertTaskWorkspaceFile,
   getTaskRepairBudget,
   getTaskEvents,
   getTaskTests,
@@ -58,6 +59,7 @@ import {
   type TaskPullRequest,
   type PublishTaskRequest,
   type TaskPublicationResponse,
+  type RevertWorkspaceFileResponse,
   type StaleRevisionCheckResult,
   type TaskRecoveryRequest,
   type TaskRecoveryResponse,
@@ -461,6 +463,27 @@ export function useTriggerVerification(taskId: string) {
       queryClient.invalidateQueries({ queryKey: taskKeys.events(taskId) });
       queryClient.invalidateQueries({ queryKey: taskKeys.lists() });
       queryClient.setQueryData(taskKeys.verification(taskId), newVerification);
+    },
+  });
+}
+
+/**
+ * Mutation hook to atomically revert a single workspace file and invalidate verification caches.
+ */
+export function useRevertTaskFile(taskId: string) {
+  const queryClient = useQueryClient();
+
+  return useMutation<RevertWorkspaceFileResponse, ApiError, string>({
+    mutationFn: (filePath: string) => revertTaskWorkspaceFile(taskId, filePath),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: taskKeys.diff(taskId) });
+      queryClient.invalidateQueries({ queryKey: taskKeys.detail(taskId) });
+      queryClient.invalidateQueries({ queryKey: taskKeys.verification(taskId) });
+      queryClient.invalidateQueries({ queryKey: taskKeys.events(taskId) });
+      queryClient.invalidateQueries({ queryKey: taskKeys.tests(taskId) });
+      queryClient.invalidateQueries({ queryKey: taskKeys.pullRequest(taskId) });
+      queryClient.invalidateQueries({ queryKey: taskKeys.staleCheck(taskId) });
+      queryClient.invalidateQueries({ queryKey: taskKeys.lists() });
     },
   });
 }
