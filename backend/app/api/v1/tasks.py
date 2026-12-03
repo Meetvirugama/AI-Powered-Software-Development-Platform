@@ -765,21 +765,10 @@ def list_tasks(
         user_id,
         repository_id=repository_id,
         status=status_filter,
-        offset=0 if search else (page - 1) * page_size,
-        limit=200 if search else page_size,
+        search=search,
+        offset=(page - 1) * page_size,
+        limit=page_size,
     )
-    if search and search.strip():
-        q = search.strip().lower()
-        filtered = [
-            t
-            for t in items
-            if q in (t.title or "").lower()
-            or q in (t.description or "").lower()
-            or q in str(t.id).lower()
-        ]
-        total = len(filtered)
-        start = (page - 1) * page_size
-        items = filtered[start : start + page_size]
 
     return PaginatedTaskListResponse(
         items=[_serialize_task_summary(t) for t in items],
@@ -1042,7 +1031,7 @@ def list_all_task_approvals(
     status_filter: str | None = Query(None, alias="status"),
     db: Session = Depends(get_db),
 ) -> list[dict[str, Any]]:
-    task, _ = _owned_task(task_id, request, db)
+    task, _ = _owned_task(task_id, request, db, load_relations=False)
     query = select(TaskApprovalRecord).where(TaskApprovalRecord.task_id == task.id)
     if approval_type:
         query = query.where(TaskApprovalRecord.approval_type == approval_type)
@@ -1109,7 +1098,7 @@ def list_tool_approvals(
     status_filter: str | None = Query(None, alias="status"),
     db: Session = Depends(get_db),
 ) -> list[dict[str, Any]]:
-    task, _ = _owned_task(task_id, request, db)
+    task, _ = _owned_task(task_id, request, db, load_relations=False)
     from app.services.tool_approval_gate import tool_approval_gate_service
     approvals = tool_approval_gate_service.list_tool_approvals(
         session=db,
@@ -2094,7 +2083,7 @@ def get_task_pull_request_endpoint(
     request: Request,
     db: Session = Depends(get_db),
 ) -> TaskPullRequestResponse:
-    task, _ = _owned_task(task_id, request, db)
+    task, _ = _owned_task(task_id, request, db, load_relations=False)
     task_repo = TaskRepository(db)
     pr_record = task_repo.get_pull_request(task.id, task.repository_id)
     if pr_record is None:
@@ -2116,7 +2105,7 @@ def get_task_traceability_endpoint(
     request: Request,
     db: Session = Depends(get_db),
 ) -> TaskTraceabilityResponse:
-    task, _ = _owned_task(task_id, request, db)
+    task, _ = _owned_task(task_id, request, db, load_relations=False)
     task_repo = TaskRepository(db)
     trace = task_repo.get_task_traceability(task.id, task.repository_id)
     return TaskTraceabilityResponse.model_validate(redact_obj(trace))
