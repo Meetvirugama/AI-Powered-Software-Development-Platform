@@ -3,6 +3,7 @@
 .env.*
 !.env.example
 !.env.production.example
+!.env.worker.example
 *.pem
 *.key
 
@@ -17,6 +18,9 @@ venv/
 .coverage
 .coverage.*
 .coveragerc
+coverage.xml
+coverage.json
+backend_function_coverage.json
 htmlcov/
 .pytest_cache/
 .ruff_cache/
