@@ -54,7 +54,22 @@ class TestCICDWorkflowGates:
         lint_job = wf["jobs"]["backend-lint-and-static"]
         steps_blob = "\n".join(str(s.get("run", "")) for s in lint_job["steps"])
         assert "ruff check" in steps_blob
-        assert "bandit -r backend/app" in steps_blob
+        assert "--select S" in steps_blob
+        assert "bandit -r backend/app backend/ai backend/agent backend/runner backend/sandbox backend/scanner" in steps_blob
+
+    def test_security_ci_workflow_covers_all_backend_packages_and_frontend_audit(self) -> None:
+        sec_wf_path = REPO_ROOT / ".github" / "workflows" / "security-ci.yml"
+        assert sec_wf_path.is_file()
+        sec_wf = yaml.safe_load(sec_wf_path.read_text(encoding="utf-8"))
+        jobs = sec_wf["jobs"]
+
+        static_steps = "\n".join(str(s.get("run", "")) for s in jobs["static-security-analysis"]["steps"])
+        assert "--select S" in static_steps
+        assert "bandit -r backend/app backend/ai backend/agent backend/runner backend/sandbox backend/scanner --severity-level high" in static_steps
+
+        audit_steps = "\n".join(str(s.get("run", "")) for s in jobs["frontend-dependency-audit"]["steps"])
+        assert "npm ci --ignore-scripts" in audit_steps
+        assert "npm audit --audit-level=high" in audit_steps
 
     def test_backend_tests_stage_enforces_full_suite_and_71_coverage(self) -> None:
         wf = _load_workflow()
