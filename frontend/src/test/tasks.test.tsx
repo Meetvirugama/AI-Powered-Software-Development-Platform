@@ -716,6 +716,14 @@ describe('TaskDetail Page', () => {
   it('integrates header, intake metadata, plan review, history, and timeline', async () => {
     renderWithProviders(<TaskDetail />, '/app/tasks/task-seed-1');
 
+    expect(screen.getByRole('status', { name: 'Loading task details...' })).toBeInTheDocument();
+    expect(
+      await screen.findByText(
+        'Implement bounded recursion with depth threshold in AST walker and token counter check.'
+      )
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('status', { name: 'Loading task details...' })).not.toBeInTheDocument();
+
     await waitFor(() => {
       expect(
         screen.getByRole('heading', { name: 'Fix Token Budget Overflow in AST Analyzer' })
