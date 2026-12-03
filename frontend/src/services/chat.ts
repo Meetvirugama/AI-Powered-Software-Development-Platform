@@ -204,9 +204,10 @@ export async function streamRepositoryQuestion(
 // Conversations (server-side history)
 // ---------------------------------------------------------------------------
 
-export async function listConversations(repositoryId: string): Promise<ChatConversationSummary[]> {
+export async function listConversations(repositoryId: string, signal?: AbortSignal): Promise<ChatConversationSummary[]> {
   const response = await apiClient.get<{ items: ChatConversationSummary[]; total: number }>(
     `/repositories/${repositoryId}/chat/conversations`,
+    { signal },
   );
   return response.data.items;
 }

@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { act, render, renderHook, screen, fireEvent, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { http, HttpResponse } from 'msw';
@@ -17,6 +17,8 @@ import { ApprovalHistoryPanel } from '../components/tasks/ApprovalHistoryPanel';
 import { getDecisionPlanVersion } from '../lib/taskUtils';
 import { ExecutionTimeline } from '../components/tasks/ExecutionTimeline';
 import { TaskDetail } from '../pages/TaskDetail';
+import { taskKeys, useApprovePlan, useRejectPlan, useCancelTask } from '../hooks/useTasks';
+import { useRepositoryChat } from '../hooks/useRepositoryChat';
 
 function createTestQueryClient() {
   return new QueryClient({
@@ -95,6 +97,71 @@ const mockSampleTask: TaskDetailResponse = {
 
 beforeEach(() => {
   resetMockStore();
+});
+
+it.each([
+  ['approve', TaskStatus.APPROVED],
+  ['reject', TaskStatus.REJECTED],
+  ['cancel', TaskStatus.CANCELLED],
+] as const)('rolls back optimistic task %s after a server failure', async (action, status) => {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { gcTime: Infinity } } });
+  const taskId = mockSampleTask.task_id;
+  const detailKey = taskKeys.detail(taskId);
+  const listKey = taskKeys.list();
+  queryClient.setQueryData(detailKey, mockSampleTask);
+  queryClient.setQueryData(listKey, { items: [mockSampleTask], total: 1, page: 1, page_size: 20 });
+  let finish!: () => void;
+  const pending = new Promise<void>((resolve) => { finish = resolve; });
+  server.use(http.post(`*/api/v1/tasks/:taskId/${action}`, async () => {
+    await pending;
+    return HttpResponse.json({ error: { code: 'INTERNAL_ERROR', message: 'Server failed' } }, { status: 500 });
+  }));
+  const { result } = renderHook(() => ({
+    approve: useApprovePlan(taskId),
+    reject: useRejectPlan(taskId),
+    cancel: useCancelTask(taskId),
+  }), {
+    wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>,
+  });
+  act(() => {
+    if (action === 'cancel') result.current.cancel.mutate();
+    else if (action === 'reject') result.current.reject.mutate({ plan_version: 1, reason: 'Needs changes' });
+    else result.current.approve.mutate({ plan_version: 1 });
+  });
+  await waitFor(() => expect(queryClient.getQueryData(detailKey)).toMatchObject({ status }));
+  expect(queryClient.getQueryData(listKey)).toMatchObject({ items: [{ status }] });
+  finish();
+  await waitFor(() => expect(result.current[action].isError).toBe(true));
+  expect(queryClient.getQueryData(detailKey)).toMatchObject({ status: TaskStatus.PENDING_APPROVAL });
+  expect(queryClient.getQueryData(listKey)).toMatchObject({ items: [{ status: TaskStatus.PENDING_APPROVAL }] });
+});
+
+it.each(['rename', 'delete'] as const)('rolls back optimistic conversation %s after a server failure', async (action) => {
+  const listUrl = '*/api/v1/repositories/:repoId/chat/conversations';
+  const detailUrl = `${listUrl}/:conversationId`;
+  const original = { id: 'conversation-1', title: 'Original title', repository_id: 'repo-1', message_count: 1 };
+  let finish!: () => void;
+  const pending = new Promise<void>((resolve) => { finish = resolve; });
+  const fail = async () => {
+    await pending;
+    return HttpResponse.json({ error: { code: 'INTERNAL_ERROR', message: 'Server failed' } }, { status: 500 });
+  };
+  server.use(
+    http.get(listUrl, () => HttpResponse.json({ items: [original], total: 1 })),
+    http.patch(detailUrl, fail),
+    http.delete(detailUrl, fail),
+  );
+  const { result } = renderHook(() => useRepositoryChat('repo-1'));
+  await waitFor(() => expect(result.current.conversations).toHaveLength(1));
+  act(() => {
+    if (action === 'rename') result.current.renameConversation(original.id, 'New title');
+    else result.current.deleteConversation(original.id);
+  });
+  expect(result.current.conversations.map((item) => item.title)).toEqual(action === 'rename' ? ['New title'] : []);
+  finish();
+  await waitFor(() => expect(result.current.isUpdatingConversations).toBe(false));
+  expect(result.current.conversations.map((item) => item.title)).toEqual([original.title]);
+  expect(result.current.error).toBeTruthy();
 });
 
 // ============================================================================
