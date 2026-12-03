@@ -30,6 +30,7 @@ import {
 } from '../hooks/useTasks';
 import { useRealtimeTasks, type LiveToolApprovalItem } from '../hooks/useRealtimeTasks';
 import { TaskStatus, isExecutionActive, canCancelTask } from '../types/task';
+import { getSafeExternalUrl } from '../lib/safeUrl';
 import type { ApiError } from '../types/api';
 import { TaskStatusBadge } from '../components/tasks/TaskStatusBadge';
 import { PlanReviewPanel } from '../components/tasks/PlanReviewPanel';
@@ -222,17 +223,20 @@ export function TaskDetail() {
               </span>
               <TaskStatusBadge status={task.status} size="md" />
 
-              {task.source?.issue_url && (
-                <a
-                  href={task.source.issue_url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 text-xs text-primary hover:underline bg-primary/10 border border-primary/20 px-2 py-0.5 rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                >
-                  <span>Issue #{task.source.issue_number}</span>
-                  <ExternalLink className="h-3 w-3" />
-                </a>
-              )}
+              {(() => {
+                const safeIssueUrl = getSafeExternalUrl(task.source?.issue_url);
+                return safeIssueUrl ? (
+                  <a
+                    href={safeIssueUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-xs text-primary hover:underline bg-primary/10 border border-primary/20 px-2 py-0.5 rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    <span>Issue #{task.source?.issue_number}</span>
+                    <ExternalLink className="h-3 w-3" />
+                  </a>
+                ) : null;
+              })()}
             </div>
 
             <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-foreground break-words">

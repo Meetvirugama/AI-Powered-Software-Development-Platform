@@ -19,6 +19,7 @@ import {
   X,
 } from 'lucide-react';
 import { createGitHubIssue } from '../../services/tasks';
+import { getSafeExternalUrl } from '../../lib/safeUrl';
 import type { IssueImportResponse } from '../../types/task';
 import type { SourceReference } from '../../types/analysis';
 
@@ -235,17 +236,22 @@ function CreateIssueModalBody({
             </div>
 
             <div className="flex items-center justify-between gap-3 pt-2">
-              {publishedToGitHub && createdResult.issue?.html_url && (
-                <a
-                  href={createdResult.issue.html_url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1.5 text-xs font-mono text-primary hover:underline"
-                >
-                  <span>View Issue #{createdResult.issue.issue_number} on GitHub</span>
-                  <ExternalLink className="h-3.5 w-3.5" />
-                </a>
-              )}
+              {(() => {
+                const safeIssueUrl = publishedToGitHub
+                  ? getSafeExternalUrl(createdResult.issue?.html_url)
+                  : null;
+                return safeIssueUrl ? (
+                  <a
+                    href={safeIssueUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 text-xs font-mono text-primary hover:underline"
+                  >
+                    <span>View Issue #{createdResult.issue?.issue_number} on GitHub</span>
+                    <ExternalLink className="h-3.5 w-3.5" />
+                  </a>
+                ) : null;
+              })()}
 
               <div className="flex items-center gap-2">
                 <button

@@ -40,6 +40,7 @@ import {
 } from 'lucide-react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { cn } from '../lib/utils';
+import { getSafeExternalUrl } from '../lib/safeUrl';
 import { useRepository } from '../hooks/useRepositories';
 import { apiClient } from '../services/api';
 import {
@@ -958,9 +959,11 @@ export function RepositoryTaskStudio() {
       case 'tab_pr':
         setActiveTab('pr');
         break;
-      case 'open_pr':
-        if (draftPR?.pr_url) window.open(draftPR.pr_url, '_blank', 'noopener,noreferrer');
+      case 'open_pr': {
+        const safePrUrl = getSafeExternalUrl(draftPR?.pr_url);
+        if (safePrUrl) window.open(safePrUrl, '_blank', 'noopener,noreferrer');
         break;
+      }
       case 'recover':
         handleRecoverTask();
         break;
@@ -1253,18 +1256,21 @@ export function RepositoryTaskStudio() {
                       </span>
                     )}
 
-                    {draftPR && (
-                      <a
-                        href={draftPR.pr_url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/25 text-xs font-mono text-emerald-700 dark:text-emerald-400 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                      >
-                        <GitPullRequest className="h-3 w-3" />
-                        <span>Draft PR #{draftPR.pr_number}</span>
-                        <ExternalLink className="h-3 w-3" />
-                      </a>
-                    )}
+                    {(() => {
+                      const safePrUrl = getSafeExternalUrl(draftPR?.pr_url);
+                      return draftPR && safePrUrl ? (
+                        <a
+                          href={safePrUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/25 text-xs font-mono text-emerald-700 dark:text-emerald-400 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        >
+                          <GitPullRequest className="h-3 w-3" />
+                          <span>Draft PR #{draftPR.pr_number}</span>
+                          <ExternalLink className="h-3 w-3" />
+                        </a>
+                      ) : null;
+                    })()}
                   </div>
 
                   {/* Secondary control actions */}

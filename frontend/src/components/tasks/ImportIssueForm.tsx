@@ -17,6 +17,7 @@ import { LoadingSpinner } from '../shared/LoadingSpinner';
 import { WindowedRow } from '../shared/WindowedRow';
 import { ErrorMessage } from '../shared/ErrorMessage';
 import { cn } from '../../lib/utils';
+import { getSafeExternalUrl } from '../../lib/safeUrl';
 
 const ISSUE_PAGE_SIZE = 50;
 
@@ -329,17 +330,20 @@ export function ImportIssueForm() {
                     </span>
                   </div>
 
-                  {selectedIssue.url && (
-                    <a
-                      href={selectedIssue.url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-primary transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded"
-                    >
-                      <span>View on GitHub</span>
-                      <ExternalLink className="h-3.5 w-3.5" />
-                    </a>
-                  )}
+                  {(() => {
+                    const safeIssueUrl = getSafeExternalUrl(selectedIssue.url);
+                    return safeIssueUrl ? (
+                      <a
+                        href={safeIssueUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-primary transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded"
+                      >
+                        <span>View on GitHub</span>
+                        <ExternalLink className="h-3.5 w-3.5" />
+                      </a>
+                    ) : null;
+                  })()}
                 </div>
 
                 <div>

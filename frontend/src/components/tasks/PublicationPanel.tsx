@@ -33,6 +33,7 @@ import {
 import type { ApiError } from '../../types/api';
 import { LoadingSpinner } from '../shared/LoadingSpinner';
 import { cn } from '../../lib/utils';
+import { getSafeExternalUrl } from '../../lib/safeUrl';
 
 export interface PublicationPanelProps {
   task: TaskDetailResponse;
@@ -325,16 +326,21 @@ export function PublicationPanel({
               )}
             </div>
 
-            <a
-              href={activePR.pr_url}
-              target="_blank"
-              rel="noopener noreferrer"
-              data-testid="open-pr-link"
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-md bg-primary text-primary-foreground hover:bg-primary/90 transition-colors shadow-xs shrink-0 self-start sm:self-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              <span>View PR on GitHub</span>
-              <ExternalLink className="h-3.5 w-3.5" />
-            </a>
+            {(() => {
+              const safePrUrl = getSafeExternalUrl(activePR.pr_url);
+              return safePrUrl ? (
+                <a
+                  href={safePrUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  data-testid="open-pr-link"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-md bg-primary text-primary-foreground hover:bg-primary/90 transition-colors shadow-xs shrink-0 self-start sm:self-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <span>View PR on GitHub</span>
+                  <ExternalLink className="h-3.5 w-3.5" />
+                </a>
+              ) : null;
+            })()}
           </div>
 
           {/* Git Branch Details */}

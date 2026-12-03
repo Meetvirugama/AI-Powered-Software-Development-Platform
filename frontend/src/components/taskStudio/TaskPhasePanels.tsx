@@ -18,6 +18,7 @@ import {
   Wrench,
 } from 'lucide-react';
 import { cn } from '../../lib/utils';
+import { getSafeExternalUrl } from '../../lib/safeUrl';
 import type { PlanStep, TaskPlan } from '../../types/task';
 import { CodeChangesPanel } from '../tasks/CodeChangesPanel';
 import { TestExecutionPanel } from '../tasks/TestExecutionPanel';
@@ -733,15 +734,20 @@ export const RepositoryTaskPrTab: React.FC<RepositoryTaskPrTabProps> = memo(
                 Draft Pull Request #{draftPR.pr_number} Active
               </h3>
             </div>
-            <a
-              href={draftPR.pr_url}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-medium transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              <span>Open on GitHub</span>
-              <ExternalLink className="h-3.5 w-3.5" />
-            </a>
+            {(() => {
+              const safePrUrl = getSafeExternalUrl(draftPR.pr_url);
+              return safePrUrl ? (
+                <a
+                  href={safePrUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-medium transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <span>Open on GitHub</span>
+                  <ExternalLink className="h-3.5 w-3.5" />
+                </a>
+              ) : null;
+            })()}
           </div>
           <p className="text-xs text-muted-foreground leading-relaxed">
             The agent published this draft pull request to GitHub. Changes are verified and ready for review.
