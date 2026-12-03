@@ -719,10 +719,18 @@ def submit_autonomous_workflow(
 ) -> tuple[AutonomousWorkflowResult, bool]:
     """Submit autonomous workflow idempotently.
 
+    In production (`APP_ENV=production`), background execution MUST dispatch to the
+    durable Redis workflow queue and NEVER falls back to an in-process API daemon thread.
+
     Returns:
         (result, is_new_submission)
     """
+    from app.core.config import get_settings
+    from app.core.errors import APIError, ErrorCode
+
+    settings = get_settings()
     task_id = input_data.task_id
+    idempotency_key = f"{task_id}:v{input_data.approved_plan_version or 0}"
 
     with _registry_lock:
         existing = get_active_workflow(task_id)
@@ -742,6 +750,50 @@ def submit_autonomous_workflow(
         _store_workflow_result(result)
 
     if background:
+        is_prod = getattr(settings, "is_production", False)
+        allow_thread_fallback = (
+            not is_prod or bool(getattr(settings, "allow_api_thread_workflow_fallback", False))
+        )
+
+        if is_prod and not allow_thread_fallback:
+            from app.workers.workflow_worker import enqueue_workflow_job, is_workflow_worker_alive
+
+            try:
+                redis_client = get_redis()
+                if redis_client is None:
+                    raise RuntimeError("Redis client is unavailable.")
+                result.durability_mode = "REDIS_WORKER"
+                worker_alive = is_workflow_worker_alive(redis_client)
+                if not worker_alive:
+                    logger.warning(
+                        "workflow_queued_without_live_worker_heartbeat",
+                        extra={"task_id": task_id, "workflow_id": wf_id},
+                    )
+                _store_workflow_result(result)
+                _persist_workflow_state_to_redis(result)
+                payload = {
+                    "workflow_id": wf_id,
+                    "idempotency_key": idempotency_key,
+                    **input_data.model_dump(mode="json"),
+                }
+                enqueue_workflow_job(redis_client, payload)
+                return result, True
+            except Exception as exc:
+                logger.error(
+                    "production_workflow_enqueue_failed",
+                    extra={"task_id": task_id, "workflow_id": wf_id, "error": redact(str(exc))},
+                )
+                with _registry_lock:
+                    _active_workflows.pop(wf_id, None)
+                    if _task_to_workflow.get(task_id) == wf_id:
+                        _task_to_workflow.pop(task_id, None)
+                raise APIError(
+                    503,
+                    ErrorCode.SERVICE_UNAVAILABLE,
+                    "Workflow worker queue is currently unavailable; autonomous execution cannot run inside the API process.",
+                    retryable=True,
+                ) from exc
+
         try:
             from app.workers.workflow_worker import enqueue_workflow_job, is_workflow_worker_alive
 
@@ -750,13 +802,17 @@ def submit_autonomous_workflow(
                 result.durability_mode = "REDIS_WORKER"
                 _store_workflow_result(result)
                 _persist_workflow_state_to_redis(result)
-                payload = {"workflow_id": wf_id, **input_data.model_dump(mode="json")}
+                payload = {
+                    "workflow_id": wf_id,
+                    "idempotency_key": idempotency_key,
+                    **input_data.model_dump(mode="json"),
+                }
                 enqueue_workflow_job(redis_client, payload)
                 return result, True
         except Exception as exc:
             logger.debug("workflow_worker_dispatch_fallback_to_thread: %s", exc)
 
-        # Fallback: Launch workflow in a bounded daemon worker thread
+        # Development-only fallback: launch workflow in a bounded daemon thread
         t = threading.Thread(
             target=run_autonomous_task_workflow,
             args=(input_data, wf_id),

@@ -34,6 +34,7 @@ from sandbox.exceptions import (
 )
 from sandbox.path_guard import WorkspacePathGuard
 from sandbox.resource_monitor import WorkspaceResourceMonitor
+from sandbox.workspace_security import copy_repository_safely
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +51,36 @@ def container_runtime_available() -> bool:
         )
         return result.returncode == 0
     except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def gvisor_runtime_registered() -> bool:
+    """Verify that Docker actually has the gVisor (runsc) runtime registered.
+
+    Never trusts bare `shutil.which('runsc')` alone — inspects Docker's registered
+    runtimes JSON so an unregistered binary cannot falsely report readiness.
+    """
+    import json
+
+    try:
+        proc = subprocess.run(
+            ["docker", "info", "--format", "{{json .Runtimes}}"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        if proc.returncode != 0:
+            return False
+        raw = (proc.stdout or "").strip()
+        if not raw:
+            return False
+        parsed = json.loads(raw)
+        if isinstance(parsed, dict):
+            return "runsc" in parsed
+        return False
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError) as exc:
+        logger.debug("docker info runsc check failed: %s", exc)
         return False
 
 
@@ -86,9 +117,15 @@ class ContainerBackend(SandboxBackend):
         return bool(getattr(settings, "is_production", False)) or app_env in ("production", "prod")
 
     def _assert_production_gvisor_ready(self) -> None:
-        if self._is_production_env() and self._use_gvisor and not self._gvisor_verified:
+        if not self._is_production_env():
+            return
+        if not self._use_gvisor:
             raise SandboxSecurityError(
-                "gVisor (runsc) runtime is required when sandbox_use_gvisor=True in production."
+                "SECURITY POLICY VIOLATION: gVisor (runsc) cannot be disabled in production (SANDBOX_USE_GVISOR=false is forbidden)."
+            )
+        if not self._gvisor_verified:
+            raise SandboxSecurityError(
+                "SECURITY POLICY VIOLATION: gVisor (runsc) runtime is not registered with Docker daemon; production execution fails closed without runc fallback."
             )
 
     @property
@@ -101,22 +138,10 @@ class ContainerBackend(SandboxBackend):
         return self._gvisor_verified
 
     def _verify_gvisor_runtime(self) -> bool:
-        """Inspect docker daemon runtimes to verify if runsc is available."""
+        """Inspect Docker daemon registered runtimes to verify runsc is registered."""
         if not self._use_gvisor:
             return False
-        try:
-            proc = subprocess.run(
-                ["docker", "info", "--format", "{{json .Runtimes}}"],
-                capture_output=True,
-                text=True,
-                timeout=5,
-                check=False,
-            )
-            if proc.returncode == 0 and "runsc" in (proc.stdout or ""):
-                return True
-        except Exception as exc:
-            logger.debug("docker info runsc check failed: %s", exc)
-        return shutil.which("runsc") is not None
+        return gvisor_runtime_registered()
 
     def _resolve_task_root(self, task_id: str) -> Path:
         """Resolve and validate the workspace directory on the host."""
@@ -144,53 +169,7 @@ class ContainerBackend(SandboxBackend):
         self._monitors[task_id] = WorkspaceResourceMonitor(workspace_root=ws_path)
 
         if base_repo_path and base_repo_path.exists():
-            resolved_repo = base_repo_path.resolve()
-
-            def _ignore_escaping_symlinks(src_dir: str, names: list[str]) -> set[str]:
-                ignored: set[str] = set()
-                for name in names:
-                    p = Path(src_dir) / name
-                    if p.is_symlink():
-                        try:
-                            target_res = p.resolve()
-                            if not target_res.is_relative_to(resolved_repo):
-                                logger.warning(
-                                    "Skipping nested escaping symlink during container workspace copy: %s -> %s",
-                                    p,
-                                    target_res,
-                                )
-                                ignored.add(name)
-                        except Exception:
-                            ignored.add(name)
-                return ignored
-
-            for item in base_repo_path.iterdir():
-                if item.name == ".git":
-                    continue
-                if item.is_symlink():
-                    try:
-                        target_resolved = item.resolve()
-                        if not target_resolved.is_relative_to(resolved_repo):
-                            logger.warning(
-                                "Skipping escaping symlink during container workspace copy: %s -> %s",
-                                item,
-                                target_resolved,
-                            )
-                            continue
-                    except Exception as exc:
-                        logger.debug("Symlink resolution check failed on %s: %s", item, exc)
-                        continue
-                dest = ws_path / item.name
-                if item.is_dir():
-                    shutil.copytree(
-                        item,
-                        dest,
-                        symlinks=True,
-                        ignore=_ignore_escaping_symlinks,
-                        dirs_exist_ok=True,
-                    )
-                else:
-                    shutil.copy2(item, dest, follow_symlinks=False)
+            copy_repository_safely(base_repo_path, ws_path, include_git=False)
 
         return ws_path
 
@@ -273,10 +252,10 @@ class ContainerBackend(SandboxBackend):
             "--name",
             container_name,
             "--rm",
-            # Resource bounds (cgroups v2)
-            f"--cpus={getattr(settings, 'sandbox_cpu_limit', 2.0)}",
-            f"--memory={getattr(settings, 'sandbox_memory_limit', '4g')}",
-            f"--pids-limit={getattr(settings, 'sandbox_pid_limit', 512)}",
+            # Resource bounds (cgroups v2, tuned for 2 vCPU / 8 GB Azure VM)
+            f"--cpus={getattr(settings, 'sandbox_cpu_limit', 1.0)}",
+            f"--memory={getattr(settings, 'sandbox_memory_limit', '1536m')}",
+            f"--pids-limit={getattr(settings, 'sandbox_pid_limit', 128)}",
             # Filesystem isolation
             "--read-only",
             "--tmpfs",

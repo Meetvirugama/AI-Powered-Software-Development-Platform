@@ -114,6 +114,8 @@ class PlanReplanner:
                 "Return JSON with keys: title (string), description (string), "
                 "expected_files (list of repo-relative paths), verification (list of strings)."
             )
+            from app.core.config import get_settings
+
             req = LLMRequest(
                 model=get_settings().active_chat_model,
                 messages=[

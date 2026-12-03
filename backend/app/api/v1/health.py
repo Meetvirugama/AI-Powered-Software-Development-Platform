@@ -28,7 +28,7 @@ from app.schemas.health import (
     ReadinessResponse,
     WorkerHeartbeatSummary,
 )
-from sandbox.container_backend import container_runtime_available
+from sandbox.container_backend import container_runtime_available, gvisor_runtime_registered
 
 logger = logging.getLogger(__name__)
 
@@ -133,18 +133,25 @@ async def _sandbox_backend_ready(settings: Settings) -> bool:
                 result = await client.get(f"{settings.runner_base_url.rstrip('/')}/health")
                 result.raise_for_status()
                 data = result.json()
+            gvisor_ok = data.get("gvisor_verified") is True if settings.is_production else True
             return (
                 isinstance(data, dict)
                 and data.get("status") == "healthy"
                 and data.get("backend") == "container"
                 and data.get("shared_workspace_ready") is True
+                and gvisor_ok
             )
         except (httpx.HTTPError, httpx.InvalidURL, ValueError):
             logger.debug("readiness_check_runner_failed")
             return False
     if backend == "container":
-        return await asyncio.to_thread(container_runtime_available)
-    return backend == "local"
+        docker_ok = await asyncio.to_thread(container_runtime_available)
+        if not docker_ok:
+            return False
+        if settings.is_production:
+            return await asyncio.to_thread(gvisor_runtime_registered)
+        return True
+    return backend == "local" and not settings.is_production
 
 
 def _count_webhook_backlog() -> int:
@@ -430,8 +437,38 @@ async def health_readiness(request: Request, response: Response) -> ReadinessRes
     if not worker_liveness_ok and ((queue_depth or 0) > 0 or (processing_depth or 0) > 0):
         worker_progress_ok = False
 
+    workflow_worker_alive: bool | None = None
+    workflow_queue_depth: int | None = None
+    workflow_processing_depth: int | None = None
+    workflow_retry_depth: int | None = None
+    workflow_dead_letter_depth: int | None = None
+    if redis_health.status == "healthy":
+        def _collect_workflow_ops_metrics() -> tuple[bool, dict[str, int]]:
+            from app.workers.workflow_worker import (
+                get_workflow_queue_metrics,
+                is_workflow_worker_alive,
+            )
+
+            r_wf = get_redis()
+            return is_workflow_worker_alive(r_wf), get_workflow_queue_metrics(r_wf)
+
+        try:
+            workflow_worker_alive, wf_metrics = await asyncio.wait_for(
+                asyncio.to_thread(_collect_workflow_ops_metrics),
+                timeout=3.0,
+            )
+            workflow_queue_depth = wf_metrics["queue_depth"]
+            workflow_processing_depth = wf_metrics["processing_depth"]
+            workflow_retry_depth = wf_metrics["retry_depth"]
+            workflow_dead_letter_depth = wf_metrics["dead_letter_depth"]
+        except Exception as wf_exc:
+            logger.debug("workflow_metrics_readiness_error: %s", wf_exc)
+
     scanner_availability = await asyncio.to_thread(_collect_scanner_availability)
     sandbox_backend_ok = await _sandbox_backend_ready(settings)
+    gvisor_verified: bool | None = None
+    if settings.sandbox_backend.strip().lower() == "container":
+        gvisor_verified = await asyncio.to_thread(gvisor_runtime_registered)
 
     operations = OperationalReadinessMetrics(
         app_commit_sha=getattr(settings, "app_commit_sha", None),
@@ -447,6 +484,12 @@ async def health_readiness(request: Request, response: Response) -> ReadinessRes
         webhook_backlog=webhook_backlog,
         scanner_availability=scanner_availability,
         sandbox_backend_ok=sandbox_backend_ok,
+        gvisor_verified=gvisor_verified,
+        workflow_worker_alive=workflow_worker_alive,
+        workflow_queue_depth=workflow_queue_depth,
+        workflow_processing_depth=workflow_processing_depth,
+        workflow_retry_depth=workflow_retry_depth,
+        workflow_dead_letter_depth=workflow_dead_letter_depth,
     )
 
     # Determine overall status

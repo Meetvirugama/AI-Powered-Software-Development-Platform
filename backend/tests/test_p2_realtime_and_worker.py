@@ -282,9 +282,7 @@ def test_loop_bound_gateway_handles_no_loop_streams_and_closes():
 
 def test_orchestrator_isolates_execution_budgets_across_tasks(tmp_path):
     """BUG-04: Single TaskExecutionOrchestrator isolates ExecutionBudgetManager per task_id."""
-    from types import SimpleNamespace
     from uuid import UUID
-    from ai.services.execution_budget_manager import ExecutionBudget
     from app.services.task_execution_orchestrator import TaskExecutionOrchestrator
     from sandbox.workspace_manager import WorkspaceManager
 
@@ -302,7 +300,7 @@ def test_orchestrator_isolates_execution_budgets_across_tasks(tmp_path):
     assert mgr_b.is_budget_exhausted()[0] is False
     assert orch.budget_manager.budget.used_steps == 0
 
-    # Verify _record_step_executions_and_checkpoints updates task_a budget, not task_b or default template
+    # Verify _record_step_executions_and_checkpoints updates task_b budget, not task_a or default template
     exec_result = SimpleNamespace(
         steps_executed=[
             SimpleNamespace(
@@ -342,14 +340,17 @@ async def test_workflow_worker_multi_worker_heartbeat_reliable_dlq_and_recovery(
         def get(self, k: str):
             return store.get(k)
 
-        def set(self, k: str, v: str, ex: int | None = None):
+        def set(self, k: str, v: str, nx: bool = False, ex: int | None = None):
+            if nx and k in store:
+                return False
             store[k] = v
+            return True
 
         def delete(self, *keys: str):
             for k in keys:
                 store.pop(k, None)
 
-        def scan_iter(self, match: str | None = None):
+        def scan_iter(self, match: str | None = None, count: int | None = None):
             prefix = (match or "").rstrip("*")
             for k in list(store.keys()):
                 if not match or k.startswith(prefix):
@@ -374,11 +375,16 @@ async def test_workflow_worker_multi_worker_heartbeat_reliable_dlq_and_recovery(
                 return 1
             return 0
 
+        def ltrim(self, k: str, start: int, end: int):
+            arr = lists.get(k, [])
+            lists[k] = arr[start:] if end == -1 else arr[start : end + 1]
+            return True
+
         def blmove(self, src: str, dst: str, timeout: int, src_side: str, dst_side: str):
             arr = lists.get(src, [])
             if not arr:
                 return None
-            item = arr.pop(-1 if src_side == "RIGHT" else 0)
+            item = arr.pop(0 if src_side == "LEFT" else -1)
             lists.setdefault(dst, [])
             if dst_side == "LEFT":
                 lists[dst].insert(0, item)
@@ -388,33 +394,32 @@ async def test_workflow_worker_multi_worker_heartbeat_reliable_dlq_and_recovery(
 
     fake_redis = _ReliableFakeRedis()
     # Two workers alive; removing one must still keep is_workflow_worker_alive True
-    fake_redis.set(f"{ww.WORKFLOW_HEARTBEAT_KEY}:w1", '{"worker_id":"w1"}', ex=30)
-    fake_redis.set(f"{ww.WORKFLOW_HEARTBEAT_KEY}:w2", '{"worker_id":"w2"}', ex=30)
+    fake_redis.set(f"{ww.WORKFLOW_WORKER_HEARTBEAT_PREFIX}w1", '{"worker_id":"w1"}', ex=30)
+    fake_redis.set(f"{ww.WORKFLOW_WORKER_HEARTBEAT_PREFIX}w2", '{"worker_id":"w2"}', ex=30)
     assert ww.is_workflow_worker_alive(fake_redis) is True
-    fake_redis.delete(f"{ww.WORKFLOW_HEARTBEAT_KEY}:w1")
+    fake_redis.delete(f"{ww.WORKFLOW_WORKER_HEARTBEAT_PREFIX}w1")
     assert ww.is_workflow_worker_alive(fake_redis) is True
-    fake_redis.delete(f"{ww.WORKFLOW_HEARTBEAT_KEY}:w2")
+    fake_redis.delete(f"{ww.WORKFLOW_WORKER_HEARTBEAT_PREFIX}w2")
     assert ww.is_workflow_worker_alive(fake_redis) is False
 
-    # Stale recovery when owning worker heartbeat is absent
+    # Stale recovery when owning job lease is absent
     stale_payload = json.dumps(
         {
             "workflow_id": "wf-stale",
             "task_id": "task-stale",
-            "attempts": 0,
-            "_claimed_by": "dead-worker",
-            "_claimed_at": 1.0,
+            "attempt": 0,
+            "max_retries": 3,
         }
     )
     fake_redis.rpush(ww.WORKFLOW_PROCESSING_KEY, stale_payload)
     recovered = ww.recover_stale_workflow_jobs(fake_redis)
-    assert recovered == 1
+    assert recovered["requeued"] == 1
     assert len(lists.get(ww.WORKFLOW_PROCESSING_KEY, [])) == 0
     assert len(lists.get(ww.WORKFLOW_QUEUE_KEY, [])) == 1
 
     # Exceeded retries move to dead-letter after loop execution
     lists[ww.WORKFLOW_QUEUE_KEY] = [
-        json.dumps({"workflow_id": "wf-dlq", "task_id": "task-dlq", "attempts": 3})
+        json.dumps({"workflow_id": "wf-dlq", "task_id": "task-dlq", "attempt": 3, "max_retries": 3})
     ]
     monkeypatch.setattr(ww, "get_redis", lambda: fake_redis)
     monkeypatch.setattr(ww, "process_workflow_job", lambda _raw: (_ for _ in ()).throw(RuntimeError("boom")))
@@ -429,7 +434,9 @@ async def test_workflow_worker_multi_worker_heartbeat_reliable_dlq_and_recovery(
     await stopper
     assert len(lists.get(ww.WORKFLOW_PROCESSING_KEY, [])) == 0
     assert len(lists.get(ww.WORKFLOW_DLQ_KEY, [])) == 1
-    assert "boom" in json.loads(lists[ww.WORKFLOW_DLQ_KEY][0]).get("last_error", "")
+    dlq_record = json.loads(lists[ww.WORKFLOW_DLQ_KEY][0])
+    assert "boom" in dlq_record.get("last_error", "")
+    assert "boom" in dlq_record.get("dlq_reason", "")
 
 
 @pytest.mark.asyncio
@@ -467,5 +474,210 @@ async def test_workflow_worker_run_worker_initializes_llm_orchestrator(monkeypat
     assert observed.get("llm_gateway") is not None
     assert closed_calls == [True]
     assert teo_mod._default_orchestrator is None
+
+
+def test_durable_workflow_queue_claim_recovery_dlq_locks_and_no_prod_thread(monkeypatch):
+    """Durable workflow queue supports atomic claim, crash recovery, DLQ, locks, and blocks prod API threads."""
+    import json
+    import time
+    from ai.workflows.autonomous_task_workflow import (
+        AutonomousWorkflowInput,
+        AutonomousWorkflowStatus,
+        submit_autonomous_workflow,
+    )
+    from app.core.errors import APIError
+    from app.workers.workflow_worker import (
+        WORKFLOW_DLQ_KEY,
+        WORKFLOW_PROCESSING_KEY,
+        WORKFLOW_QUEUE_KEY,
+        WORKFLOW_RETRY_KEY,
+        acquire_job_lease,
+        acquire_task_lock,
+        claim_workflow_job,
+        enqueue_workflow_job,
+        get_workflow_queue_metrics,
+        promote_due_retry_jobs,
+        recover_stale_workflow_jobs,
+        release_job_lease,
+        release_task_lock,
+    )
+
+    class _FakeDurableRedis:
+        def __init__(self):
+            self.kv, self.lists, self.zsets = {}, {}, {}
+
+        def _alive(self, k):
+            e = self.kv.get(k)
+            if not e:
+                return None
+            v, exp = e
+            if exp is not None and time.time() >= exp:
+                self.kv.pop(k, None)
+                return None
+            return v
+
+        def get(self, k):
+            return self._alive(k)
+
+        def set(self, k, v, *, nx=False, ex=None):
+            if nx and self._alive(k) is not None:
+                return False
+            self.kv[k] = (str(v), time.time() + ex if ex else None)
+            return True
+
+        def delete(self, k):
+            return 1 if self.kv.pop(k, None) is not None else 0
+
+        def rpush(self, k, v):
+            lst = self.lists.setdefault(k, [])
+            lst.append(str(v))
+            return len(lst)
+
+        def lmove(self, s, d, ss, ds):
+            lst = self.lists.get(s, [])
+            if not lst:
+                return None
+            item = lst.pop(0) if ss == "LEFT" else lst.pop()
+            self.lists.setdefault(d, []).append(item)
+            return item
+
+        def lrem(self, k, c, v):
+            lst = self.lists.get(k, [])
+            out, rem = [], 0
+            for x in lst:
+                if x == v and (c == 0 or rem < abs(c)):
+                    rem += 1
+                    continue
+                out.append(x)
+            self.lists[k] = out
+            return rem
+
+        def lrange(self, k, a, b):
+            lst = self.lists.get(k, [])
+            return list(lst[a:]) if b == -1 else list(lst[a : b + 1])
+
+        def llen(self, k):
+            return len(self.lists.get(k, []))
+
+        def ltrim(self, k, a, b):
+            lst = self.lists.get(k, [])
+            self.lists[k] = lst[a:] if b == -1 else lst[a : b + 1]
+            return True
+
+        def zadd(self, k, m):
+            self.zsets.setdefault(k, {}).update({str(a): float(b) for a, b in m.items()})
+            return len(m)
+
+        def zrangebyscore(self, k, mn, mx):
+            return [a for a, b in self.zsets.get(k, {}).items() if mn <= b <= mx]
+
+        def zrem(self, k, m):
+            return 1 if self.zsets.get(k, {}).pop(str(m), None) is not None else 0
+
+        def zcard(self, k):
+            return len(self.zsets.get(k, {}))
+
+    r = _FakeDurableRedis()
+    assert enqueue_workflow_job(r, {"workflow_id": "wf-c1", "task_id": "t-c1", "max_retries": 1}, idempotency_key="t-c1:v1") == 1
+    assert enqueue_workflow_job(r, {"workflow_id": "wf-c1", "task_id": "t-c1", "max_retries": 1}, idempotency_key="t-c1:v1") == 0
+    assert claim_workflow_job(r) is not None and r.llen(WORKFLOW_PROCESSING_KEY) == 1
+    assert recover_stale_workflow_jobs(r)["requeued"] == 1
+    assert claim_workflow_job(r) is not None
+    assert recover_stale_workflow_jobs(r)["dead_lettered"] == 1 and r.llen(WORKFLOW_DLQ_KEY) == 1
+
+    assert acquire_task_lock(r, "t-c1", "wA", 60) is True
+    assert acquire_task_lock(r, "t-c1", "wB", 60) is False
+    release_task_lock(r, "t-c1", "wA")
+    assert acquire_job_lease(r, "wf-c1", "wA", 60) is True
+    assert acquire_job_lease(r, "wf-c1", "wB", 60) is False
+    release_job_lease(r, "wf-c1", "wA")
+
+    r.zadd(WORKFLOW_RETRY_KEY, {json.dumps({"workflow_id": "wf-r1", "task_id": "t-r1"}): time.time() - 1})
+    assert promote_due_retry_jobs(r) == 1
+    assert get_workflow_queue_metrics(r)["queue_depth"] == 1
+
+    fake_settings = SimpleNamespace(
+        is_production=True,
+        allow_api_thread_workflow_fallback=False,
+        workflow_worker_max_retries=3,
+    )
+    monkeypatch.setattr("app.core.config.get_settings", lambda: fake_settings)
+    monkeypatch.setattr("ai.workflows.autonomous_task_workflow.get_redis", lambda: r)
+
+    def _forbid_thread(*_a, **_kw):
+        raise AssertionError("Production API must never spawn a workflow thread")
+
+    monkeypatch.setattr("ai.workflows.autonomous_task_workflow.threading.Thread", _forbid_thread)
+    res, is_new = submit_autonomous_workflow(
+        AutonomousWorkflowInput(task_id="00000000-0000-0000-0000-000000000201", approved_plan_version=1),
+        background=True,
+    )
+    assert is_new is True
+    assert res.durability_mode == "REDIS_WORKER"
+    assert res.status == AutonomousWorkflowStatus.QUEUED
+
+    monkeypatch.setattr("ai.workflows.autonomous_task_workflow.get_redis", lambda: None)
+    with pytest.raises(APIError) as exc_info:
+        submit_autonomous_workflow(
+            AutonomousWorkflowInput(task_id="00000000-0000-0000-0000-000000000202", approved_plan_version=1),
+            background=True,
+        )
+    assert exc_info.value.status_code == 503
+
+
+def test_runner_policy_two_phase_npm_ci_gvisor_and_workspace_security(monkeypatch, tmp_path):
+    """Verify server-side runner policy, npm ci fail-closed Phase A, gVisor check, and workspace filtering."""
+    from app.core.config import Settings
+    from app.schemas.workspace import WorkspaceCommandResult
+    from runner.main import resolve_server_network_policy
+    from sandbox.container_backend import gvisor_runtime_registered
+    from sandbox.exceptions import SandboxSecurityError
+    from sandbox.two_phase_pipeline import TwoPhaseExecutionService
+    from sandbox.workspace_security import copy_repository_safely
+
+    assert resolve_server_network_policy(command="pytest", arguments=["-q"], execution_policy="offline_exec", requested_network_enabled=False) is False
+    with pytest.raises(SandboxSecurityError):
+        resolve_server_network_policy(command="pytest", arguments=["-q"], execution_policy="offline_exec", requested_network_enabled=True)
+    with pytest.raises(SandboxSecurityError):
+        resolve_server_network_policy(command="npm", arguments=["ci"], execution_policy="dependency_install", requested_network_enabled=True)
+    assert resolve_server_network_policy(command="npm", arguments=["ci", "--ignore-scripts"], execution_policy="dependency_install", requested_network_enabled=True) is True
+
+    pkg_dir = tmp_path / "node_proj"
+    pkg_dir.mkdir()
+    (pkg_dir / "package.json").write_text('{"name":"demo"}', encoding="utf-8")
+    (pkg_dir / "package-lock.json").write_text('{"lockfileVersion":3}', encoding="utf-8")
+    seen_calls = []
+
+    class _FailInstallBackend:
+        backend_type = "container"
+
+        def execute(self, **kw):
+            seen_calls.append(kw)
+            return WorkspaceCommandResult(success=False, command=kw["command"], exit_code=1, stdout="", stderr="err", error="err")
+
+    out = TwoPhaseExecutionService.run_two_phase_pipeline("t-npm", _FailInstallBackend(), pkg_dir, "npm", ["test"])
+    assert len(seen_calls) == 1 and seen_calls[0]["arguments"][0] == "ci" and "--ignore-scripts" in seen_calls[0]["arguments"]
+    assert out["phase_a_success"] is False and out["phase_b_test_result"] is None
+
+    monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/runsc" if name == "runsc" else None)
+    monkeypatch.setattr(
+        "sandbox.container_backend.subprocess.run",
+        lambda *a, **kw: SimpleNamespace(returncode=0, stdout='{"runc": {"path": "runc"}}'),
+    )
+    assert gvisor_runtime_registered() is False
+
+    cfg = Settings(app_env="development")
+    assert (cfg.sandbox_cpu_limit, cfg.sandbox_memory_limit, cfg.sandbox_pid_limit, cfg.sandbox_max_concurrent_tasks) == (1.0, "1536m", 128, 2)
+
+    src, dst, outside = tmp_path / "src_repo", tmp_path / "dst_ws", tmp_path / "outside.txt"
+    outside.write_text("host", encoding="utf-8")
+    src.mkdir()
+    (src / "app.py").write_text("print(1)\n", encoding="utf-8")
+    (src / ".env.example").write_text("KEY=\n", encoding="utf-8")
+    (src / ".npmrc").write_text("registry=https://example.invalid\n", encoding="utf-8")
+    (src / "escape").symlink_to(outside)
+    copy_repository_safely(src, dst, include_git=False)
+    assert (dst / "app.py").is_file() and (dst / ".env.example").is_file()
+    assert not (dst / ".npmrc").exists() and not (dst / "escape").exists()
 
 
