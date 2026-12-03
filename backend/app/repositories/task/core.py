@@ -649,19 +649,31 @@ class TaskCoreMixin(TaskRepositoryBase):
         *,
         limit: int = 50,
         offset: int = 0,
-    ) -> list[GitHubIssue]:
-        """List persisted GitHub issues for a repository, ordered by issue_number desc."""
+        state: str = "all",
+    ) -> tuple[list[tuple[GitHubIssue, uuid.UUID | None]], int]:
+        """Page through issues with their newest linked task and the filtered total."""
         repo_uuid = _ensure_uuid(repository_id)
         if repo_uuid is None:
-            return []
+            return [], 0
+        filters = [GitHubIssue.repository_id == repo_uuid]
+        if state != "all":
+            filters.append(func.lower(func.coalesce(GitHubIssue.state, "open")) == state)
+        task_id = (
+            select(Task.id)
+            .where(Task.repository_id == repo_uuid, Task.github_issue_id == GitHubIssue.id)
+            .order_by(Task.created_at.desc(), Task.id.desc())
+            .limit(1)
+            .scalar_subquery()
+        )
         stmt = (
-            select(GitHubIssue)
-            .where(GitHubIssue.repository_id == repo_uuid)
+            select(GitHubIssue, task_id)
+            .where(*filters)
             .order_by(GitHubIssue.issue_number.desc())
             .offset(offset)
             .limit(limit)
         )
-        return list(self.session.scalars(stmt).all())
+        total = self.session.scalar(select(func.count()).select_from(GitHubIssue).where(*filters)) or 0
+        return [(issue, linked_task_id) for issue, linked_task_id in self.session.execute(stmt)], total
 
     def get_task_by_issue(
         self,

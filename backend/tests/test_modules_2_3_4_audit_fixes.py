@@ -23,6 +23,7 @@ from app.models.github_installation import GitHubInstallation
 from app.models.repository import Repository, SyncStatus
 from app.models.repository_file import RepositoryFile
 from app.models.sync_job import SyncJob, SyncJobStage, SyncJobStatus
+from app.models.task import GitHubIssue
 from app.models.user import User
 from app.repositories.repository_repository import RepositoryRepository, normalize_repo_path
 from scanner.walker import FileWalker, classify_file, is_secret_file
@@ -72,6 +73,36 @@ def test_list_repositories_reports_true_total_in_header(client: TestClient, db_s
 
     page2 = client.get("/api/v1/repositories?page=2&page_size=6", headers=headers)
     assert len(page2.json()) == 1
+
+
+def test_default_repository_list_is_bounded(client: TestClient, db_session) -> None:
+    _, _, headers = _seed_user_with_repos(db_session, count=105)
+    first = client.get("/api/v1/repositories", headers=headers)
+    second = client.get("/api/v1/repositories?page=2", headers=headers)
+    assert first.status_code == second.status_code == 200
+    assert first.headers["x-total-count"] == second.headers["x-total-count"] == "105"
+    first_ids = {item["id"] for item in first.json()}
+    second_ids = {item["id"] for item in second.json()}
+    assert len(first_ids) == 100 and len(second_ids) == 5
+    assert first_ids.isdisjoint(second_ids)
+
+
+def test_repository_issues_paginate_after_filtering(client: TestClient, db_session) -> None:
+    _, (repo,), headers = _seed_user_with_repos(db_session)
+    db_session.add_all([
+        GitHubIssue(
+            repository_id=repo.id, issue_number=number, title=f"Issue {number}",
+            html_url=f"https://github.com/owner/repo/issues/{number}",
+            state="open" if number <= 52 else "closed",
+        )
+        for number in range(1, 55)
+    ])
+    db_session.commit()
+    path = f"/api/v1/repositories/{repo.id}/issues"
+    response = client.get(path, headers=headers, params={"state": "open", "page": 2})
+    assert response.status_code == 200
+    assert response.headers["x-total-count"] == "52"
+    assert [issue["issue_number"] for issue in response.json()] == [2, 1]
 
 
 def test_sync_jobs_endpoint_exposes_stage_and_failure_reason(client: TestClient, db_session) -> None:

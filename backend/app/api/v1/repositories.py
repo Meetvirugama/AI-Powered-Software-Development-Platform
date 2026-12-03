@@ -160,19 +160,10 @@ def list_repositories(
     """
     repo_repo = RepositoryRepository(db)
     user_id = _request_user_id(request)
-    try:
-        response.headers["X-Total-Count"] = str(repo_repo.count_by_user(user_id))
-    except Exception as exc:  # test doubles without count support
-        logger.debug("repository_count_unavailable: %s", exc)
-    if page is not None or page_size is not None or skip is not None or limit is not None:
-        calc_skip = skip if skip is not None else ((page - 1) * page_size if page and page_size else 0)
-        calc_limit = limit if limit is not None else (page_size if page_size else None)
-        try:
-            repositories = repo_repo.list_by_user(user_id, skip=calc_skip, limit=calc_limit)
-        except TypeError:
-            repositories = repo_repo.list_by_user(user_id)
-    else:
-        repositories = repo_repo.list_by_user(user_id)
+    response.headers["X-Total-Count"] = str(repo_repo.count_by_user(user_id))
+    calc_limit = limit or page_size or 100
+    calc_skip = skip if skip is not None else ((page or 1) - 1) * (page_size or calc_limit)
+    repositories = repo_repo.list_by_user(user_id, skip=calc_skip, limit=calc_limit)
 
     if not repositories:
         return []

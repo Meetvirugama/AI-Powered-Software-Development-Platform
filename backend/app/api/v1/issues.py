@@ -16,7 +16,7 @@ from __future__ import annotations
 import logging
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, Request, status
+from fastapi import APIRouter, Depends, Query, Request, Response, status
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -321,7 +321,10 @@ async def import_github_issue(
 async def list_repository_issues(
     repository_id: UUID,
     request: Request,
+    response: Response,
     state: str = Query(default="all", pattern="^(open|closed|all)$"),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=50, ge=1, le=100),
     sync_remote: bool = Query(default=False, description="Optionally fetch live open issues from GitHub"),
     db: Session = Depends(get_db),
 ) -> list[GitHubIssueResponse]:
@@ -356,18 +359,17 @@ async def list_repository_issues(
                 logger.warning("list_repository_issues_remote_sync_warning", extra={"error": redact(str(exc))})
 
     def _query_local_issues():
-        local_issues = task_repo.list_issues_by_repository(repo.id)
-        if state != "all":
-            local_issues = [i for i in local_issues if (i.state or "open").lower() == state.lower()]
-        out: list[GitHubIssueResponse] = []
-        for issue in local_issues:
-            linked_task = task_repo.get_task_by_issue(repo.id, issue.id)
-            out.append(
-                _serialize_issue(issue, task_id=str(linked_task.id) if linked_task else None)
-            )
-        return out
+        local_issues, total = task_repo.list_issues_by_repository(
+            repo.id, state=state, offset=(page - 1) * page_size, limit=page_size
+        )
+        return [
+            _serialize_issue(issue, task_id=str(task_id) if task_id else None)
+            for issue, task_id in local_issues
+        ], total
 
-    return await run_db(db, _query_local_issues)
+    issues, total = await run_db(db, _query_local_issues)
+    response.headers["X-Total-Count"] = str(total)
+    return issues
 
 
 @router.post(

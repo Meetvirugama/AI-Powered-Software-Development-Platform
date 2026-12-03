@@ -1,5 +1,5 @@
-import { describe, it, expect, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { http, HttpResponse } from 'msw';
@@ -206,6 +206,40 @@ describe('Tasks Page', () => {
         screen.queryByText(/Fix Token Budget Overflow in AST Analyzer/i)
       ).toBeNull();
     });
+  });
+
+  it('sends one debounced request and restarts pagination at page one', async () => {
+    const requests: Array<{ page: string | null; search: string | null }> = [];
+    server.use(http.get('*/api/v1/tasks', ({ request }) => {
+      const params = new URL(request.url).searchParams;
+      const page = params.get('page');
+      const search = params.get('search');
+      requests.push({ page, search });
+      return HttpResponse.json({ items: [mockSampleTask], total: 24, page: Number(page), page_size: 12 });
+    }));
+    const view = renderWithProviders(<Tasks />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Next Page' }));
+    await screen.findByText('Page 2 of 2');
+    requests.length = 0;
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const input = screen.getByRole('searchbox');
+      for (const value of ['D', 'De', 'Deploy']) {
+        fireEvent.change(input, { target: { value } });
+      }
+      await act(() => vi.advanceTimersByTimeAsync(299));
+      expect(requests).toEqual([]);
+      await act(() => vi.advanceTimersByTimeAsync(1));
+      await vi.waitFor(() => expect(requests).toEqual([{ page: '1', search: 'Deploy' }]));
+
+      fireEvent.change(input, { target: { value: 'Discard after unmount' } });
+      view.unmount();
+      await act(() => vi.advanceTimersByTimeAsync(300));
+      expect(requests).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('displays empty state when search matches no tasks', async () => {
