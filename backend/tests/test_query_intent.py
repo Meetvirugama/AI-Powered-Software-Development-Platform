@@ -9,8 +9,8 @@ from uuid import uuid4
 
 import pytest
 
-from backend.ai.retrieval.base import CodeChunk
-from backend.ai.retrieval.fusion import (
+from ai.retrieval.base import CodeChunk
+from ai.retrieval.fusion import (
     CONCEPTUAL,
     CONFIGURATION_LOOKUP,
     DEBUGGING,

@@ -202,6 +202,7 @@ def test_production_config_rejects_unencrypted_remote_redis():
     """Verify validate_production_security fails closed on non-TLS remote production Redis."""
     with pytest.raises(ValueError, match="Remote production Redis connection must use TLS"):
         Settings(
+            _env_file=None,
             app_env="production",
             jwt_secret="super-secret-key-that-is-at-least-32-chars-long!",
             cookie_secure=True,
@@ -214,6 +215,7 @@ def test_production_config_rejects_unencrypted_remote_redis():
 def test_production_config_accepts_tls_remote_redis():
     """Verify validate_production_security accepts rediss:// for remote production Redis."""
     settings = Settings(
+        _env_file=None,
         app_env="production",
         jwt_secret="super-secret-key-that-is-at-least-32-chars-long!",
         cookie_secure=True,

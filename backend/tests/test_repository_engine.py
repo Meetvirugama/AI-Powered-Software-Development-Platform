@@ -17,11 +17,11 @@ from uuid import uuid4
 
 import pytest
 
-from backend.scanner.detector import LanguageDetector
-from backend.scanner.extractor import SymbolExtractor
-from backend.scanner.parser import Parser
-from backend.scanner.symbols import FileInfo
-from backend.scanner.walker import FileWalker
+from scanner.detector import LanguageDetector
+from scanner.extractor import SymbolExtractor
+from scanner.parser import Parser
+from scanner.symbols import FileInfo
+from scanner.walker import FileWalker
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 

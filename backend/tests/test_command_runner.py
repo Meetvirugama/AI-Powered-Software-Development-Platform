@@ -41,6 +41,24 @@ skip_no_docker = pytest.mark.skipif(
 
 
 def _is_pid_alive(pid: int) -> bool:
+    if not pid or pid <= 0:
+        return False
+    if sys.platform == "win32":
+        import ctypes
+
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        STILL_ACTIVE = 259
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+        if not handle:
+            return False
+        try:
+            exit_code = ctypes.c_ulong()
+            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+                return False
+            return exit_code.value == STILL_ACTIVE
+        finally:
+            kernel32.CloseHandle(handle)
     try:
         os.kill(pid, 0)
         return True
@@ -58,7 +76,7 @@ import subprocess, sys, time, pathlib
 
 grandchild_code = '''
 import time, os, pathlib
-pathlib.Path({str(grandchild_marker)!r}).write_text(str(os.getpid()))
+pathlib.Path({grandchild_marker.as_posix()!r}).write_text(str(os.getpid()))
 time.sleep(60)
 '''
 child = subprocess.Popen([sys.executable, "-c", grandchild_code])
@@ -102,6 +120,10 @@ time.sleep(60)
     assert not _is_pid_alive(grandchild_pid), "Grandchild process remained alive"
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="Windows taskkill /T /PID cannot reap grandchildren after the session leader exits",
+)
 def test_kill_process_tree_handles_dead_leader(tmp_path: Path):
     """Spawns a grandchild where the leader exits immediately; verifies kill_process_tree still kills grandchild."""
     grandchild_marker = tmp_path / "gc_pid.txt"
@@ -112,7 +134,7 @@ import subprocess, sys, time, os, pathlib
 
 gc_code = '''
 import time, os, pathlib
-pathlib.Path({str(grandchild_marker)!r}).write_text(str(os.getpid()))
+pathlib.Path({grandchild_marker.as_posix()!r}).write_text(str(os.getpid()))
 time.sleep(60)
 '''
 # Child detached inside same PGID
@@ -159,16 +181,22 @@ sys.exit(0)
     assert not _is_pid_alive(grandchild_pid), "Grandchild survived dead leader process group kill"
 
 
-def test_kill_process_tree_safe_on_invalid_pids():
+def test_kill_process_tree_safe_on_invalid_pids(monkeypatch):
     """Verifies kill_process_tree handles 0, negative PIDs, and nonexistent PIDs without error."""
-    # Must not kill self or caller
-    kill_process_tree(0)
-    kill_process_tree(-1)
-    kill_process_tree(-99999)
+    # Guard os.killpg/os.kill so mutation testing of `pid <= 0` can never SIGKILL the host process group on POSIX
+    signaled: list[tuple[str, int, int]] = []
+    monkeypatch.setattr("sandbox.command_runner.os.killpg", lambda pgid, sig: signaled.append(("killpg", pgid, sig)))
+    monkeypatch.setattr("sandbox.command_runner.os.kill", lambda pid, sig: signaled.append(("kill", pid, sig)))
 
-    # Non-existent PID should be handled gracefully
-    kill_process_tree(9999999)
-    assert True
+    assert kill_process_tree(0) is None
+    assert kill_process_tree(-1) is None
+    assert kill_process_tree(-99999) is None
+    assert signaled == []
+
+    # Non-existent positive PID attempts signal delivery safely without killing caller
+    caller_pid = os.getpid()
+    assert kill_process_tree(9999999) is None
+    assert _is_pid_alive(caller_pid)
 
 
 @skip_no_docker

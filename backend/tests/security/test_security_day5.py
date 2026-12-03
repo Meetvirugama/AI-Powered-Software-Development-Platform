@@ -16,7 +16,7 @@ from app.core.errors import APIError, api_error_handler
 from app.core.input_security import (
     UnsafePathError, require_safe_repo_path, resolve_within_root, validate_repo_relative_path,
 )
-from backend.scanner.walker import FileWalker
+from scanner.walker import FileWalker
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 

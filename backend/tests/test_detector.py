@@ -1,7 +1,7 @@
 import os
 import pytest
-from backend.scanner.detector import LanguageDetector
-from backend.scanner.symbols import FileInfo
+from scanner.detector import LanguageDetector
+from scanner.symbols import FileInfo
 
 @pytest.fixture
 def detector():

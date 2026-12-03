@@ -7,10 +7,10 @@ from __future__ import annotations
 from unittest.mock import MagicMock
 from uuid import uuid4
 
-from backend.ai.retrieval.base import CodeChunk
-from backend.ai.retrieval.reranker import CrossEncoderReranker
-from backend.ai.retrieval.reranker_factory import create_reranker, create_serving_reranker
-from backend.ai.retrieval.reranker_onnx import ONNXCrossEncoderReranker
+from ai.retrieval.base import CodeChunk
+from ai.retrieval.reranker import CrossEncoderReranker
+from ai.retrieval.reranker_factory import create_reranker, create_serving_reranker
+from ai.retrieval.reranker_onnx import ONNXCrossEncoderReranker
 
 
 def _make_chunk(name: str = "chunk", score: float = 0.5) -> CodeChunk:

@@ -9,10 +9,10 @@ from uuid import uuid4
 
 import pytest
 
-from backend.ai.retrieval.base import CodeChunk
-from backend.ai.retrieval.cache import RetrievalResultCache
-from backend.ai.retrieval.graph_expansion import SymbolGraphExpander
-from backend.ai.retrieval.hybrid import HybridRetriever
+from ai.retrieval.base import CodeChunk
+from ai.retrieval.cache import RetrievalResultCache
+from ai.retrieval.graph_expansion import SymbolGraphExpander
+from ai.retrieval.hybrid import HybridRetriever
 
 
 def _make_chunk(name: str = "chunk", score: float = 0.8) -> CodeChunk:

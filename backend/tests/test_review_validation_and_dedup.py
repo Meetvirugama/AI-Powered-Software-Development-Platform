@@ -207,3 +207,54 @@ def test_filter_against_existing_pr_comments(deduplicator):
     filtered = deduplicator.filter_against_existing_pr_comments(candidates, existing)
     assert len(filtered) == 1
     assert filtered[0]["line"] == 25
+
+
+def test_validation_line_bound_and_max_publishable_boundaries(validator):
+    ok, _ = validator.validate_finding(
+        {"file_path": "src/a.py", "start_line": 550, "evidence": "return unsafe_value + 1"},
+        file_line_counts={"src/a.py": 50},
+    )
+    assert ok is True
+
+    too_far, err = validator.validate_finding(
+        {"file_path": "src/a.py", "start_line": 551, "evidence": "return unsafe_value + 1"},
+        file_line_counts={"src/a.py": 50},
+    )
+    assert too_far is False
+    assert err is not None
+
+    findings = [
+        {
+            "category": "security",
+            "severity": "HIGH",
+            "confidence": "high",
+            "title": f"Finding {i}",
+            "evidence": "cursor.execute(f'SELECT * FROM t{i}')",
+            "source_reference": {"file_path": "src/db.py", "start_line": i + 1},
+        }
+        for i in range(4)
+    ]
+    res = validator.evaluate_quality_gate(
+        findings=findings,
+        changed_lines_by_file={"src/db.py": {1, 2, 3, 4}},
+        changed_lines_only=True,
+        max_publishable=2,
+    )
+    assert res.publishable_count == 2
+    assert len(res.platform_findings) == 4
+
+
+def test_dedup_line_distance_overlap_and_empty_existing(deduplicator):
+    assert deduplicator.filter_against_existing_pr_comments([{"path": "a.py", "line": 1, "body": "x"}], []) == [
+        {"path": "a.py", "line": 1, "body": "x"}
+    ]
+
+    # Distinct titles/evidence (different fingerprints), token overlap = 2/4 = 0.5 merges at +/- 2 lines, stays distinct at +/- 3
+    base = {"file_path": "a.py", "start_line": 10, "category": "security", "severity": "HIGH", "title": "hardcoded token", "evidence": "tok_a = '12345678'"}
+    near_exact_half = {"file_path": "a.py", "start_line": 12, "category": "security", "severity": "MEDIUM", "title": "hardcoded token leak detected", "evidence": "val_b = 'abcdefgh'"}
+    far_exact_half = {"file_path": "a.py", "start_line": 13, "category": "security", "severity": "MEDIUM", "title": "hardcoded token leak detected", "evidence": "val_b = 'abcdefgh'"}
+    near_below_half = {"file_path": "a.py", "start_line": 11, "category": "security", "severity": "MEDIUM", "title": "hardcoded alpha beta gamma delta", "evidence": "val_c = 'zyxwvuts'"}
+
+    assert len(deduplicator.deduplicate_intra_run([base, near_exact_half], repository_id="r")) == 1
+    assert len(deduplicator.deduplicate_intra_run([base, far_exact_half], repository_id="r")) == 2
+    assert len(deduplicator.deduplicate_intra_run([base, near_below_half], repository_id="r")) == 2

@@ -15,11 +15,11 @@ from __future__ import annotations
 from pathlib import Path
 import pytest
 
-from backend.scanner.detector import LanguageDetector
-from backend.scanner.extractor import SymbolExtractor
-from backend.scanner.parser import Parser
-from backend.scanner.source_location import SourceLocationResolver
-from backend.scanner.target_selector import TargetSelectionResult, TargetSelector
+from scanner.detector import LanguageDetector
+from scanner.extractor import SymbolExtractor
+from scanner.parser import Parser
+from scanner.source_location import SourceLocationResolver
+from scanner.target_selector import TargetSelectionResult, TargetSelector
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures" / "ast_sample"
 

@@ -9,8 +9,8 @@ from uuid import uuid4
 
 import pytest
 
-from backend.ai.retrieval.base import CodeChunk
-from backend.ai.retrieval.evaluation import (
+from ai.retrieval.base import CodeChunk
+from ai.retrieval.evaluation import (
     RETRIEVAL_BENCHMARK_DATASET,
     BenchmarkQuery,
     compute_latency_percentiles,

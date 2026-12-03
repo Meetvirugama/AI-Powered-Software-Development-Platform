@@ -1,6 +1,6 @@
 import os
 import pytest
-from backend.scanner.walker import FileWalker
+from scanner.walker import FileWalker
 
 def test_file_walker_skips_and_counts(tmp_path):
     # Setup our own temporary test environment or use the fixtures directory.

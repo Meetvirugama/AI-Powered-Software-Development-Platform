@@ -59,10 +59,16 @@ else:
 if "DATABASE_URL" not in os.environ:
     os.environ["DATABASE_URL"] = TEST_DATABASE_URL
 
-# Disable background workers and startup reconciliation during tests so they
+# Disable background workers, rate limiting, and set safe non-production defaults during tests so they
 # don't interfere with test isolation or trigger real network/DB calls.
+os.environ.setdefault("APP_ENV", "testing")
+os.environ.setdefault("ENVIRONMENT", "testing")
+os.environ.setdefault("COOKIE_SECURE", "false")
+os.environ.setdefault("JWT_SECRET", "test-jwt-secret-key-at-least-32-chars")
+os.environ.setdefault("GITHUB_WEBHOOK_SECRET", "test-github-webhook-secret")
 os.environ.setdefault("DISABLE_EMBEDDED_WEBHOOK_WORKER", "true")
 os.environ.setdefault("RUN_STARTUP_RECONCILIATION", "false")
+os.environ.setdefault("RATE_LIMIT_ENABLED", "false")
 os.environ["ENABLE_DEV_LOGIN"] = "false"
 
 # Enforce Groq-only + Jina-only env defaults during test bootstrap so any local
@@ -307,10 +313,11 @@ def test_user(db_session: Session) -> object:
 
 
 @pytest.fixture
-def auth_headers(test_user, monkeypatch) -> dict[str, str]:
+def auth_headers(test_user, monkeypatch, request) -> dict[str, str]:
     """Generate valid Bearer auth headers for the test_user."""
     monkeypatch.setenv("JWT_SECRET", "test-secret-key-12345")
     get_settings.cache_clear()
+    request.addfinalizer(get_settings.cache_clear)
     from app.core.security import create_access_token
 
     token, _ = create_access_token(user_id=str(test_user.id))
@@ -427,3 +434,52 @@ def record_verified_commit(task_git):
         return revision
 
     return record
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _fast_fail_unavailable_local_redis_on_win32():
+    """Avoid Windows 2-second-per-attempt TCP SYN refusal delays when local Redis (6379) is down.
+
+    Preserves exact ``ConnectionError`` semantics while matching Linux instant ECONNREFUSED speed.
+    """
+    import socket
+    import sys
+
+    if sys.platform != "win32":
+        yield
+        return
+
+    try:
+        with socket.create_connection(("127.0.0.1", 6379), timeout=0.05):
+            redis_running = True
+    except OSError:
+        redis_running = False
+
+    if redis_running:
+        yield
+        return
+
+    import redis.asyncio.connection as aioredis_conn
+    import redis.connection as sync_redis_conn
+
+    orig_sync_connect = sync_redis_conn.Connection._connect
+    orig_async_connect = aioredis_conn.Connection._connect
+    local_hosts = {"localhost", "127.0.0.1", "::1"}
+
+    def _fast_sync_connect(self):
+        if getattr(self, "host", None) in local_hosts and int(getattr(self, "port", 0) or 0) == 6379:
+            raise OSError(10061, "No connection could be made because the target machine actively refused it")
+        return orig_sync_connect(self)
+
+    async def _fast_async_connect(self):
+        if getattr(self, "host", None) in local_hosts and int(getattr(self, "port", 0) or 0) == 6379:
+            raise OSError(10061, "No connection could be made because the target machine actively refused it")
+        return await orig_async_connect(self)
+
+    sync_redis_conn.Connection._connect = _fast_sync_connect
+    aioredis_conn.Connection._connect = _fast_async_connect
+    try:
+        yield
+    finally:
+        sync_redis_conn.Connection._connect = orig_sync_connect
+        aioredis_conn.Connection._connect = orig_async_connect

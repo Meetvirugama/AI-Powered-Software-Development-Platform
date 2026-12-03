@@ -174,10 +174,10 @@ from ai.schemas.grounding import GroundingValidator
 from app.models.code_chunk import CodeChunk
 from app.models.code_symbol import CodeSymbol
 from app.models.repository_file import RepositoryFile
-from backend.indexer.chunker import SymbolChunker
-from backend.scanner.detector import LanguageDetector as BackendLanguageDetector
-from backend.scanner.extractor import SymbolExtractor as BackendSymbolExtractor
-from backend.scanner.walker import FileWalker
+from indexer.chunker import SymbolChunker
+from scanner.detector import LanguageDetector as BackendLanguageDetector
+from scanner.extractor import SymbolExtractor as BackendSymbolExtractor
+from scanner.walker import FileWalker
 
 
 # Week 3 Day 7 Final End-to-End Acceptance & Integration Test Suite.

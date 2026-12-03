@@ -17,12 +17,12 @@ from uuid import uuid4
 
 import pytest
 
-from backend.scanner.detector import LanguageDetector
-from backend.scanner.extractor import SymbolExtractor
-from backend.scanner.import_tracker import ImportTracker
-from backend.scanner.parser import Parser
-from backend.scanner.source_location import ResolutionResult, SourceLocationResolver
-from backend.scanner.symbols import FileInfo, SourceRange
+from scanner.detector import LanguageDetector
+from scanner.extractor import SymbolExtractor
+from scanner.import_tracker import ImportTracker
+from scanner.parser import Parser
+from scanner.source_location import ResolutionResult, SourceLocationResolver
+from scanner.symbols import FileInfo, SourceRange
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures" / "ast_sample"
 

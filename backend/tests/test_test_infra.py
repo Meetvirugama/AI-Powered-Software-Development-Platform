@@ -6,7 +6,7 @@ import requests
 from sqlalchemy.orm import Session
 
 from app.models.user import User
-from backend.tests.mocks.github import (
+from tests.mocks.github import (
     DEFAULT_MOCK_USER,
     DEFAULT_MOCK_INSTALLATIONS,
     DEFAULT_MOCK_REPOSITORIES,
@@ -77,7 +77,7 @@ def test_fake_redis_fixture(fake_redis) -> None:
 def test_github_stub_functions_direct() -> None:
     """Verify stub_list_repos, stub_get_repo, and stub_installation_token directly with responses."""
     import responses
-    from backend.tests.mocks.github import (
+    from tests.mocks.github import (
         stub_list_repos,
         stub_get_repo,
         stub_installation_token,

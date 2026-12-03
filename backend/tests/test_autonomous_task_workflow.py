@@ -149,6 +149,71 @@ def test_workflow_fails_safely_when_approval_missing(mock_appr):
     assert res.step_records["VALIDATE_APPROVAL"].status == "FAILED"
 
 
+def test_workflow_short_circuits_and_respects_flags_when_diff_invalid():
+    call_order: list[str] = []
+
+    def mk(name: str, val):
+        def _fn(*a, **kw):
+            call_order.append(name)
+            return val
+
+        return _fn
+
+    with (
+        patch("ai.workflows.autonomous_task_workflow.step_validate_approval", side_effect=mk("approval", {"plan_version": 2})),
+        patch("ai.workflows.autonomous_task_workflow.step_initialize_workspace", side_effect=mk("ws", {"workspace_path": "/tmp/w"})),
+        patch("ai.workflows.autonomous_task_workflow.step_execute_plan_and_synthesize", side_effect=mk("exec", {"step_count": 1})),
+        patch("ai.workflows.autonomous_task_workflow.step_validate_plan_bound_diff", side_effect=ValueError("Unauthorized file outside plan scope")),
+        patch("ai.workflows.autonomous_task_workflow.step_run_tests_and_repair", side_effect=mk("tests", {"test_status": "PASSED"})),
+        patch("ai.workflows.autonomous_task_workflow.step_run_independent_verification", side_effect=mk("verify", {"status": "PASSED"})),
+        patch("ai.workflows.autonomous_task_workflow.step_publish_draft_pr_if_authorized", side_effect=mk("publish", {"pr_number": 1})),
+    ):
+        res = run_autonomous_task_workflow(
+            AutonomousWorkflowInput(
+                task_id=str(uuid.uuid4()),
+                approved_plan_version=2,
+                run_tests=True,
+                auto_repair=True,
+                publication_authorized=True,
+            )
+        )
+
+    assert res.status == AutonomousWorkflowStatus.FAILED
+    assert call_order == ["approval", "ws", "exec"]
+    assert "tests" not in call_order
+    assert "verify" not in call_order
+    assert "publish" not in call_order
+    assert res.completed_steps == ["VALIDATE_APPROVAL", "INITIALIZE_WORKSPACE", "EXECUTE_APPROVED_PLAN"]
+    assert "Unauthorized file outside plan scope" in (res.error_summary or "")
+
+
+def test_workflow_skips_tests_and_publication_when_flags_false():
+    call_order: list[str] = []
+
+    with (
+        patch("ai.workflows.autonomous_task_workflow.step_validate_approval", side_effect=lambda *a, **kw: call_order.append("approval") or {}),
+        patch("ai.workflows.autonomous_task_workflow.step_initialize_workspace", side_effect=lambda *a, **kw: call_order.append("ws") or {}),
+        patch("ai.workflows.autonomous_task_workflow.step_execute_plan_and_synthesize", side_effect=lambda *a, **kw: call_order.append("exec") or {}),
+        patch("ai.workflows.autonomous_task_workflow.step_validate_plan_bound_diff", side_effect=lambda *a, **kw: call_order.append("diff") or {}),
+        patch("ai.workflows.autonomous_task_workflow.step_run_tests_and_repair", side_effect=lambda *a, **kw: call_order.append("tests") or {}),
+        patch("ai.workflows.autonomous_task_workflow.step_run_independent_verification", side_effect=lambda *a, **kw: call_order.append("verify") or {"status": "PASSED"}),
+        patch("ai.workflows.autonomous_task_workflow.step_publish_draft_pr_if_authorized", side_effect=lambda *a, **kw: call_order.append("publish") or {}),
+    ):
+        res = run_autonomous_task_workflow(
+            AutonomousWorkflowInput(
+                task_id=str(uuid.uuid4()),
+                approved_plan_version=1,
+                run_tests=False,
+                auto_repair=False,
+                publication_authorized=False,
+            )
+        )
+
+    assert res.status == AutonomousWorkflowStatus.COMPLETED
+    assert call_order == ["approval", "ws", "exec", "diff", "verify"]
+    assert res.pull_request is None
+
+
 # ---------------------------------------------------------------------------
 # API Integration Tests (HTTP 202 & Workflow Status)
 # ---------------------------------------------------------------------------

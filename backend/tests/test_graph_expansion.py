@@ -9,8 +9,8 @@ from uuid import uuid4
 
 import pytest
 
-from backend.ai.retrieval.base import CodeChunk
-from backend.ai.retrieval.graph_expansion import SymbolGraphExpander
+from ai.retrieval.base import CodeChunk
+from ai.retrieval.graph_expansion import SymbolGraphExpander
 
 
 def _make_candidate(symbol_id=None, content="def sample(): pass") -> CodeChunk:

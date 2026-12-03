@@ -32,10 +32,10 @@ from app.models.github_installation import GitHubInstallation
 from app.models.repository import Repository, SyncStatus
 from app.models.repository_file import RepositoryFile
 from app.models.user import User
-from backend.indexer.chunker import SymbolChunker
-from backend.scanner.detector import LanguageDetector
-from backend.scanner.extractor import SymbolExtractor
-from backend.scanner.walker import FileWalker
+from indexer.chunker import SymbolChunker
+from scanner.detector import LanguageDetector
+from scanner.extractor import SymbolExtractor
+from scanner.walker import FileWalker
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 
