@@ -46,6 +46,7 @@ import { RecoveryPanel } from '../components/tasks/RecoveryPanel';
 import { LoadingSpinner } from '../components/shared/LoadingSpinner';
 import { ErrorMessage } from '../components/shared/ErrorMessage';
 import { cn } from '../lib/utils';
+import { SafeExternalLink } from '../components/shared/SafeExternalLink';
 
 function formatDate(dateStr: string): string {
   try {
@@ -232,7 +233,7 @@ export function TaskDetail() {
               <TaskStatusBadge status={task.status} size="md" />
 
               {task.source?.issue_url && (
-                <a
+                <SafeExternalLink
                   href={task.source.issue_url}
                   target="_blank"
                   rel="noopener noreferrer"
@@ -240,7 +241,7 @@ export function TaskDetail() {
                 >
                   <span>Issue #{task.source.issue_number}</span>
                   <ExternalLink className="h-3 w-3" />
-                </a>
+                </SafeExternalLink>
               )}
             </div>
 

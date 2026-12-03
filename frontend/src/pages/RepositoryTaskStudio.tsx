@@ -94,6 +94,8 @@ import {
   RepositoryTaskVerificationTab,
   RepositoryTaskWorkspaceTab,
 } from '../components/taskStudio/TaskPhasePanels';
+import { SafeExternalLink } from '../components/shared/SafeExternalLink';
+import { getSafeExternalUrl } from '../lib/safeUrl';
 
 const STATUS_BADGE_MAP: Record<
   string,
@@ -964,9 +966,11 @@ export function RepositoryTaskStudio() {
       case 'tab_pr':
         setActiveTab('pr');
         break;
-      case 'open_pr':
-        if (draftPR?.pr_url) window.open(draftPR.pr_url, '_blank', 'noopener,noreferrer');
+      case 'open_pr': {
+        const safePrUrl = getSafeExternalUrl(draftPR?.pr_url);
+        if (safePrUrl) window.open(safePrUrl, '_blank', 'noopener,noreferrer');
         break;
+      }
       case 'recover':
         handleRecoverTask();
         break;
@@ -1260,7 +1264,7 @@ export function RepositoryTaskStudio() {
                     )}
 
                     {draftPR && (
-                      <a
+                      <SafeExternalLink
                         href={draftPR.pr_url}
                         target="_blank"
                         rel="noopener noreferrer"
@@ -1269,7 +1273,7 @@ export function RepositoryTaskStudio() {
                         <GitPullRequest className="h-3 w-3" />
                         <span>Draft PR #{draftPR.pr_number}</span>
                         <ExternalLink className="h-3 w-3" />
-                      </a>
+                      </SafeExternalLink>
                     )}
                   </div>
 

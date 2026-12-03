@@ -33,6 +33,7 @@ import {
 import type { ApiError } from '../../types/api';
 import { LoadingSpinner } from '../shared/LoadingSpinner';
 import { cn } from '../../lib/utils';
+import { SafeExternalLink } from '../shared/SafeExternalLink';
 
 export interface PublicationPanelProps {
   task: TaskDetailResponse;
@@ -325,7 +326,7 @@ export function PublicationPanel({
               )}
             </div>
 
-            <a
+            <SafeExternalLink
               href={activePR.pr_url}
               target="_blank"
               rel="noopener noreferrer"
@@ -334,7 +335,7 @@ export function PublicationPanel({
             >
               <span>View PR on GitHub</span>
               <ExternalLink className="h-3.5 w-3.5" />
-            </a>
+            </SafeExternalLink>
           </div>
 
           {/* Git Branch Details */}

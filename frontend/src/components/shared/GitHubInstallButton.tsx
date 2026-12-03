@@ -1,5 +1,6 @@
 import { PlusCircle, ExternalLink } from 'lucide-react';
 import { getGitHubAppInstallationUrl } from '../../lib/githubConfig';
+import { SafeExternalLink } from './SafeExternalLink';
 
 interface GitHubInstallButtonProps {
   variant?: 'primary' | 'secondary';
@@ -26,7 +27,7 @@ export function GitHubInstallButton({
       : 'bg-secondary text-secondary-foreground hover:bg-secondary/80 border border-border';
 
   return (
-    <a
+    <SafeExternalLink
       href={installUrl}
       target="_blank"
       rel="noopener noreferrer"
@@ -36,7 +37,7 @@ export function GitHubInstallButton({
       <PlusCircle className={size === 'sm' ? 'h-3.5 w-3.5' : 'h-4 w-4'} />
       <span>{label}</span>
       <ExternalLink className={size === 'sm' ? 'h-3 w-3 opacity-70' : 'h-3.5 w-3.5 opacity-70'} />
-    </a>
+    </SafeExternalLink>
   );
 }
 
