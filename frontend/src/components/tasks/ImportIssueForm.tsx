@@ -18,6 +18,7 @@ import { WindowedRow } from '../shared/WindowedRow';
 import { ErrorMessage } from '../shared/ErrorMessage';
 import { Badge } from '../ui/Badge';
 import { Button } from '../ui/Button';
+import { useShake } from '../../hooks/useShake';
 import { cn } from '../../lib/utils';
 
 const ISSUE_PAGE_SIZE = 50;
@@ -93,6 +94,7 @@ export function ImportIssueForm() {
 
   // Import mutation hook
   const importMutation = useImportIssue(activeRepoId);
+  const { shakeClassName, triggerShake } = useShake();
 
   async function handleImport() {
     if (!selectedIssueNumber || !activeRepoId) return;
@@ -104,14 +106,18 @@ export function ImportIssueForm() {
       });
       navigate(`/app/tasks/${res.task_id}`);
     } catch {
-      // Handled by mutation error state
+      triggerShake();
     }
   }
 
   return (
     <div className="space-y-6">
       {/* Backend / Mutation Error */}
-      {importMutation.isError && <ErrorMessage error={importMutation.error} />}
+      {importMutation.isError && (
+        <div className={shakeClassName}>
+          <ErrorMessage error={importMutation.error} />
+        </div>
+      )}
 
       {/* ------------------------------------------------------------------ */}
       {/* 1. Repository Selection Bar                                         */}

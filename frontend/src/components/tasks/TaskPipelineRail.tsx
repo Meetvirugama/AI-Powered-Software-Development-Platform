@@ -1,4 +1,6 @@
 import { CheckCircle2, Circle, AlertTriangle, Loader2 } from 'lucide-react';
+import { motion } from 'motion/react';
+import { useRubberBandScroll } from '../../hooks/useRubberBandScroll';
 import { TaskStatus, type TaskDetailResponse } from '../../types/task';
 import { cn } from '../../lib/utils';
 
@@ -155,7 +157,7 @@ function StageIcon({ state }: { state: PipelineStageState }) {
     return <CheckCircle2 className="h-3.5 w-3.5 text-emerald-700 dark:text-emerald-400 shrink-0" aria-hidden="true" />;
   }
   if (state === 'active') {
-    return <Loader2 className="h-3.5 w-3.5 text-[var(--signal)] animate-spin shrink-0" aria-hidden="true" />;
+    return <Loader2 className="h-3.5 w-3.5 text-signal dark:text-signal-secondary animate-spin shrink-0" aria-hidden="true" />;
   }
   if (state === 'error') {
     return <AlertTriangle className="h-3.5 w-3.5 text-rose-700 dark:text-rose-400 shrink-0" aria-hidden="true" />;
@@ -165,6 +167,7 @@ function StageIcon({ state }: { state: PipelineStageState }) {
 
 export function TaskPipelineRail(props: TaskPipelineRailProps) {
   const stages = buildPipelineStages(props);
+  const { containerRef: stripRef, x: stripX } = useRubberBandScroll<HTMLDivElement>();
 
   return (
     <nav
@@ -212,7 +215,11 @@ export function TaskPipelineRail(props: TaskPipelineRailProps) {
       </ol>
 
       {/* Mobile & tablet compact horizontal jump strip */}
-      <div className="flex lg:hidden items-center gap-1.5 overflow-x-auto no-scrollbar">
+      <motion.div
+        ref={stripRef}
+        style={{ x: stripX }}
+        className="flex lg:hidden items-center gap-1.5 overflow-x-auto no-scrollbar"
+      >
         {stages.map((stage) => (
           <a
             key={stage.id}
@@ -229,7 +236,7 @@ export function TaskPipelineRail(props: TaskPipelineRailProps) {
             <span>{stage.label}</span>
           </a>
         ))}
-      </div>
+      </motion.div>
     </nav>
   );
 }

@@ -329,7 +329,7 @@ export function PublicationPanel({
               target="_blank"
               rel="noopener noreferrer"
               data-testid="open-pr-link"
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-md bg-[var(--cta)] text-[var(--cta-ink)] hover:brightness-95 transition-all shrink-0 self-start sm:self-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring min-h-[38px]"
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-md bg-cta text-cta-foreground hover:brightness-95 transition-[filter,transform] shrink-0 self-start sm:self-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring min-h-[38px]"
             >
               <span>View PR on GitHub</span>
               <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
@@ -385,7 +385,7 @@ export function PublicationPanel({
       ) : isPublishing ? (
         <div
           data-testid="publishing-state"
-          className="rounded-lg border border-border border-l-[3px] border-l-[var(--signal)] bg-muted/20 p-8 text-center space-y-3"
+          className="rounded-lg border border-border border-l-[3px] border-l-signal bg-muted/20 p-8 text-center space-y-3"
         >
           <LoadingSpinner size="md" label="Publishing to GitHub..." />
           <h4 className="text-sm font-semibold text-foreground">Publication in Progress</h4>
@@ -543,7 +543,7 @@ export function PublicationPanel({
                 checked={authorizedChecked}
                 onChange={(e) => setAuthorizedChecked(e.target.checked)}
                 disabled={!eligible || isPublishing || !isMetadataAvailable}
-                className="mt-1 h-4 w-4 rounded border-border text-[var(--signal)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                className="mt-1 h-4 w-4 rounded border-border accent-cta text-signal focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
               />
               <label
                 htmlFor="authorize-publication-checkbox"

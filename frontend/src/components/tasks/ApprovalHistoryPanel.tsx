@@ -374,7 +374,7 @@ export function ApprovalHistoryPanel({
                   className={cn(
                     'p-3.5 rounded-md border text-xs space-y-2.5',
                     isPending
-                      ? 'border-[var(--signal)]/40 bg-muted/30'
+                      ? 'border-signal/45 bg-signal-secondary/35 dark:bg-muted/30'
                       : isSubmitted
                       ? 'border-emerald-500/25 bg-emerald-500/[0.04]'
                       : 'border-rose-500/25 bg-rose-500/[0.04]'

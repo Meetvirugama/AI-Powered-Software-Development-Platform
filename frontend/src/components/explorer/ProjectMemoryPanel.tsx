@@ -141,7 +141,7 @@ export function ProjectMemoryPanel({
         );
       case 'decision':
         return (
-          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-medium bg-muted text-[var(--signal)] border border-border">
+          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-medium bg-signal-secondary/70 dark:bg-muted text-orange-800 dark:text-signal-secondary border border-signal/30">
             <Lightbulb className="h-2.5 w-2.5" aria-hidden="true" /> Decision
           </span>
         );

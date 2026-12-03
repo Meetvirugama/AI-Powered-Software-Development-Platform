@@ -8,6 +8,7 @@ import { getSafeRedirectPath } from '../lib/authRedirect';
 import { BrandMark } from '../components/shared/BrandMark';
 import { ThemeToggle } from '../components/shared/ThemeToggle';
 import { Button } from '../components/ui/Button';
+import { useShake } from '../hooks/useShake';
 import { cn } from '../lib/utils';
 
 function getAuthErrorMessage(err: unknown, fallback: string): string {
@@ -28,6 +29,7 @@ export function Login() {
   const errorParam = searchParams.get('error');
   const redirectParam = searchParams.get('redirect');
   const displayError = authError ?? errorParam;
+  const { shakeClassName, triggerShake } = useShake(Boolean(errorParam));
 
   function handleGitHubLogin() {
     setAuthError(null);
@@ -64,6 +66,7 @@ export function Login() {
       setAuthError(
         getAuthErrorMessage(err, 'Quick dev sign-in failed. Please verify the backend is running.')
       );
+      triggerShake();
       console.error('Dev login failed:', err);
     }
   }
@@ -81,7 +84,7 @@ export function Login() {
         <div className="flex items-center gap-2.5">
           <BrandMark />
           <span className="text-[15px] font-medium tracking-tight text-foreground">
-            Code Intelligence
+            MoonLit
           </span>
         </div>
         <ThemeToggle showLabel />
@@ -103,7 +106,10 @@ export function Login() {
             {displayError && (
               <div
                 role="alert"
-                className="flex items-start gap-2.5 rounded-md border border-destructive/30 border-l-2 border-l-destructive bg-destructive/8 p-3 text-[13px]"
+                className={cn(
+                  'flex items-start gap-2.5 rounded-md border border-destructive/40 border-l-2 border-l-destructive bg-destructive/8 p-3 text-[13px]',
+                  shakeClassName
+                )}
               >
                 <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-destructive" aria-hidden="true" />
                 <div className="min-w-0">

@@ -1,6 +1,8 @@
 import type { FormEvent } from 'react';
 import { Bot, Loader2, ShieldCheck, X } from 'lucide-react';
 import type { PromptToPlanResponse } from '../../services/tasks';
+import { useShake } from '../../hooks/useShake';
+import { cn } from '../../lib/utils';
 import { Button } from '../ui/Button';
 
 const STUDIO_STARTER_PROMPTS = [
@@ -29,6 +31,7 @@ export function NewTaskModal({
   actionBusy,
   promptReview,
 }: NewTaskModalProps) {
+  const { shakeClassName, triggerShake } = useShake();
   if (!open) return null;
 
   return (
@@ -41,7 +44,7 @@ export function NewTaskModal({
       }}
       className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-background/80 backdrop-blur-sm"
     >
-      <div className="w-full max-w-lg rounded-lg border border-border bg-card p-6 space-y-4">
+      <div className="ci-stage-enter w-full max-w-lg rounded-lg border border-border bg-card p-6 space-y-4">
         <div className="flex items-center justify-between gap-2 border-b border-border/80 pb-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="h-8 w-8 rounded-md bg-muted border border-border flex items-center justify-center text-foreground shrink-0">
@@ -66,7 +69,16 @@ export function NewTaskModal({
           </button>
         </div>
 
-        <form onSubmit={onSubmit} className="space-y-4">
+        <form
+          onSubmit={(e) => {
+            if (prompt.trim().length < 3) {
+              triggerShake();
+            }
+            onSubmit(e);
+          }}
+          onInvalid={() => triggerShake()}
+          className="space-y-4"
+        >
           <div>
             <label htmlFor="new-task-prompt" className="text-xs font-semibold text-foreground block mb-1.5">
               What do you want the AI to build or fix?
@@ -81,7 +93,10 @@ export function NewTaskModal({
               value={prompt}
               onChange={(e) => onPromptChange(e.target.value)}
               placeholder="e.g. Fix negative amount validation in checkout and add regression test coverage..."
-              className="w-full px-3.5 py-2.5 text-base sm:text-xs rounded-md border border-border bg-background text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring leading-relaxed font-normal"
+              className={cn(
+                'w-full px-3.5 py-2.5 text-base sm:text-xs rounded-md border bg-background text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring leading-relaxed font-normal',
+                shakeClassName ? cn('border-destructive', shakeClassName) : 'border-border'
+              )}
             />
           </div>
 
@@ -159,6 +174,7 @@ export function ImportIssueModal({
   onSubmit,
   actionBusy,
 }: ImportIssueModalProps) {
+  const { shakeClassName, triggerShake } = useShake();
   if (!open) return null;
 
   return (
@@ -171,7 +187,7 @@ export function ImportIssueModal({
       }}
       className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-background/80 backdrop-blur-sm"
     >
-      <div className="w-full max-w-sm rounded-lg border border-border bg-card p-5 space-y-4">
+      <div className="ci-stage-enter w-full max-w-sm rounded-lg border border-border bg-card p-5 space-y-4">
         <div className="flex items-center justify-between gap-2 border-b border-border/80 pb-3">
           <h3 id="import-issue-modal-title" className="text-sm font-semibold text-foreground">
             Import GitHub Issue
@@ -186,7 +202,16 @@ export function ImportIssueModal({
           </button>
         </div>
 
-        <form onSubmit={onSubmit} className="space-y-4">
+        <form
+          onSubmit={(e) => {
+            if (!issueNumber.trim() || Number(issueNumber) < 1) {
+              triggerShake();
+            }
+            onSubmit(e);
+          }}
+          onInvalid={() => triggerShake()}
+          className="space-y-4"
+        >
           <div>
             <label htmlFor="import-issue-number" className="text-xs font-semibold text-foreground block mb-1.5">
               GitHub Issue Number
@@ -200,7 +225,10 @@ export function ImportIssueModal({
               placeholder="e.g. 42"
               value={issueNumber}
               onChange={(e) => onIssueNumberChange(e.target.value)}
-              className="w-full px-3 py-2 text-base sm:text-xs rounded-md border border-border bg-background text-foreground font-mono tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className={cn(
+                'w-full px-3 py-2 text-base sm:text-xs rounded-md border bg-background text-foreground font-mono tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                shakeClassName ? cn('border-destructive', shakeClassName) : 'border-border'
+              )}
             />
           </div>
 

@@ -254,7 +254,7 @@ export function TaskDetail() {
                     href={task.source.issue_url}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 text-xs font-mono text-foreground hover:text-[var(--signal)] bg-muted/60 border border-border px-2 py-0.5 rounded transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    className="inline-flex items-center gap-1 text-xs font-mono text-foreground hover:text-orange-700 dark:hover:text-signal-secondary bg-muted/60 border border-border px-2 py-0.5 rounded transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     <span>Issue #{task.source.issue_number}</span>
                     <ExternalLink className="h-3 w-3" aria-hidden="true" />
@@ -373,10 +373,10 @@ export function TaskDetail() {
         {isExecutionActive(task.status) && (
           <div
             data-testid="active-execution-indicator"
-            className="ci-card-surface border-l-[3px] border-l-[var(--signal)] px-4 py-3.5 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+            className="ci-card-surface border-l-[3px] border-l-signal px-4 py-3.5 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3"
           >
             <div className="flex items-center gap-2.5 min-w-0">
-              <RefreshCw className="h-4 w-4 text-[var(--signal)] animate-spin shrink-0" aria-hidden="true" />
+              <RefreshCw className="h-4 w-4 text-signal dark:text-signal-secondary animate-spin shrink-0" aria-hidden="true" />
               <div className="min-w-0">
                 <span className="font-semibold text-foreground">
                   {task.status === TaskStatus.WORKSPACE_SETUP && 'Workspace Setup in Progress'}

@@ -85,6 +85,7 @@ import type {
 } from '../types/task';
 import { isExecutionActive } from '../types/task';
 import { Button } from '../components/ui/Button';
+import { DirectionalStepContent } from '../components/ui/DirectionalStepContent';
 import { NewTaskModal, ImportIssueModal } from '../components/taskStudio/TaskStudioModals';
 import { TaskStudioActivityDrawer } from '../components/taskStudio/TaskStudioActivityDrawer';
 import {
@@ -107,7 +108,7 @@ const STATUS_BADGE_MAP: Record<
   },
   PLANNING: {
     label: 'Planning…',
-    className: 'bg-muted text-[var(--signal)] border-border',
+    className: 'bg-signal-secondary/70 dark:bg-muted text-orange-800 dark:text-signal-secondary border-signal/30',
     icon: Bot,
   },
   PENDING_APPROVAL: {
@@ -127,17 +128,17 @@ const STATUS_BADGE_MAP: Record<
   },
   WORKSPACE_SETUP: {
     label: 'Setting Up Sandbox',
-    className: 'bg-muted text-[var(--signal)] border-border',
+    className: 'bg-signal-secondary/70 dark:bg-muted text-orange-800 dark:text-signal-secondary border-signal/30',
     icon: Terminal,
   },
   EXECUTING: {
     label: 'Agent Executing',
-    className: 'bg-muted text-[var(--signal)] border-border',
+    className: 'bg-signal-secondary/70 dark:bg-muted text-orange-800 dark:text-signal-secondary border-signal/30',
     icon: Zap,
   },
   TESTING: {
     label: 'Running Tests',
-    className: 'bg-muted text-[var(--signal)] border-border',
+    className: 'bg-signal-secondary/70 dark:bg-muted text-orange-800 dark:text-signal-secondary border-signal/30',
     icon: FlaskConical,
   },
   REPAIRING: {
@@ -147,7 +148,7 @@ const STATUS_BADGE_MAP: Record<
   },
   VERIFYING: {
     label: 'Verifying Quality',
-    className: 'bg-muted text-[var(--signal)] border-border',
+    className: 'bg-signal-secondary/70 dark:bg-muted text-orange-800 dark:text-signal-secondary border-signal/30',
     icon: ShieldCheck,
   },
   READY_FOR_PUBLICATION: {
@@ -157,7 +158,7 @@ const STATUS_BADGE_MAP: Record<
   },
   PUBLISHING: {
     label: 'Publishing PR…',
-    className: 'bg-muted text-[var(--signal)] border-border',
+    className: 'bg-signal-secondary/70 dark:bg-muted text-orange-800 dark:text-signal-secondary border-signal/30',
     icon: GitPullRequest,
   },
   DRAFT_PR_CREATED: {
@@ -188,6 +189,15 @@ const STATUS_BADGE_MAP: Record<
 };
 
 type StudioTab = 'plan' | 'workspace' | 'tests' | 'changes' | 'verification' | 'pr';
+
+const TAB_ORDER: Record<StudioTab, number> = {
+  plan: 0,
+  workspace: 1,
+  tests: 2,
+  changes: 3,
+  verification: 4,
+  pr: 5,
+};
 
 function getRecommendedTabForStatus(status?: string): StudioTab {
   if (!status) return 'plan';
@@ -254,7 +264,13 @@ export function RepositoryTaskStudio() {
   const [actionBusy, setActionBusy] = useState<string | null>(null);
 
   // Active studio tab & mobile drawers
-  const [userSelectedTab, setUserSelectedTab] = useState<StudioTab | null>(null);
+  const [tabTransition, setTabTransition] = useState<{ tab: StudioTab | null; direction: number }>({
+    tab: null,
+    direction: 1,
+  });
+  const userSelectedTab = tabTransition.tab;
+  const setUserSelectedTab = (tab: StudioTab | null) =>
+    setTabTransition((prev) => ({ tab, direction: prev.direction }));
   const [taskSearchFilter, setTaskSearchFilter] = useState('');
   const [showActivityFeed, setShowActivityFeed] = useState(false);
   const [mobileTaskListOpen, setMobileTaskListOpen] = useState(false);
@@ -447,7 +463,12 @@ export function RepositoryTaskStudio() {
 
   // Active studio tab: defaults to recommended tab for current status, but preserves user click
   const activeTab: StudioTab = userSelectedTab ?? getRecommendedTabForStatus(taskDetail?.status);
-  const setActiveTab = (tab: StudioTab) => setUserSelectedTab(tab);
+  const setActiveTab = (tab: StudioTab) =>
+    setTabTransition((prev) => {
+      const prevTab = prev.tab ?? getRecommendedTabForStatus(taskDetail?.status);
+      const direction = TAB_ORDER[tab] >= TAB_ORDER[prevTab] ? 1 : -1;
+      return { tab, direction };
+    });
 
   const savedPlanVersion = taskDetail?.latest_plan?.plan_version ?? taskDetail?.plan_version;
   const planQuery = useTaskPlan(activeTaskId ?? undefined, savedPlanVersion || undefined, {
@@ -1136,7 +1157,7 @@ export function RepositoryTaskStudio() {
           <div className="flex-1 min-h-0 overflow-y-auto p-2 space-y-1.5">
             {loadingTasks && tasks.length === 0 ? (
               <div className="p-8 text-center text-xs text-muted-foreground space-y-2">
-                <Loader2 className="h-5 w-5 animate-spin mx-auto text-[var(--signal)]" aria-hidden="true" />
+                <Loader2 className="h-5 w-5 animate-spin mx-auto text-signal dark:text-signal-secondary" aria-hidden="true" />
                 <p>Loading agent tasks…</p>
               </div>
             ) : filteredTasks.length === 0 ? (
@@ -1165,7 +1186,7 @@ export function RepositoryTaskStudio() {
                     className={cn(
                       'w-full text-left p-2.5 rounded-md border transition-colors cursor-pointer space-y-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
                       isSelected
-                        ? 'bg-accent border-foreground/25 border-l-2 border-l-[var(--signal)]'
+                        ? 'bg-accent border-foreground/25 border-l-2 border-l-signal'
                         : 'bg-card/40 border-border/70 hover:bg-muted/50 hover:border-border'
                     )}
                   >
@@ -1309,14 +1330,14 @@ export function RepositoryTaskStudio() {
 
               {/* Next-Step Action Card */}
               {nextStepInfo && (
-                <div className="ci-card-surface border-l-[3px] border-l-[var(--signal)] p-4 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-4">
+                <div className="ci-card-surface border-l-[3px] border-l-signal p-4 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-4">
                   <div className="space-y-1 min-w-0">
                     <div className="flex items-center gap-2">
                       <span className="text-[10px] font-mono uppercase font-semibold tracking-[0.06em] px-2 py-0.5 rounded bg-muted text-muted-foreground border border-border">
                         Next: {nextStepInfo.stage}
                       </span>
                       {nextStepInfo.inProgress && (
-                        <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--signal)]">
+                        <span className="inline-flex items-center gap-1 text-[11px] font-medium text-orange-700 dark:text-signal-secondary">
                           <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
                           <span>In progress</span>
                         </span>
@@ -1404,6 +1425,7 @@ export function RepositoryTaskStudio() {
                 aria-labelledby={`studio-tab-${activeTab}`}
                 className="space-y-4"
               >
+                <DirectionalStepContent stepKey={activeTab} direction={tabTransition.direction} className="space-y-4">
                 {activeTab === 'plan' && promptReview?.task_id === taskDetail.task_id && latestPlan?.plan_version === 1 && (
                   <section aria-label="Prompt analysis" className="rounded-lg border border-border bg-card p-3 space-y-1.5 text-xs text-muted-foreground">
                     <p className="text-foreground">
@@ -1560,6 +1582,7 @@ export function RepositoryTaskStudio() {
                     handleCreateDraftPR={handleCreateDraftPR}
                   />
                 )}
+                </DirectionalStepContent>
               </div>
             </div>
           )}

@@ -486,7 +486,7 @@ export const RepositoryTaskWorkspaceTab: React.FC<RepositoryTaskWorkspaceTabProp
               <div className="p-2.5 rounded-md bg-muted/20 border border-border space-y-1 min-w-0">
                 <span className="text-[10px] font-mono text-muted-foreground uppercase">Isolated Branch</span>
                 <div className="font-mono text-xs text-foreground font-semibold flex items-center gap-1.5 min-w-0">
-                  <GitBranch className="h-3.5 w-3.5 text-[var(--signal)] shrink-0" aria-hidden="true" />
+                  <GitBranch className="h-3.5 w-3.5 text-signal dark:text-signal-secondary shrink-0" aria-hidden="true" />
                   <span className="truncate">{workspaceMeta.branch_name}</span>
                 </div>
               </div>
@@ -520,7 +520,7 @@ export const RepositoryTaskWorkspaceTab: React.FC<RepositoryTaskWorkspaceTabProp
                           <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" aria-hidden="true" />
                         )}
                         {stepStatus === 'IN_PROGRESS' && (
-                          <Loader2 className="h-3.5 w-3.5 text-[var(--signal)] animate-spin shrink-0" aria-hidden="true" />
+                          <Loader2 className="h-3.5 w-3.5 text-signal dark:text-signal-secondary animate-spin shrink-0" aria-hidden="true" />
                         )}
                         {stepStatus === 'FAILED' && (
                           <AlertCircle className="h-3.5 w-3.5 text-rose-600 dark:text-rose-400 shrink-0" aria-hidden="true" />
@@ -540,7 +540,7 @@ export const RepositoryTaskWorkspaceTab: React.FC<RepositoryTaskWorkspaceTabProp
                             : stepStatus === 'FAILED'
                             ? 'text-rose-700 dark:text-rose-400'
                             : stepStatus === 'IN_PROGRESS'
-                            ? 'text-[var(--signal)]'
+                            ? 'text-orange-700 dark:text-signal-secondary'
                             : 'text-muted-foreground'
                         )}
                       >
@@ -741,7 +741,7 @@ export const RepositoryTaskPrTab: React.FC<RepositoryTaskPrTabProps> = memo(
               href={draftPR.pr_url}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md bg-[var(--cta)] text-[var(--cta-ink)] hover:brightness-95 text-xs font-semibold transition-all shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md bg-cta text-cta-foreground hover:brightness-95 text-xs font-semibold transition-[filter,transform] shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               <span>Open on GitHub</span>
               <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
@@ -801,7 +801,7 @@ export const RepositoryTaskPrTab: React.FC<RepositoryTaskPrTabProps> = memo(
                     checked={publicationAuthorized}
                     disabled={!canAuthorize}
                     onChange={(e) => setPublicationAuthorized(e.target.checked)}
-                    className="mt-0.5 rounded border-border text-[var(--signal)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                    className="mt-0.5 rounded border-border accent-cta text-signal focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
                   />
                   <span>
                     I authorize pushing the isolated task branch to remote GitHub and creating a Draft Pull Request.

@@ -21,6 +21,8 @@ import {
 import { createGitHubIssue } from '../../services/tasks';
 import type { IssueImportResponse } from '../../types/task';
 import type { SourceReference } from '../../types/analysis';
+import { useShake } from '../../hooks/useShake';
+import { cn } from '../../lib/utils';
 import { Button } from '../ui/Button';
 
 export interface FindingForIssue {
@@ -118,6 +120,7 @@ function CreateIssueModalBody({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [createdResult, setCreatedResult] = useState<IssueImportResponse | null>(null);
+  const { shakeClassName, triggerShake } = useShake();
 
   useEffect(() => {
     if (!isOpen) return;
@@ -141,6 +144,7 @@ function CreateIssueModalBody({
     const cleanTitle = title.trim() || defaultTitle;
     if (cleanTitle.length < 3) {
       setErrorMessage('Issue title must be at least 3 characters.');
+      triggerShake();
       return;
     }
 
@@ -169,6 +173,7 @@ function CreateIssueModalBody({
       setErrorMessage(
         err?.message || 'Failed to create GitHub issue from finding.'
       );
+      triggerShake();
     } finally {
       setIsSubmitting(false);
     }
@@ -183,7 +188,7 @@ function CreateIssueModalBody({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-2xl rounded-lg border border-border bg-card shadow-lg overflow-hidden flex flex-col max-h-[85dvh]"
+        className="ci-stage-enter w-full max-w-2xl rounded-lg border border-border bg-card shadow-lg overflow-hidden flex flex-col max-h-[85dvh]"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -276,7 +281,12 @@ function CreateIssueModalBody({
         ) : (
           <form onSubmit={handleSubmit} className="p-5 space-y-4 overflow-y-auto">
             {errorMessage && (
-              <div className="rounded-md border border-rose-500/30 border-l-[3px] border-l-rose-600 bg-rose-500/[0.06] p-3 text-xs text-rose-800 dark:text-rose-200 flex items-start gap-2">
+              <div
+                className={cn(
+                  'rounded-md border border-destructive/40 border-l-[3px] border-l-destructive bg-destructive/10 p-3 text-xs text-destructive flex items-start gap-2',
+                  shakeClassName
+                )}
+              >
                 <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
                 <span>{errorMessage}</span>
               </div>
@@ -292,7 +302,10 @@ function CreateIssueModalBody({
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
                 required
-                className="w-full px-3 py-2 text-base sm:text-xs rounded-md border border-border bg-background text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring font-mono"
+                className={cn(
+                  'w-full px-3 py-2 text-base sm:text-xs rounded-md border bg-background text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring font-mono',
+                  errorMessage ? cn('border-destructive', shakeClassName) : 'border-border'
+                )}
               />
             </div>
 

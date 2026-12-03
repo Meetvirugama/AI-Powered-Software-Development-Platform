@@ -73,7 +73,7 @@ export function SyncProgressIndicator({
                     isCompleted
                       ? 'border-emerald-600 text-emerald-700 dark:text-emerald-400'
                       : isCurrent
-                      ? 'border-[var(--signal)] text-[var(--signal)]'
+                      ? 'border-signal text-signal dark:text-signal-secondary'
                       : isCurrentFailed
                       ? 'border-rose-600 text-rose-700 dark:text-rose-400'
                       : 'border-border text-muted-foreground/50'
@@ -82,7 +82,7 @@ export function SyncProgressIndicator({
                   {isCompleted ? (
                     <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
                   ) : isCurrent ? (
-                    <RefreshCw className="h-4 w-4 animate-spin text-[var(--signal)]" aria-hidden="true" />
+                    <RefreshCw className="h-4 w-4 animate-spin text-signal dark:text-signal-secondary" aria-hidden="true" />
                   ) : isCurrentFailed ? (
                     <XCircle className="h-4 w-4" aria-hidden="true" />
                   ) : (
@@ -105,7 +105,7 @@ export function SyncProgressIndicator({
                     isCompleted
                       ? 'text-foreground font-semibold'
                       : isCurrent
-                      ? 'text-[var(--signal)] font-semibold'
+                      ? 'text-orange-700 dark:text-signal-secondary font-semibold'
                       : isCurrentFailed
                       ? 'text-rose-700 dark:text-rose-400 font-semibold'
                       : 'text-muted-foreground'
@@ -123,7 +123,7 @@ export function SyncProgressIndicator({
 
         {/* Active Progress Line */}
         <div
-          className="absolute left-0 top-4.5 -z-10 h-[2px] -translate-y-1/2 bg-[var(--signal)] transition-all duration-500 ease-in-out"
+          className="absolute left-0 top-4.5 -z-10 h-[2px] -translate-y-1/2 bg-signal transition-[width] duration-500 ease-in-out"
           style={{
             width:
               effectiveStage === 'READY'
@@ -142,7 +142,7 @@ export function SyncProgressIndicator({
             <span className="truncate font-medium text-foreground">
               {liveProgress.message || 'Indexing repository files and embeddings…'}
             </span>
-            <span className="shrink-0 font-mono text-[11px] font-semibold text-[var(--signal)] tabular-nums">
+            <span className="shrink-0 font-mono text-[11px] font-semibold text-orange-700 dark:text-signal-secondary tabular-nums">
               {pct}%
             </span>
           </div>
@@ -155,7 +155,7 @@ export function SyncProgressIndicator({
             className="h-1.5 w-full overflow-hidden rounded-sm bg-muted"
           >
             <div
-              className="h-full bg-[var(--signal)] transition-all duration-300 ease-out"
+              className="h-full bg-signal transition-[width] duration-300 ease-out"
               style={{ width: `${pct}%` }}
             />
           </div>
@@ -175,7 +175,7 @@ export function SyncProgressIndicator({
         !isFailed &&
         effectiveStage !== 'READY' && (
           <div className="flex items-center gap-2.5 rounded-md border border-border bg-muted/20 px-3.5 py-2.5 text-xs text-muted-foreground">
-            <RefreshCw className="h-3.5 w-3.5 animate-spin text-[var(--signal)] shrink-0" aria-hidden="true" />
+            <RefreshCw className="h-3.5 w-3.5 animate-spin text-signal dark:text-signal-secondary shrink-0" aria-hidden="true" />
             <span className="truncate">
               Cloning files, extracting AST symbols, and generating 768-d semantic embeddings in the background.
             </span>
