@@ -514,5 +514,18 @@ async def health_readiness(request: Request, response: Response) -> ReadinessRes
         llm_gateway=llm_health,
         rag_pipeline=rag_health,
         services=services_summary,
-        operations=operations,
+        operations=operations if _may_view_operations(request, settings) else None,
     )
+
+
+def _may_view_operations(request: Request, settings: Settings) -> bool:
+    """Operational telemetry (worker hostnames, job ids, commit SHAs, queue depths, scanner
+    availability) is shown to everyone outside production, but only to admins in production.
+
+    /health/ready is a public path, so JWTMiddleware sets ``request.state.role`` only when the
+    caller sends a valid token. Probes and smoke tests keep ``status``, ``database`` and ``redis``.
+    """
+    if not settings.is_production:
+        return True
+    role = getattr(getattr(request, "state", None), "role", None)
+    return isinstance(role, str) and role.strip().lower() == "admin"

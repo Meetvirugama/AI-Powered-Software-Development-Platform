@@ -35,6 +35,17 @@ from app.core.security_headers import SecurityHeadersMiddleware
 settings = get_settings()
 logger = logging.getLogger(__name__)
 
+
+def api_docs_urls(current_settings: Any) -> dict[str, str | None]:
+    """Interactive docs and the OpenAPI schema are served outside production only.
+
+    In production they would publish the full route map and schemas to unauthenticated callers.
+    """
+    if current_settings.is_production:
+        return {"openapi_url": None, "docs_url": None, "redoc_url": None}
+    return {"openapi_url": "/openapi.json", "docs_url": "/docs", "redoc_url": "/redoc"}
+
+
 app = FastAPI(
     title=settings.app_name,
     version=settings.app_version,
@@ -42,9 +53,7 @@ app = FastAPI(
         "API contract for the AI-Powered Agentic Software Engineering Platform. "
         "All public endpoints are versioned under /api/v1."
     ),
-    openapi_url="/openapi.json",
-    docs_url="/docs",
-    redoc_url="/redoc",
+    **api_docs_urls(settings),
     lifespan=lifespan,
 )
 
