@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+from app.core.http_client import get_shared_http_client
 from fastapi import APIRouter, Request, Response, status
 from sqlalchemy import func, select, text
 
@@ -129,10 +130,11 @@ async def _sandbox_backend_ready(settings: Settings) -> bool:
         ):
             return False
         try:
-            async with httpx.AsyncClient(timeout=2.0) as client:
-                result = await client.get(f"{settings.runner_base_url.rstrip('/')}/health")
-                result.raise_for_status()
-                data = result.json()
+            result = await get_shared_http_client().get(
+                f"{settings.runner_base_url.rstrip('/')}/health", timeout=2.0,
+            )
+            result.raise_for_status()
+            data = result.json()
             return (
                 isinstance(data, dict)
                 and data.get("status") == "healthy"
@@ -406,8 +408,9 @@ async def health_readiness(request: Request, response: Response) -> ReadinessRes
     if not worker_liveness_ok and ((queue_depth or 0) > 0 or (processing_depth or 0) > 0):
         worker_progress_ok = False
 
-    scanner_availability = await asyncio.to_thread(_collect_scanner_availability)
-    sandbox_backend_ok = await _sandbox_backend_ready(settings)
+    scanner_availability, sandbox_backend_ok = await asyncio.gather(
+        asyncio.to_thread(_collect_scanner_availability), _sandbox_backend_ready(settings),
+    )
 
     operations = OperationalReadinessMetrics(
         app_commit_sha=getattr(settings, "app_commit_sha", None),
