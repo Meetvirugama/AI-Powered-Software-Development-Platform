@@ -652,12 +652,12 @@ export function TestGenerationView({
               File Exists (Collision Detected)
             </span>
           ) : proposedPathStatus === 'UNKNOWN' ? (
-            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-mono font-medium bg-blue-500/15 text-blue-400 border border-blue-500/30">
-              <HelpCircle className="h-2.5 w-2.5" />
+            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono font-medium bg-muted text-[var(--signal)] border border-border">
+              <HelpCircle className="h-2.5 w-2.5" aria-hidden="true" />
               Existence Unverified
             </span>
           ) : (
-            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-mono font-medium bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
+            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono font-medium bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border border-emerald-500/25">
               <CheckCircle2 className="h-2.5 w-2.5" />
               New File (No Collision)
             </span>
@@ -688,10 +688,10 @@ export function TestGenerationView({
         {proposedPathStatus === 'UNKNOWN' && (
           <div
             role="status"
-            className="rounded-lg border border-blue-500/30 bg-blue-500/10 p-2.5 space-y-1 animate-in fade-in duration-150"
+            className="rounded-md border border-border border-l-[3px] border-l-[var(--signal)] bg-muted/20 p-2.5 space-y-1"
           >
-            <div className="flex items-center gap-1.5 text-blue-400 font-semibold text-[11px]">
-              <Info className="h-3.5 w-3.5 shrink-0" />
+            <div className="flex items-center gap-1.5 text-[var(--signal)] font-semibold text-[11px]">
+              <Info className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
               <span>Path existence could not be verified automatically</span>
             </div>
             <p className="text-[11px] text-muted-foreground leading-relaxed">
