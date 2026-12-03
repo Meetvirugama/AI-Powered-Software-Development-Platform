@@ -633,12 +633,18 @@ class TestRAGPipelineAndBugDetectionScenarios:
         assert req_total + captured[0].max_tokens < 7200
 
     @pytest.mark.asyncio
-    async def test_rag_pipeline_stream_raises_413_on_unrecoverable_question(self) -> None:
+    async def test_rag_pipeline_stream_raises_413_on_unrecoverable_question(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         repo_id = uuid.uuid4()
         retriever = MagicMock()
         retriever.retrieve = AsyncMock(return_value=_make_chunks(1))
 
+        stream_called = False
+
         async def stream_413(_req: LLMRequest):
+            nonlocal stream_called
+            stream_called = True
             raise LLMPayloadTooLargeError(
                 "Limit 1500, Requested 3100",
                 limit_tokens=1500,
@@ -652,6 +658,16 @@ class TestRAGPipelineAndBugDetectionScenarios:
         gateway.generate = AsyncMock()
         grounding = MagicMock()
 
+        settings_stub = SimpleNamespace(
+            ai_primary_provider="groq",
+            active_chat_model="openai/gpt-oss-120b",
+            groq_chat_model="openai/gpt-oss-120b",
+            groq_tpm_budget=None,
+            ai_max_context_tokens=4500,
+            ai_max_output_tokens=1500,
+        )
+        monkeypatch.setattr("app.core.config.get_settings", lambda: settings_stub)
+
         pipeline = RAGPipeline(
             retriever=retriever,
             llm_gateway=gateway,
@@ -659,9 +675,10 @@ class TestRAGPipelineAndBugDetectionScenarios:
             max_context_tokens=4500,
             max_output_tokens=1500,
         )
-        # Question (~1800 tokens) + chunk (~120 tokens) fits local 4500 budget so it reaches Groq,
-        # but fixed prompt+question+schema (~2500) cannot fit in provider limit_tokens=1500.
-        question = "Please explain this trace:\n" + ("frame_error_xyz " * 900)
+        # Single-token words stay ~900 tokens in both tiktoken cl100k_base and regex fallback,
+        # so question + schema + chunk (~1950) fits local effective budget (~2857) and reaches Groq,
+        # while fixed prompt+question+schema (~1800) still cannot fit in limit_tokens=1500.
+        question = "Please explain this trace:\n" + ("error " * 900)
         with pytest.raises(APIError) as exc_info:
             async for _event in pipeline.chat_stream(
                 question=question,
@@ -669,6 +686,7 @@ class TestRAGPipelineAndBugDetectionScenarios:
                 history=[],
             ):
                 pass
+        assert stream_called is True
         assert exc_info.value.status_code == 413
         assert exc_info.value.code == ErrorCode.PAYLOAD_TOO_LARGE
         # Must NOT have fallen back to gateway.generate!
