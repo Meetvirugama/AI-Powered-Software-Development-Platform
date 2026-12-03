@@ -125,7 +125,7 @@ Set these in **Azure Portal → App Service → Configuration → Application Se
 |---|---|
 | `FRONTEND_URL` | `https://[YOUR-APP].vercel.app` |
 | `CORS_ALLOWED_ORIGINS` | `https://[YOUR-APP].vercel.app` |
-| `CORS_ORIGIN_REGEX` | `^https://[a-zA-Z0-9-]+\.vercel\.app$` |
+| `CORS_ORIGIN_REGEX` | `^https://[YOUR-VERCEL-PROJECT](?:-[a-zA-Z0-9-]+)?\.vercel\.app$` _(never use `^https://[a-zA-Z0-9-]+\.vercel\.app$`)_ |
 
 ### GitHub App Integration
 
