@@ -3,6 +3,13 @@ Owner: Sukun — W1, Day 6 (API Security) / Extended by Yug — W2 & W3
 
 Limits:
     /auth/github/callback                      10 req/min per IP
+    /auth/github/login                         20 req/min per IP
+    /auth/refresh                              20 req/min per IP
+    /auth/dev-login                            10 req/min per IP
+    /auth/users[/...] (admin user management)  30 req/min per user
+    /github/webhook                           120 req/min per IP
+    /events (SSE subscribe)                    30 req/min per IP
+    /repositories/:id/search                   30 req/min per user
     /repositories/:id/sync                      5 req/min per user
     /repositories/:id/chat[/stream]            30 req/min per user (shared bucket)
     /repositories/:id/explain                  20 req/min per user
@@ -57,6 +64,20 @@ def _rules(prefix: str) -> tuple[RateLimitRule, ...]:
     return (
         RateLimitRule("auth_callback", frozenset({"GET", "POST"}),
                       re.compile(rf"^{p}/auth/github/callback/?$"), 10, 60, "ip"),
+        RateLimitRule("auth_login", frozenset({"GET"}),
+                      re.compile(rf"^{p}/auth/github/login/?$"), 20, 60, "ip"),
+        RateLimitRule("auth_refresh", frozenset({"POST"}),
+                      re.compile(rf"^{p}/auth/refresh/?$"), 20, 60, "ip"),
+        RateLimitRule("auth_dev_login", frozenset({"POST"}),
+                      re.compile(rf"^{p}/auth/dev-login/?$"), 10, 60, "ip"),
+        RateLimitRule("auth_admin_users", frozenset({"GET", "PATCH"}),
+                      re.compile(rf"^{p}/auth/users(?:/.*)?$"), 30, 60, "user"),
+        RateLimitRule("github_webhook", frozenset({"POST"}),
+                      re.compile(rf"^{p}/github/webhook/?$"), 120, 60, "ip"),
+        RateLimitRule("events_sse", frozenset({"GET"}),
+                      re.compile(rf"^{p}/events/?$"), 30, 60, "ip"),
+        RateLimitRule("repo_search", frozenset({"POST"}),
+                      re.compile(rf"^{p}/repositories/[^/]+/search/?$"), 30, 60, "user"),
         RateLimitRule("repo_sync", frozenset({"POST"}),
                       re.compile(rf"^{p}/repositories/[^/]+/sync/?$"), 5, 60, "user"),
         RateLimitRule("repo_branch_switch", frozenset({"PATCH"}),
@@ -192,6 +213,17 @@ AI_EXPENSIVE_RULES: frozenset[str] = frozenset({
     "task_plan",
 })
 
+# Rules that must stay throttled when Redis is unavailable: expensive AI endpoints plus the
+# authentication endpoints (brute force / token abuse). All other rules fail open to keep the
+# API available during a Redis outage.
+FAIL_SAFE_FALLBACK_RULES: frozenset[str] = AI_EXPENSIVE_RULES | frozenset({
+    "auth_callback",
+    "auth_login",
+    "auth_refresh",
+    "auth_dev_login",
+})
+
+# Per-process fallback counters used only while Redis is unavailable (name kept for compatibility).
 _fallback_ai_store = BoundedInMemoryRateLimitStore()
 
 
@@ -248,6 +280,7 @@ class RateLimitMiddleware:
         key = f"ratelimit:{rule.name}:{identity}:{window}"
 
         is_ai_rule = rule.name in AI_EXPENSIVE_RULES
+        uses_fallback = rule.name in FAIL_SAFE_FALLBACK_RULES
         redis_failed = False
 
         try:
@@ -279,10 +312,11 @@ class RateLimitMiddleware:
                     "rule": rule.name,
                     "identity": identity,
                     "is_ai_rule": is_ai_rule,
+                    "fallback_active": uses_fallback,
                     "error": str(exc),
                 },
             )
-            if is_ai_rule:
+            if uses_fallback:
                 count = _fallback_ai_store.hit(key, rule.window_seconds)
             else:
                 await self.app(scope, receive, send)
@@ -298,7 +332,7 @@ class RateLimitMiddleware:
                     "rule": rule.name,
                     "identity": identity,
                     "redis_failed": redis_failed,
-                    "fallback_active": is_ai_rule and redis_failed,
+                    "fallback_active": uses_fallback and redis_failed,
                 },
             )
             response = error_response(
@@ -311,7 +345,7 @@ class RateLimitMiddleware:
             response.headers["X-RateLimit-Limit"] = str(rule.limit)
             response.headers["X-RateLimit-Remaining"] = str(remaining)
             response.headers["X-RateLimit-Reset"] = str(reset_in)
-            if redis_failed and is_ai_rule:
+            if redis_failed and uses_fallback:
                 response.headers["X-RateLimit-Fallback"] = "local-in-memory"
             await response(scope, receive, send)
             return
@@ -322,7 +356,7 @@ class RateLimitMiddleware:
                 headers["X-RateLimit-Limit"] = str(rule.limit)
                 headers["X-RateLimit-Remaining"] = str(remaining)
                 headers["X-RateLimit-Reset"] = str(reset_in)
-                if redis_failed and is_ai_rule:
+                if redis_failed and uses_fallback:
                     headers["X-RateLimit-Fallback"] = "local-in-memory"
             await send(message)
 
