@@ -127,17 +127,17 @@ def is_workflow_cancelled(task_id: str) -> bool:
         r = get_redis()
         if r is not None and hasattr(r, "get") and r.get(f"{_WORKFLOW_CANCEL_KEY_PREFIX}{task_id}"):
             return True
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("workflow_cancel_redis_check_skipped: %s", exc)
     try:
         from app.models.task import AgentTask, TaskStatus
 
         with SessionLocal() as db:
             task = db.get(AgentTask, UUID(str(task_id)))
-            if task is not None and str(task.status) == TaskStatus.CANCELLED.value:
+            if task is not None and getattr(task.status, "value", task.status) == TaskStatus.CANCELLED.value:
                 return True
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("workflow_cancel_db_check_skipped: %s", exc)
     return False
 
 
@@ -564,6 +564,10 @@ def run_autonomous_task_workflow(
         except Exception as exc:
             logger.debug("publish_task_step_sse_failed: %s", exc)
 
+    def _complete_step(name: str, output: dict[str, Any] | None = None) -> None:
+        update_step(name, "COMPLETED", output)
+        result.current_step = None
+
     def _check_not_cancelled() -> None:
         if is_workflow_cancelled(task_id):
             raise _WorkflowCancelledError(f"Task '{task_id}' was cancelled.")
@@ -576,14 +580,14 @@ def run_autonomous_task_workflow(
         publish_workflow_event(task_id, wf_id, "WORKFLOW_STARTED", "Autonomous workflow initiated.", user_id=input_data.actor_id)
         update_step("VALIDATE_APPROVAL", "RUNNING")
         appr_out = step_validate_approval(task_id, input_data.actor_id, input_data.approved_plan_version)
-        update_step("VALIDATE_APPROVAL", "COMPLETED", appr_out)
+        _complete_step("VALIDATE_APPROVAL", appr_out)
 
         # Step 2: Initialize Workspace
         _check_not_cancelled()
         result.current_step = "INITIALIZE_WORKSPACE"
         update_step("INITIALIZE_WORKSPACE", "RUNNING")
         ws_out = step_initialize_workspace(task_id)
-        update_step("INITIALIZE_WORKSPACE", "COMPLETED", ws_out)
+        _complete_step("INITIALIZE_WORKSPACE", ws_out)
 
         # Step 3: Execute Approved Plan & Synthesize Missing Edits
         _check_not_cancelled()
@@ -592,7 +596,7 @@ def run_autonomous_task_workflow(
         publish_workflow_event(task_id, wf_id, "SYNTHESIS_STARTED", "Executing plan steps and synthesizing missing edits.", user_id=input_data.actor_id)
         update_step("EXECUTE_APPROVED_PLAN", "RUNNING")
         plan_out = step_execute_plan_and_synthesize(task_id, input_data.step_payloads, input_data.actor_id)
-        update_step("EXECUTE_APPROVED_PLAN", "COMPLETED", plan_out)
+        _complete_step("EXECUTE_APPROVED_PLAN", plan_out)
 
         # Step 4: Validate Plan-Bound Diff
         _check_not_cancelled()
@@ -600,7 +604,7 @@ def run_autonomous_task_workflow(
         result.current_step = "VALIDATE_PLAN_BOUND_DIFF"
         update_step("VALIDATE_PLAN_BOUND_DIFF", "RUNNING")
         diff_out = step_validate_plan_bound_diff(task_id)
-        update_step("VALIDATE_PLAN_BOUND_DIFF", "COMPLETED", diff_out)
+        _complete_step("VALIDATE_PLAN_BOUND_DIFF", diff_out)
 
         # Step 5: Run Tests and Bounded Self-Repair
         if input_data.run_tests:
@@ -610,7 +614,7 @@ def run_autonomous_task_workflow(
             publish_workflow_event(task_id, wf_id, "TESTS_STARTED", "Running workspace test suites.", user_id=input_data.actor_id)
             update_step("RUN_TESTS_AND_REPAIR", "RUNNING")
             test_out = step_run_tests_and_repair(task_id, input_data.auto_repair, input_data.actor_id)
-            update_step("RUN_TESTS_AND_REPAIR", "COMPLETED", test_out)
+            _complete_step("RUN_TESTS_AND_REPAIR", test_out)
 
         # Step 6: Independent Verification
         _check_not_cancelled()
@@ -619,7 +623,7 @@ def run_autonomous_task_workflow(
         publish_workflow_event(task_id, wf_id, "VERIFICATION_STARTED", "Conducting independent verification.", user_id=input_data.actor_id)
         update_step("RUN_INDEPENDENT_VERIFICATION", "RUNNING")
         ver_out = step_run_independent_verification(task_id, input_data.actor_id)
-        update_step("RUN_INDEPENDENT_VERIFICATION", "COMPLETED", ver_out)
+        _complete_step("RUN_INDEPENDENT_VERIFICATION", ver_out)
         result.verification = ver_out
 
         # Step 7: Draft PR Publication
@@ -634,7 +638,7 @@ def run_autonomous_task_workflow(
                 pr_body=input_data.pr_body,
                 actor_id=input_data.actor_id,
             )
-            update_step("PUBLISH_DRAFT_PR", "COMPLETED", pr_out or {})
+            _complete_step("PUBLISH_DRAFT_PR", pr_out or {})
             result.pull_request = pr_out
 
         # Complete Workflow
@@ -649,15 +653,24 @@ def run_autonomous_task_workflow(
     except _WorkflowCancelledError as cancel_exc:
         cancel_msg = redact(str(cancel_exc))
         logger.info("autonomous_workflow_cancelled", extra={"task_id": task_id, "workflow_id": wf_id})
+        in_flight_step = result.current_step
         result.status = AutonomousWorkflowStatus.CANCELLED
+        result.current_step = None
         result.error_summary = cancel_msg
         result.completed_at = datetime.now(UTC).isoformat()
         result.updated_at = result.completed_at
-        if result.current_step:
-            update_step(result.current_step, "FAILED", error=cancel_msg)
+        if in_flight_step:
+            update_step(in_flight_step, "FAILED", error=cancel_msg)
         _store_workflow_result(result)
         _persist_workflow_state_to_redis(result)
-        publish_workflow_event(task_id, wf_id, "WORKFLOW_CANCELLED", cancel_msg, user_id=input_data.actor_id)
+        publish_workflow_event(
+            task_id,
+            wf_id,
+            "WORKFLOW_CANCELLED",
+            cancel_msg,
+            payload={"status": AutonomousWorkflowStatus.CANCELLED.value},
+            user_id=input_data.actor_id,
+        )
 
     except Exception as exc:
         err_msg = redact(str(exc))
@@ -689,15 +702,19 @@ def _load_workflow_from_db(task_id: str) -> AutonomousWorkflowResult | None:
             if not task:
                 return None
             status_map = {
+                TaskStatus.WORKSPACE_SETUP.value: AutonomousWorkflowStatus.RUNNING,
                 TaskStatus.EXECUTING.value: AutonomousWorkflowStatus.RUNNING,
                 TaskStatus.TESTING.value: AutonomousWorkflowStatus.TESTING,
                 TaskStatus.REPAIRING.value: AutonomousWorkflowStatus.REPAIRING,
                 TaskStatus.VERIFYING.value: AutonomousWorkflowStatus.VERIFYING,
-                TaskStatus.COMPLETED.value: AutonomousWorkflowStatus.COMPLETED,
+                TaskStatus.PUBLISHING.value: AutonomousWorkflowStatus.RUNNING,
+                TaskStatus.READY_FOR_PUBLICATION.value: AutonomousWorkflowStatus.COMPLETED,
+                TaskStatus.DRAFT_PR_CREATED.value: AutonomousWorkflowStatus.COMPLETED,
                 TaskStatus.FAILED.value: AutonomousWorkflowStatus.FAILED,
                 TaskStatus.CANCELLED.value: AutonomousWorkflowStatus.CANCELLED,
             }
-            wf_status = status_map.get(str(task.status))
+            raw_status = getattr(task.status, "value", task.status)
+            wf_status = status_map.get(str(raw_status))
             if wf_status is None:
                 return None
             return AutonomousWorkflowResult(
@@ -708,7 +725,8 @@ def _load_workflow_from_db(task_id: str) -> AutonomousWorkflowResult | None:
                 updated_at=task.updated_at.isoformat() if task.updated_at else datetime.now(UTC).isoformat(),
                 durability_mode=_detect_durability_mode(),
             )
-    except Exception:
+    except Exception as exc:
+        logger.debug("workflow_db_fallback_load_skipped: %s", exc)
         return None
 
 
@@ -741,7 +759,10 @@ def get_workflow_state(task_id: str) -> AutonomousWorkflowResult | None:
     candidate = _select_fresher_workflow_state(local_wf, redis_wf)
     if candidate is not None and candidate is redis_wf:
         _store_workflow_result(candidate)
-    if candidate is not None and candidate.status == AutonomousWorkflowStatus.QUEUED:
+    if candidate is not None and candidate.status in (
+        AutonomousWorkflowStatus.QUEUED,
+        AutonomousWorkflowStatus.CLAIMED,
+    ):
         db_wf = _load_workflow_from_db(task_id)
         if db_wf is not None and db_wf.status in _TERMINAL_WORKFLOW_STATUSES:
             candidate.status = db_wf.status
