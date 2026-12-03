@@ -11,6 +11,7 @@ import { cn } from '../lib/utils';
 import { useRepositoryFiles } from '../hooks/useRepositories';
 import { useDetectBugs } from '../hooks/useAnalysis';
 import { useStudioFile } from '../hooks/useStudioFile';
+import { findMatchingRepositoryFile } from '../lib/sourceReference';
 import { CodeViewer } from '../components/explorer/CodeViewer';
 import { BugScannerView } from '../components/explorer/BugScannerView';
 import { AnalysisHistoryDrawer } from '../components/explorer/AnalysisHistoryDrawer';
@@ -70,13 +71,15 @@ export function RepositoryBugStudio() {
   const handleSelectSourceReference = (source: SourceReference) => {
     setActiveSourceReference(source);
     setActiveMobileTab('source');
-    if (selectedFile && source.file_path && source.file_path !== selectedFile.path) {
-      const targetFile = files.find((f) => f.path === source.file_path);
+    if (source.file_path) {
+      const targetFile = findMatchingRepositoryFile(files, source.file_path);
       if (targetFile) {
-        handleSelectFile(targetFile, { preserveResults: true });
+        if (targetFile.path !== selectedFile?.path) {
+          handleSelectFile(targetFile, { preserveResults: true });
+        }
         handleTargetChange({
           type: 'range',
-          path: source.file_path,
+          path: targetFile.path,
           start_line: source.start_line ?? undefined,
           end_line: source.end_line ?? undefined,
         });
@@ -288,6 +291,10 @@ export function RepositoryBugStudio() {
             initialFeature="bugs"
             currentFilePath={selectedFile?.path}
             onReopenBugs={(reopened, target) => {
+              const runFile = target?.path ? findMatchingRepositoryFile(files, target.path) : null;
+              if (runFile && runFile.path !== selectedFile?.path) {
+                handleSelectFile(runFile, { preserveResults: true });
+              }
               setBugResult(reopened);
               if (target) handleTargetChange(target);
               setActiveMobileTab('results');

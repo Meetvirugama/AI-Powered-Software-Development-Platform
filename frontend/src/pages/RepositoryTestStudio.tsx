@@ -8,6 +8,7 @@ import {
 import { useRepositoryFiles } from '../hooks/useRepositories';
 import { useGenerateTests } from '../hooks/useAnalysis';
 import { useStudioFile } from '../hooks/useStudioFile';
+import { findMatchingRepositoryFile } from '../lib/sourceReference';
 import { CodeViewer } from '../components/explorer/CodeViewer';
 import { TestGenerationView } from '../components/explorer/TestGenerationView';
 import { AnalysisHistoryDrawer } from '../components/explorer/AnalysisHistoryDrawer';
@@ -45,6 +46,28 @@ export function RepositoryTestStudio() {
     setActiveSourceReference(null);
     setTestResult(null);
   });
+
+  const handleSelectSourceReference = useCallback(
+    (source: SourceReference) => {
+      setActiveSourceReference(source);
+      setActiveMobileTab('source');
+      if (source.file_path) {
+        const targetFile = findMatchingRepositoryFile(files, source.file_path);
+        if (targetFile) {
+          if (targetFile.path !== selectedFile?.path) {
+            handleSelectFile(targetFile, { preserveResults: true });
+          }
+          handleTargetChange({
+            type: 'range',
+            path: targetFile.path,
+            start_line: source.start_line ?? undefined,
+            end_line: source.end_line ?? undefined,
+          });
+        }
+      }
+    },
+    [files, selectedFile?.path, handleSelectFile, handleTargetChange]
+  );
 
   // Test generation mutation
   const testMutation = useGenerateTests(repoId, {
@@ -209,10 +232,7 @@ export function RepositoryTestStudio() {
                 result={testResult.result}
                 proposedPathStatus={proposedPathStatus}
                 activeSourceReference={activeSourceReference}
-                onSelectSourceReference={(ref) => {
-                  setActiveSourceReference(ref);
-                  setActiveMobileTab('source');
-                }}
+                onSelectSourceReference={handleSelectSourceReference}
                 onSelectFramework={setFrameworkOverride}
                 selectedFrameworkOverride={frameworkOverride}
               />
@@ -251,8 +271,12 @@ export function RepositoryTestStudio() {
           initialFeature="tests"
           currentFilePath={selectedFile?.path}
           onReopenTests={(tests, target) => {
+            const runFile = target?.path ? findMatchingRepositoryFile(files, target.path) : null;
+            if (runFile && runFile.path !== selectedFile?.path) {
+              handleSelectFile(runFile, { preserveResults: true });
+            }
             setTestResult(tests);
-            handleTargetChange(target);
+            if (target) handleTargetChange(target);
             setActiveMobileTab('results');
             setHistoryOpen(false);
           }}

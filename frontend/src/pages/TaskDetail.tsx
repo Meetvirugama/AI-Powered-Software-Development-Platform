@@ -625,6 +625,7 @@ export function TaskDetail() {
           plannedTargetFiles={task.requirements.flatMap((r) => r.target_files || [])}
           plannedExpectedFiles={plan?.expected_files_to_modify || []}
           verificationFindings={verification?.blocking_findings?.concat(verification?.warnings || [])}
+          canRevert={!['DRAFT_PR_CREATED', 'CANCELLED', 'PUBLISHING'].includes(task.status)}
         />
       </div>
 
