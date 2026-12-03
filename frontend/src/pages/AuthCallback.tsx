@@ -3,39 +3,54 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../hooks/useAuth';
 import { LoadingSpinner } from '../components/shared/LoadingSpinner';
 import { getSafeRedirectPath } from '../lib/authRedirect';
-import { setStoredToken } from '../services/api';
+import { setStoredRefreshToken, setStoredToken } from '../services/api';
+
+function extractTokensFromCallbackUrl(searchParams: URLSearchParams): boolean {
+  if (typeof window === 'undefined') return false;
+  let accessToken: string | null = null;
+  let refreshToken: string | null = null;
+
+  const hash = window.location.hash;
+  if (hash) {
+    const hashParams = new URLSearchParams(hash.replace(/^#/, ''));
+    accessToken = hashParams.get('token') || hashParams.get('access_token');
+    refreshToken = hashParams.get('refresh_token');
+  }
+  if (!accessToken) {
+    accessToken = searchParams.get('token') || searchParams.get('access_token');
+  }
+  if (!refreshToken) {
+    refreshToken = searchParams.get('refresh_token');
+  }
+
+  if (accessToken) {
+    setStoredToken(accessToken);
+  }
+  if (refreshToken) {
+    setStoredRefreshToken(refreshToken);
+  }
+  if (accessToken || refreshToken) {
+    // Clean URL immediately so tokens are not exposed in the address bar or browser history
+    window.history.replaceState(null, '', window.location.pathname);
+    return true;
+  }
+  return false;
+}
 
 export function AuthCallback() {
-  const { isAuthenticated, isLoading, sessionError, retrySessionCheck } = useAuth();
-  const navigate = useNavigate();
   const [searchParams] = useSearchParams();
-  const errorParam = searchParams.get('error') || searchParams.get('error_description');
   const tokenHandledRef = useRef(false);
 
-  useEffect(() => {
-    if (tokenHandledRef.current) return;
+  // Persist URL-fragment tokens synchronously BEFORE useAuth() fires GET /auth/me,
+  // preventing an unauthenticated /auth/me -> 401 -> clearStoredToken() race condition.
+  if (!tokenHandledRef.current) {
+    tokenHandledRef.current = true;
+    extractTokensFromCallbackUrl(searchParams);
+  }
 
-    let tokenFromUrl: string | null = null;
-    if (typeof window !== 'undefined') {
-      const hash = window.location.hash;
-      if (hash) {
-        const hashParams = new URLSearchParams(hash.replace(/^#/, ''));
-        tokenFromUrl = hashParams.get('token') || hashParams.get('access_token');
-      }
-      if (!tokenFromUrl) {
-        tokenFromUrl = searchParams.get('token') || searchParams.get('access_token');
-      }
-      if (tokenFromUrl) {
-        tokenHandledRef.current = true;
-        setStoredToken(tokenFromUrl);
-        // Clean URL to not expose token in browser address bar or history
-        window.history.replaceState(null, '', window.location.pathname);
-        // Small delay so the axios interceptor picks up the stored token
-        // from localStorage before the /auth/me request fires.
-        setTimeout(() => retrySessionCheck(), 50);
-      }
-    }
-  }, [searchParams, retrySessionCheck]);
+  const { isAuthenticated, isLoading, sessionError, retrySessionCheck } = useAuth();
+  const navigate = useNavigate();
+  const errorParam = searchParams.get('error') || searchParams.get('error_description');
 
   useEffect(() => {
     if (errorParam) {

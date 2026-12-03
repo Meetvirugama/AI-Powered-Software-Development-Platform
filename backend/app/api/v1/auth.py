@@ -382,15 +382,21 @@ async def github_callback(
     if "application/json" in accept_hdr:
         _set_session_cookies(response, token, expires_in, refresh_tok, refresh_expires_in)
         _clear_state_cookie(response)
-        return TokenResponse(access_token=token, expires_in=expires_in, user=_user_response(user))
+        return TokenResponse(
+            access_token=token,
+            refresh_token=refresh_tok,
+            expires_in=expires_in,
+            user=_user_response(user),
+        )
 
     final_destination = target_redirect or f"{frontend_base}/auth/callback"
     if "/auth/callback" in urllib.parse.urlparse(final_destination).path:
-        # The SPA may be on a different site than the API (third-party cookies blocked), so it
-        # also receives the access token. It goes in the URL *fragment*, which browsers never
-        # send to servers or put in Referer headers; AuthCallback strips it from history.
+        # The SPA may be on a different site than the API (third-party cookies blocked or
+        # OAuth callback hosted on the API origin), so it receives the access and refresh
+        # tokens in the URL *fragment*, which browsers never send to servers or Referer
+        # headers; AuthCallback stores them and immediately strips the fragment from history.
         sep = "&" if "#" in final_destination else "#"
-        redirect_target = f"{final_destination}{sep}token={token}"
+        redirect_target = f"{final_destination}{sep}token={token}&refresh_token={refresh_tok}"
     else:
         redirect_target = final_destination
 
@@ -540,7 +546,12 @@ def dev_login(
     token, expires_in = create_access_token(user.id, role=user_role)
     refresh_tok, refresh_expires_in = create_refresh_token(user.id, role=user_role)
     _set_session_cookies(response, token, expires_in, refresh_tok, refresh_expires_in)
-    return TokenResponse(access_token=token, expires_in=expires_in, user=_user_response(user))
+    return TokenResponse(
+        access_token=token,
+        refresh_token=refresh_tok,
+        expires_in=expires_in,
+        user=_user_response(user),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -666,7 +677,12 @@ def refresh_token(
     new_access_token, expires_in = create_access_token(user.id, role=user_role)
     new_refresh_tok, refresh_expires_in = create_refresh_token(user.id, role=user_role)
     _set_session_cookies(response, new_access_token, expires_in, new_refresh_tok, refresh_expires_in)
-    return TokenResponse(access_token=new_access_token, expires_in=expires_in, user=_user_response(user))
+    return TokenResponse(
+        access_token=new_access_token,
+        refresh_token=new_refresh_tok,
+        expires_in=expires_in,
+        user=_user_response(user),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -715,8 +731,10 @@ def logout(request: Request) -> Response:
 
 
 def _revoke_presented_refresh_token(request: Request, redis_client: Any) -> None:
-    """Revoke the refresh cookie too; otherwise a "logged out" browser could mint new access tokens."""
-    refresh_tok = request.cookies.get(get_settings().refresh_cookie_name)
+    """Revoke the refresh cookie (or X-Refresh-Token header) so a logged-out browser cannot mint new access tokens."""
+    refresh_tok = request.cookies.get(get_settings().refresh_cookie_name) or (
+        request.headers.get("X-Refresh-Token") or ""
+    ).strip()
     if not refresh_tok:
         return
     try:
