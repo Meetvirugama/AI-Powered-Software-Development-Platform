@@ -39,6 +39,23 @@ os.environ.setdefault("JWT_SECRET", "e2e-test-jwt-secret-key-at-least-32-chars-l
 os.environ.setdefault("GITHUB_WEBHOOK_SECRET", "test-webhook-secret")
 os.environ["DISABLE_EMBEDDED_SYNC_WORKER"] = "true"
 os.environ["DISABLE_EMBEDDED_WEBHOOK_WORKER"] = "true"
+os.environ["AI_PRIMARY_PROVIDER"] = "groq"
+os.environ["AI_FALLBACK_PROVIDER"] = ""
+os.environ["GROQ_CHAT_MODEL"] = "openai/gpt-oss-120b"
+os.environ["AGENT_PRIMARY_PROVIDER"] = "groq"
+os.environ["AGENT_MODEL"] = "openai/gpt-oss-120b"
+os.environ["AGENT_FALLBACK_ENABLED"] = "false"
+os.environ["AGENT_FALLBACK_PROVIDER"] = ""
+os.environ["AI_EMBEDDING_PROVIDER"] = "jina"
+os.environ["JINA_EMBEDDING_MODEL"] = "jina-embeddings-v2-base-code"
+os.environ["EMBEDDING_DIMENSIONS"] = "768"
+os.environ["EMBEDDING_PROFILE_VERSION"] = "jina-code-v1"
+os.environ["EMBEDDING_DOCUMENT_TASK_TYPE"] = "retrieval.passage"
+os.environ["EMBEDDING_QUERY_TASK_TYPE"] = "retrieval.query"
+if not os.environ.get("GROQ_API_KEY") and not os.environ.get("GROQ_API_KEYS"):
+    os.environ["GROQ_API_KEY"] = "gsk_test_dummy_key_for_e2e_tests"
+if not os.environ.get("JINA_API_KEY") and not os.environ.get("JINA_API_KEYS"):
+    os.environ["JINA_API_KEY"] = "jina_test_dummy_key_for_e2e_tests"
 
 from app.core.config import get_settings
 get_settings.cache_clear()

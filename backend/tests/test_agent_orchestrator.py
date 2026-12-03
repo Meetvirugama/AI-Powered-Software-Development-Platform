@@ -39,10 +39,10 @@ async def test_orchestrator_immediate_final_answer() -> None:
     mock_gateway.generate_with_tools.return_value = LLMToolResponse(
         content="The repository uses FastAPI for HTTP routing.",
         tool_calls=[],
-        model="gemini-flash-lite-latest",
+        model="openai/gpt-oss-120b",
         input_tokens=100,
         output_tokens=30,
-        provider="gemini",
+        provider="groq",
     )
 
     mock_rag = AsyncMock(spec=RAGPipeline)
@@ -82,20 +82,20 @@ async def test_orchestrator_investigates_with_tool_then_finalizes() -> None:
     resp_round1 = LLMToolResponse(
         content="",
         tool_calls=[LLMToolCall(id="call_1", name="search_code", arguments={"query": "token refresh"})],
-        model="gemini-flash-lite-latest",
+        model="openai/gpt-oss-120b",
         input_tokens=150,
         output_tokens=20,
-        provider="gemini",
+        provider="groq",
     )
 
     # Round 2: Model provides final answer
     resp_round2 = LLMToolResponse(
         content="Token refresh fails due to lack of expiration validation in auth.py.",
         tool_calls=[],
-        model="gemini-flash-lite-latest",
+        model="openai/gpt-oss-120b",
         input_tokens=250,
         output_tokens=50,
-        provider="gemini",
+        provider="groq",
     )
 
     mock_gateway = AsyncMock(spec=LLMGateway)
@@ -162,10 +162,10 @@ async def test_orchestrator_aborts_on_duplicate_tool_calls() -> None:
     resp_loop = LLMToolResponse(
         content="",
         tool_calls=[repeated_call],
-        model="gemini-flash-lite-latest",
+        model="openai/gpt-oss-120b",
         input_tokens=100,
         output_tokens=10,
-        provider="gemini",
+        provider="groq",
     )
 
     mock_gateway = AsyncMock(spec=LLMGateway)
@@ -221,10 +221,10 @@ async def test_orchestrator_stops_at_max_rounds() -> None:
         return LLMToolResponse(
             content="",
             tool_calls=[LLMToolCall(id=f"c_{c_id}", name="search_code", arguments={"query": f"q_{c_id}"})],
-            model="gemini-flash-lite-latest",
+            model="openai/gpt-oss-120b",
             input_tokens=100,
             output_tokens=10,
-            provider="gemini",
+            provider="groq",
         )
 
     mock_gateway = AsyncMock(spec=LLMGateway)
@@ -284,18 +284,18 @@ async def test_orchestrator_ignores_evidence_from_failed_tool_calls() -> None:
                 arguments={"file_path": "src/missing.py", "start_line": 1, "end_line": 20},
             )
         ],
-        model="gemini-3.8-flash",
+        model="openai/gpt-oss-120b",
         input_tokens=100,
         output_tokens=20,
-        provider="gemini",
+        provider="groq",
     )
     resp_round2 = LLMToolResponse(
         content="Could not read file.",
         tool_calls=[],
-        model="gemini-3.8-flash",
+        model="openai/gpt-oss-120b",
         input_tokens=120,
         output_tokens=20,
-        provider="gemini",
+        provider="groq",
     )
 
     mock_gateway = AsyncMock(spec=LLMGateway)

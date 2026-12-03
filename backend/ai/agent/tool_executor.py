@@ -240,32 +240,12 @@ class ToolExecutor:
             except (json.JSONDecodeError, TypeError, ValueError) as exc:
                 logger.debug("tool_result_sanitization_parse_error", extra={"error": str(exc)})
 
-        # 2. Redact and clamp evidence contents along whole source lines so spans stay accurate
+        # 2. Redact and clamp evidence contents
         for ev in result.evidence:
             ev.content = sanitize_and_redact(ev.content)
             ev.redaction_applied = True
-            encoded = ev.content.encode("utf-8")
-            if len(encoded) > self._max_result_bytes:
-                marker = f"\n\n[... Truncated: output exceeded {self._max_result_bytes} bytes limit ...]"
-                body_budget = max(1, self._max_result_bytes - len(marker.encode("utf-8")))
-                lines = ev.content.splitlines()
-                kept_lines: list[str] = []
-                used_bytes = 0
-                for line in lines:
-                    line_cost = len((line + "\n").encode("utf-8"))
-                    if used_bytes + line_cost > body_budget:
-                        break
-                    kept_lines.append(line)
-                    used_bytes += line_cost
-                if kept_lines:
-                    ev.content = "\n".join(kept_lines) + marker
-                    ev.end_line = max(ev.start_line, ev.start_line + len(kept_lines) - 1)
-                else:
-                    safe_text = encoded[:body_budget].decode("utf-8", errors="ignore")
-                    ev.content = safe_text + marker
-                    ev.end_line = ev.start_line
-                ev.is_truncated = True
-            else:
-                ev.is_truncated = False
+            ev_truncated, ev_is_trunc = truncate_tool_output(ev.content, self._max_result_bytes)
+            ev.content = ev_truncated
+            ev.is_truncated = ev_is_trunc
 
         return result

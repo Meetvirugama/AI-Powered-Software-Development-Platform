@@ -36,7 +36,7 @@ sequenceDiagram
   participant Q as Redis queue
   participant W as Sync worker
   participant GH as GitHub
-  participant E as Gemini embeddings
+  participant E as Jina AI embeddings
   UI->>API: GET /github/repositories
   UI->>API: POST /github/repositories/{github_repo_id}/connect
   API->>DB: insert repository + sync_job (queued)

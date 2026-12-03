@@ -39,7 +39,11 @@ from ai.context.builder import (
     TargetSnippet,
 )
 from app.core.errors import APIError, ErrorCode
-from app.core.input_security import UnsafePathError, require_safe_repo_path, validate_repo_relative_path
+from app.core.input_security import (
+    UnsafePathError,
+    require_safe_repo_path,
+    validate_repo_relative_path,
+)
 from app.core.secret_redaction import redact, redact_obj
 from app.models.code_chunk import CodeChunk
 from app.models.code_symbol import CodeSymbol
@@ -57,7 +61,7 @@ from app.schemas.analysis import (
 logger = logging.getLogger(__name__)
 
 MAX_ANALYZABLE_FILE_BYTES = 1_048_576  # 1 MB ceiling
-MAX_IN_MEMORY_HISTORY_RUNS = 500       # Bounded FIFO capacity for _analysis_run_history
+MAX_IN_MEMORY_HISTORY_RUNS = 500  # Bounded FIFO capacity for _analysis_run_history
 _REDACTED_MARKER_RE = re.compile(r"\[REDACTED(?:_[A-Z0-9_]+)?\]")
 
 
@@ -126,7 +130,10 @@ def raise_api_error_for_source_resolution(
     """Translate a failed ``SourceResolutionResult`` into an actionable ``APIError``."""
     status = str(getattr(res, "status", "retrieval_error") or "retrieval_error")
     path_label = target_path or getattr(res, "file_path", "") or "target file"
-    msg = getattr(res, "error_message", None) or f"Source code unavailable for '{path_label}' ({status})."
+    msg = (
+        getattr(res, "error_message", None)
+        or f"Source code unavailable for '{path_label}' ({status})."
+    )
 
     if status in ("invalid_path", "invalid_range", "line_range_out_of_bounds"):
         raise APIError(400, ErrorCode.INVALID_REQUEST, msg)
@@ -154,7 +161,9 @@ def resolve_target_and_build_context(
     missing_context: list[str] = []
     deep_mode = is_explain_at_depth_enabled(payload)
 
-    if getattr(db, "_is_mock_db", None) is True or not hasattr(db, "query"):  # ISS-041: test-aware branch; pending DI refactor
+    if getattr(db, "_is_mock_db", None) is True or not hasattr(
+        db, "query"
+    ):  # ISS-041: test-aware branch; pending DI refactor
         # Unit-test mode with mock DB session (`object()`)
         snippet = TargetSnippet(
             file_path=safe_path,
@@ -298,9 +307,7 @@ def resolve_target_and_build_context(
         matching_symbols = [s for s in file_symbols if s.name == target.symbol]
         if target.start_line is not None and len(matching_symbols) > 1:
             matching_symbols = [
-                s
-                for s in matching_symbols
-                if s.start_line <= target.start_line <= s.end_line
+                s for s in matching_symbols if s.start_line <= target.start_line <= s.end_line
             ] or matching_symbols
 
         if matching_symbols:
@@ -360,12 +367,12 @@ def resolve_target_and_build_context(
         ) from exc
 
     eff_start = target.start_line or 1
-    eff_end = target.end_line or (line_count if line_count > 0 else max((c.end_line for c in file_chunks), default=1))
+    eff_end = target.end_line or (
+        line_count if line_count > 0 else max((c.end_line for c in file_chunks), default=1)
+    )
 
     selected_chunks = [
-        c
-        for c in file_chunks
-        if c.end_line >= eff_start and c.start_line <= eff_end
+        c for c in file_chunks if c.end_line >= eff_start and c.start_line <= eff_end
     ]
     if not selected_chunks and file_chunks:
         selected_chunks = file_chunks
@@ -435,7 +442,11 @@ def resolve_target_and_build_context(
                 unresolved_callee_names: list[str] = []
 
                 for e in edges:
-                    if e.target_symbol_id in seed_id_set and e.source_symbol_id not in seed_id_set and e.source_symbol_id is not None:
+                    if (
+                        e.target_symbol_id in seed_id_set
+                        and e.source_symbol_id not in seed_id_set
+                        and e.source_symbol_id is not None
+                    ):
                         caller_ids.add(e.source_symbol_id)
                     if e.source_symbol_id in seed_id_set:
                         if e.target_symbol_id is not None and e.target_symbol_id not in seed_id_set:
@@ -476,7 +487,9 @@ def resolve_target_and_build_context(
                             existing_nids.add(nc.id)
 
                 # Resolve file paths for neighbor symbols using targeted ID lookup
-                neighbor_file_ids = {ns.file_id for ns in neighbor_syms if getattr(ns, "file_id", None)}
+                neighbor_file_ids = {
+                    ns.file_id for ns in neighbor_syms if getattr(ns, "file_id", None)
+                }
                 file_id_to_path: dict[Any, str] = {}
                 if neighbor_file_ids:
                     try:
@@ -536,7 +549,9 @@ def resolve_target_and_build_context(
                                 )
                                 if body_text:
                                     snippet_content = body_text[:1500]
-                                    c_red, c_cnt, _ = detect_redacted_source_metadata(snippet_content)
+                                    c_red, c_cnt, _ = detect_redacted_source_metadata(
+                                        snippet_content
+                                    )
                                     if c_red:
                                         has_redacted = True
                                         redacted_count += c_cnt
@@ -557,7 +572,9 @@ def resolve_target_and_build_context(
             except Exception:
                 missing_context.append("Caller/callee symbol graph edges could not be queried.")
     else:
-        missing_context.append("Repository context enrichment was disabled by request options (include_context=False).")
+        missing_context.append(
+            "Repository context enrichment was disabled by request options (include_context=False)."
+        )
 
     # User-selected related files (task.md §6, §6.3)
     user_selected_files: list[str] = []
@@ -573,18 +590,24 @@ def resolve_target_and_build_context(
             # Direct indexed point lookup for user-selected file
             sel_file = (
                 db.query(RepositoryFile)
-                .filter(RepositoryFile.repository_id == repository_id, RepositoryFile.path == clean_sel)
+                .filter(
+                    RepositoryFile.repository_id == repository_id, RepositoryFile.path == clean_sel
+                )
                 .first()
             )
             if sel_file:
                 sel_chunks: list[CodeChunk] = (
                     db.query(CodeChunk)
-                    .filter(CodeChunk.repository_id == repository_id, CodeChunk.file_id == sel_file.id)
+                    .filter(
+                        CodeChunk.repository_id == repository_id, CodeChunk.file_id == sel_file.id
+                    )
                     .order_by(CodeChunk.start_line)
                     .limit(5)
                     .all()
                 )
-                sel_code = reconstruct_file_from_chunks(sel_chunks, start_line=1, end_line=min(200, sel_file.line_count or 100))
+                sel_code = reconstruct_file_from_chunks(
+                    sel_chunks, start_line=1, end_line=min(200, sel_file.line_count or 100)
+                )
                 if sel_code:
                     s_red, s_cnt, _ = detect_redacted_source_metadata(sel_code)
                     if s_red:
@@ -638,9 +661,17 @@ def resolve_target_and_build_context(
                     resolved_related_files.append(d.path)
 
             target_name = target.symbol or safe_path.split("/")[-1]
-            callers = expanded_callers or [d.symbols[0] for d in discovered if d.relation == "caller" and d.symbols]
-            dependencies = expanded_callees or [d.symbols[0] for d in discovered if d.relation in ("imported_dependency", "called_dependency") and d.symbols]
-            db_models = [d.symbols[0] for d in discovered if d.relation == "database_model" and d.symbols]
+            callers = expanded_callers or [
+                d.symbols[0] for d in discovered if d.relation == "caller" and d.symbols
+            ]
+            dependencies = expanded_callees or [
+                d.symbols[0]
+                for d in discovered
+                if d.relation in ("imported_dependency", "called_dependency") and d.symbols
+            ]
+            db_models = [
+                d.symbols[0] for d in discovered if d.relation == "database_model" and d.symbols
+            ]
 
             if callers:
                 execution_flow.append(f"Inbound trigger: Called by {', '.join(callers[:3])}")
@@ -648,14 +679,20 @@ def resolve_target_and_build_context(
             if dependencies:
                 execution_flow.append(f"Downstream logic: Invokes {', '.join(dependencies[:3])}")
             if db_models:
-                execution_flow.append(f"Persistence layer: Interacts with data model {', '.join(db_models[:2])}")
+                execution_flow.append(
+                    f"Persistence layer: Interacts with data model {', '.join(db_models[:2])}"
+                )
         elif expanded_callers or expanded_callees:
             target_name = target.symbol or safe_path.split("/")[-1]
             if expanded_callers:
-                execution_flow.append(f"Inbound trigger: Called by {', '.join(expanded_callers[:3])}")
+                execution_flow.append(
+                    f"Inbound trigger: Called by {', '.join(expanded_callers[:3])}"
+                )
             execution_flow.append(f"Execution: Core logic handled in {target_name} ({safe_path})")
             if expanded_callees:
-                execution_flow.append(f"Downstream logic: Invokes {', '.join(expanded_callees[:3])}")
+                execution_flow.append(
+                    f"Downstream logic: Invokes {', '.join(expanded_callees[:3])}"
+                )
     except Exception as flow_exc:
         logger.debug("Execution flow derivation skipped: %s", flow_exc)
 
@@ -711,12 +748,12 @@ def resolve_target_and_build_context(
     )
 
     effective_budget = payload.options.max_context_tokens
-    from app.core.config import settings
-    is_groq = (getattr(settings, "ai_primary_provider", "") or "").lower() == "groq"
+    from app.core.config import get_settings
+
+    has_tpm_cap = getattr(get_settings(), "groq_tpm_budget", None) is not None
     if deep_mode and effective_budget == 4_000:
-        # On Groq on-demand tier, TPM limit is 8000 tokens/min; cap context at 3200 tokens
-        effective_budget = 3_200 if is_groq else 6_500
-    elif is_groq and effective_budget > 3_500:
+        effective_budget = 3_200 if has_tpm_cap else 6_500
+    elif has_tpm_cap and effective_budget > 3_500:
         effective_budget = 3_500
 
     intelligence_ctx = ContextBuilder().build_intelligence_context(
@@ -836,14 +873,14 @@ async def resolve_target_and_build_context_async(
             )
             paths_map = {r.path: (r.line_count or 0) for r in path_rows}
         except Exception:
-            paths_map = {resolved_path: (file_record.line_count or 0)} if file_record is not None else {}
+            paths_map = (
+                {resolved_path: (file_record.line_count or 0)} if file_record is not None else {}
+            )
 
         has_any_chunks = False
         try:
             has_any_chunks = (
-                db.query(CodeChunk.id)
-                .filter(CodeChunk.repository_id == repository_id)
-                .first()
+                db.query(CodeChunk.id).filter(CodeChunk.repository_id == repository_id).first()
                 is not None
             )
         except Exception:
@@ -941,7 +978,8 @@ async def resolve_target_and_build_context_async(
             file_record is None
             and has_any_chunks
             and getattr(path_info.repo_record, "sync_status", None) == "SYNCED"
-            and src_res.status in ("file_not_found", "github_auth_failed", "github_fallback_unavailable")
+            and src_res.status
+            in ("file_not_found", "github_auth_failed", "github_fallback_unavailable")
         ):
             raise APIError(
                 404,
@@ -979,7 +1017,11 @@ async def resolve_target_and_build_context_async(
             from scanner.extractor import SymbolExtractor
             from scanner.symbols import FileInfo
 
-            det_lang = (file_record.language if file_record else None) or src_res.language or LanguageDetector().detect(resolved_path)
+            det_lang = (
+                (file_record.language if file_record else None)
+                or src_res.language
+                or LanguageDetector().detect(resolved_path)
+            )
             f_info = FileInfo(
                 path=resolved_path,
                 size_bytes=len(code_content.encode("utf-8")),
@@ -1104,10 +1146,17 @@ async def resolve_target_and_build_context_async(
                     callee_ids: set[Any] = set()
                     unresolved_callee_names: list[str] = []
                     for e in edges:
-                        if e.target_symbol_id in seed_id_set and e.source_symbol_id not in seed_id_set and e.source_symbol_id is not None:
+                        if (
+                            e.target_symbol_id in seed_id_set
+                            and e.source_symbol_id not in seed_id_set
+                            and e.source_symbol_id is not None
+                        ):
                             caller_ids.add(e.source_symbol_id)
                         if e.source_symbol_id in seed_id_set:
-                            if e.target_symbol_id is not None and e.target_symbol_id not in seed_id_set:
+                            if (
+                                e.target_symbol_id is not None
+                                and e.target_symbol_id not in seed_id_set
+                            ):
                                 callee_ids.add(e.target_symbol_id)
                             elif getattr(e, "target_name", None):
                                 t_name = str(e.target_name).strip()
@@ -1142,7 +1191,9 @@ async def resolve_target_and_build_context_async(
                                 neighbor_syms.append(nc)
                                 existing_nids.add(nc.id)
 
-                    neighbor_file_ids = {ns.file_id for ns in neighbor_syms if getattr(ns, "file_id", None)}
+                    neighbor_file_ids = {
+                        ns.file_id for ns in neighbor_syms if getattr(ns, "file_id", None)
+                    }
                     file_id_to_path: dict[Any, str] = {}
                     if neighbor_file_ids:
                         try:
@@ -1169,7 +1220,9 @@ async def resolve_target_and_build_context_async(
                         if is_callee and not getattr(payload.context, "include_callees", True):
                             continue
                         n_path = file_id_to_path.get(nsym.file_id, resolved_path)
-                        role_kind = "caller" if is_caller else ("callee" if is_callee else nsym.kind)
+                        role_kind = (
+                            "caller" if is_caller else ("callee" if is_callee else nsym.kind)
+                        )
                         if is_caller and nsym.name not in exp_callers:
                             exp_callers.append(nsym.name)
                         if is_callee and nsym.name not in exp_callees:
@@ -1198,7 +1251,9 @@ async def resolve_target_and_build_context_async(
                                     )
                                     if body_text:
                                         snippet_content = body_text[:1500]
-                                        c_red, c_cnt, _ = detect_redacted_source_metadata(snippet_content)
+                                        c_red, c_cnt, _ = detect_redacted_source_metadata(
+                                            snippet_content
+                                        )
                                         if c_red:
                                             local_redacted = True
                                             local_redacted_cnt += c_cnt
@@ -1213,7 +1268,9 @@ async def resolve_target_and_build_context_async(
                                 start_line=nsym.start_line,
                                 end_line=nsym.end_line,
                                 content=snippet_content,
-                                importance_score=float(getattr(nsym, "importance_score", 0.0) or 0.0),
+                                importance_score=float(
+                                    getattr(nsym, "importance_score", 0.0) or 0.0
+                                ),
                             )
                         )
                 except Exception:
@@ -1251,25 +1308,35 @@ async def resolve_target_and_build_context_async(
                     if d.path not in rel_files:
                         rel_files.append(d.path)
                 target_name = target.symbol or resolved_path.split("/")[-1]
-                callers = exp_callers or [d.symbols[0] for d in discovered if d.relation == "caller" and d.symbols]
+                callers = exp_callers or [
+                    d.symbols[0] for d in discovered if d.relation == "caller" and d.symbols
+                ]
                 dependencies = exp_callees or [
                     d.symbols[0]
                     for d in discovered
                     if d.relation in ("imported_dependency", "called_dependency") and d.symbols
                 ]
-                db_models = [d.symbols[0] for d in discovered if d.relation == "database_model" and d.symbols]
+                db_models = [
+                    d.symbols[0] for d in discovered if d.relation == "database_model" and d.symbols
+                ]
                 if callers:
                     exec_flow.append(f"Inbound trigger: Called by {', '.join(callers[:3])}")
-                exec_flow.append(f"Execution: Core logic handled in {target_name} ({resolved_path})")
+                exec_flow.append(
+                    f"Execution: Core logic handled in {target_name} ({resolved_path})"
+                )
                 if dependencies:
                     exec_flow.append(f"Downstream logic: Invokes {', '.join(dependencies[:3])}")
                 if db_models:
-                    exec_flow.append(f"Persistence layer: Interacts with data model {', '.join(db_models[:2])}")
+                    exec_flow.append(
+                        f"Persistence layer: Interacts with data model {', '.join(db_models[:2])}"
+                    )
             elif exp_callers or exp_callees:
                 target_name = target.symbol or resolved_path.split("/")[-1]
                 if exp_callers:
                     exec_flow.append(f"Inbound trigger: Called by {', '.join(exp_callers[:3])}")
-                exec_flow.append(f"Execution: Core logic handled in {target_name} ({resolved_path})")
+                exec_flow.append(
+                    f"Execution: Core logic handled in {target_name} ({resolved_path})"
+                )
                 if exp_callees:
                     exec_flow.append(f"Downstream logic: Invokes {', '.join(exp_callees[:3])}")
         except Exception as flow_exc:
@@ -1398,12 +1465,12 @@ async def resolve_target_and_build_context_async(
     )
 
     effective_budget = payload.options.max_context_tokens
-    from app.core.config import settings
+    from app.core.config import get_settings
 
-    is_groq = (getattr(settings, "ai_primary_provider", "") or "").lower() == "groq"
+    has_tpm_cap = getattr(get_settings(), "groq_tpm_budget", None) is not None
     if deep_mode and effective_budget == 4_000:
-        effective_budget = 3_200 if is_groq else 6_500
-    elif is_groq and effective_budget > 3_500:
+        effective_budget = 3_200 if has_tpm_cap else 6_500
+    elif has_tpm_cap and effective_budget > 3_500:
         effective_budget = 3_500
 
     intelligence_ctx = ContextBuilder().build_intelligence_context(
@@ -1459,9 +1526,7 @@ def calculate_grounding_confidence(
     return initial_confidence if initial_confidence in ("high", "medium", "low") else "high"
 
 
-_CRITICAL_RESOLVER_GAP_MARKERS = (
-    "no indexed code chunks found",
-)
+_CRITICAL_RESOLVER_GAP_MARKERS = ("no indexed code chunks found",)
 
 
 def _has_critical_resolver_gap(resolved: ResolvedExplanationTarget) -> bool:
@@ -1527,12 +1592,9 @@ def ground_explanation_sources(
 
     # Multi-signal confidence calibration (task.md §6.B)
     ungrounded_ratio = ungrounded_count / len(raw_sources) if raw_sources else 0.0
-    target_found = (
-        resolved.file_record is not None
-        or (
-            resolved.target is not None
-            and (not resolved.indexed_paths or resolved.target.path in resolved.indexed_paths)
-        )
+    target_found = resolved.file_record is not None or (
+        resolved.target is not None
+        and (not resolved.indexed_paths or resolved.target.path in resolved.indexed_paths)
     )
     source_references_valid = len(grounded_sources) > 0 or not raw_sources
     # Only *resolver-level* gaps about the target code itself are critical.
@@ -1562,13 +1624,16 @@ def ground_explanation_sources(
         confidence = "medium"
 
     # Guarantee that when a real target file was resolved, its grounded citation is attached
-    if not grounded_sources and (resolved.file_record is not None or resolved.source_provenance == "github_fallback"):
+    if not grounded_sources and (
+        resolved.file_record is not None or resolved.source_provenance == "github_fallback"
+    ):
         grounded_sources.append(
             AnalysisSourceReference(
                 repository_id=str(repository_id),
                 file_path=resolved.target.path,
                 start_line=resolved.target.start_line or 1,
-                end_line=resolved.target.end_line or (
+                end_line=resolved.target.end_line
+                or (
                     (resolved.file_record.line_count if resolved.file_record else None)
                     or resolved.indexed_paths.get(resolved.target.path)
                     or 1
@@ -1656,7 +1721,9 @@ def record_analysis_run(
         resolved_rev = (
             getattr(target, "head_revision", None)
             or getattr(target, "commit_sha", None)
-            or (f"pr/{target.pr_number}" if getattr(target, "pr_number", None) is not None else None)
+            or (
+                f"pr/{target.pr_number}" if getattr(target, "pr_number", None) is not None else None
+            )
             or getattr(target, "base_revision", None)
             or getattr(target, "revision", None)
         )
@@ -1666,6 +1733,7 @@ def record_analysis_run(
         if "prompt_version" not in result_payload:
             try:
                 from ai.prompts import get_prompt_metadata
+
                 meta = get_prompt_metadata("explanation_system")
                 result_payload["prompt_version"] = meta.version if meta else "1.0.0"
             except Exception:
@@ -1673,8 +1741,8 @@ def record_analysis_run(
         if "model" not in result_payload:
             try:
                 from app.core.config import get_settings
-                # Record the model that actually served the request (primary
-                # provider), not always the Groq model name.
+
+                # Record the configured active Groq chat model.
                 settings = get_settings()
                 result_payload["model"] = (
                     getattr(settings, "active_chat_model", None)
@@ -1701,7 +1769,9 @@ def record_analysis_run(
         "findings": findings or [],
         "error_message": error_message,
         "created_at": now,
-        "completed_at": now if status in ("COMPLETED", "FAILED", "CANCELLED", "INSUFFICIENT_CONTEXT") else None,
+        "completed_at": now
+        if status in ("COMPLETED", "FAILED", "CANCELLED", "INSUFFICIENT_CONTEXT")
+        else None,
     }
 
     persisted_direct = False
@@ -1743,18 +1813,22 @@ def record_analysis_run(
 
 
 def enforce_gateway_provider_policy(gateway: Any) -> None:
-    """Enforce Docs/week2.md §4.5: Only Gemini and Groq are allowed; disallow other providers (e.g. openai)."""
+    """Enforce Groq-only provider policy; disallow unpermitted providers."""
     if gateway is None:
         return
     provider = getattr(gateway, "provider", None)
-    provider_name = getattr(provider, "provider_name", None) or getattr(provider, "name", None)
+    provider_name = (
+        getattr(provider, "provider_name", None)
+        or getattr(provider, "name", None)
+        or getattr(gateway, "provider_name", None)
+    )
     if isinstance(provider_name, str):
         normalized = provider_name.strip().lower()
-        if normalized not in ("gemini", "groq", "mock", "test"):
+        if normalized not in ("groq", "mock", "test"):
             raise APIError(
                 400,
                 ErrorCode.INVALID_REQUEST,
-                f"Provider '{provider_name}' is not permitted by policy. Only Gemini and Groq are allowed.",
+                f"Provider '{provider_name}' is not permitted by policy. Only Groq is allowed.",
             )
 
 

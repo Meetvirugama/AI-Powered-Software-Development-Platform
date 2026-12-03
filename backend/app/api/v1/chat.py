@@ -92,6 +92,7 @@ def get_rag_chat_pipeline(request: Request) -> RAGChatPipeline:
 # Shared chat execution
 # ---------------------------------------------------------------------------
 
+
 def _project_memories(db: Session, repository_id: UUID) -> list[Any]:
     try:
         from app.services.memory_service import ProjectMemoryService
@@ -127,7 +128,11 @@ def _resolve_orchestrator(request: Request, pipeline: Any) -> Any:
 
     settings = get_settings()
     if not settings.agentic_chat_enabled:
-        raise APIError(400, ErrorCode.INVALID_REQUEST, "Agentic chat mode is currently disabled in configuration.")
+        raise APIError(
+            400,
+            ErrorCode.INVALID_REQUEST,
+            "Agentic chat mode is currently disabled in configuration.",
+        )
 
     orchestrator = getattr(request.app.state, "agent_orchestrator", None)
     if orchestrator is not None:
@@ -154,6 +159,7 @@ def _resolve_orchestrator(request: Request, pipeline: Any) -> Any:
         model=settings.agent_model,
         primary_provider=settings.agent_primary_provider,
         fallback_provider=settings.agent_fallback_provider,
+        fallback_enabled=settings.agent_fallback_enabled,
     )
 
 
@@ -222,13 +228,17 @@ def _resolve_history(
     if payload.conversation_id is None:
         return payload.history, None
     chats = ChatRepository(db)
-    conv = chats.get_owned_conversation(payload.conversation_id, _request_user_uuid(request), repository_id)
+    conv = chats.get_owned_conversation(
+        payload.conversation_id, _request_user_uuid(request), repository_id
+    )
     if conv is None:
         raise APIError(404, ErrorCode.RESOURCE_NOT_FOUND, "Conversation not found.")
     return chats.history_for_pipeline(conv.id), conv
 
 
-async def _publish_completion(request: Request, repository_id: UUID, answer: RepositoryAnswer) -> None:
+async def _publish_completion(
+    request: Request, repository_id: UUID, answer: RepositoryAnswer
+) -> None:
     """Notify other tabs/devices of the user over the platform SSE channel."""
     caller_uid = str(getattr(getattr(request, "state", None), "user_id", "") or "")
     if not caller_uid:
@@ -250,11 +260,16 @@ async def _publish_completion(request: Request, repository_id: UUID, answer: Rep
         logger.debug("Failed publishing chat token over SSE: %s", exc)
 
 
-def _persist_exchange(db: Session, conv: Any, question: str, answer: RepositoryAnswer, mode: str) -> None:
+def _persist_exchange(
+    db: Session, conv: Any, question: str, answer: RepositoryAnswer, mode: str
+) -> None:
     try:
         ChatRepository(db).append_exchange(conv, question, answer.model_dump(mode="json"), mode)
     except Exception as exc:  # the answer itself succeeded; never fail the request over history
-        logger.warning("chat_history_persist_failed", extra={"conversation_id": str(conv.id), "error": str(exc)})
+        logger.warning(
+            "chat_history_persist_failed",
+            extra={"conversation_id": str(conv.id), "error": str(exc)},
+        )
         try:
             db.rollback()
         except Exception as rb_exc:
@@ -267,6 +282,7 @@ def _persist_exchange(db: Session, conv: Any, question: str, answer: RepositoryA
 # ---------------------------------------------------------------------------
 # Chat (complete response)
 # ---------------------------------------------------------------------------
+
 
 @router.post(
     "/repositories/{repository_id}/chat",
@@ -307,6 +323,7 @@ async def chat_with_repository(
 # ---------------------------------------------------------------------------
 # Chat (Server-Sent Events stream)
 # ---------------------------------------------------------------------------
+
 
 def _sse(event: str, data: dict[str, Any]) -> str:
     return f"event: {event}\ndata: {json.dumps(data, default=str)}\n\n"
@@ -351,19 +368,31 @@ async def chat_with_repository_stream(
     await run_db(db, _owned_repository, repository_id, request, db)
     pipeline = get_rag_chat_pipeline(request)
     history, conv = await run_db(db, _resolve_history, payload, request, repository_id, db)
-    agent_orchestrator = _resolve_orchestrator(request, pipeline) if payload.mode == "agentic" else None
-    memories = await run_db(db, _project_memories, db, repository_id) if payload.mode != "agentic" else []
+    agent_orchestrator = (
+        _resolve_orchestrator(request, pipeline) if payload.mode == "agentic" else None
+    )
+    memories = (
+        await run_db(db, _project_memories, db, repository_id) if payload.mode != "agentic" else []
+    )
     conv_id = conv.id if conv is not None else None
 
     async def event_stream() -> AsyncIterator[str]:
-        yield _sse("meta", {"conversation_id": str(conv_id) if conv_id else None, "mode": payload.mode})
+        yield _sse(
+            "meta", {"conversation_id": str(conv_id) if conv_id else None, "mode": payload.mode}
+        )
         stream_db, stream_db_gen = _fresh_session(request)
         try:
             final: RepositoryAnswer | None = None
             if payload.mode == "agentic":
                 yield _sse("status", {"stage": "investigating"})
                 final = await _run_agentic(
-                    request, pipeline, payload.question, repository_id, history, stream_db, agent_orchestrator
+                    request,
+                    pipeline,
+                    payload.question,
+                    repository_id,
+                    history,
+                    stream_db,
+                    agent_orchestrator,
                 )
             elif callable(getattr(pipeline, "chat_stream", None)):
                 kwargs: dict[str, Any] = {}
@@ -372,9 +401,13 @@ async def chat_with_repository_stream(
                 caller_user_id = getattr(getattr(request, "state", None), "user_id", None)
                 if caller_user_id is not None and _accepts_user_id_kwarg(pipeline.chat_stream):
                     kwargs["user_id"] = caller_user_id
-                async for item in pipeline.chat_stream(payload.question, repository_id, history, **kwargs):
+                async for item in pipeline.chat_stream(
+                    payload.question, repository_id, history, **kwargs
+                ):
                     if await request.is_disconnected():
-                        logger.info("chat_stream_client_disconnected", extra={"repo_id": str(repository_id)})
+                        logger.info(
+                            "chat_stream_client_disconnected", extra={"repo_id": str(repository_id)}
+                        )
                         return
                     kind = item.get("event")
                     if kind == "status":
@@ -396,26 +429,38 @@ async def chat_with_repository_stream(
                 )
 
             if final is None:
-                raise APIError(500, ErrorCode.INTERNAL_SERVER_ERROR, "Chat pipeline produced no answer.")
+                raise APIError(
+                    500, ErrorCode.INTERNAL_SERVER_ERROR, "Chat pipeline produced no answer."
+                )
             sanitized = _sanitize(final)
             if conv_id is not None:
                 stream_conv = ChatRepository(stream_db).get_owned_conversation(
                     conv_id, _request_user_uuid(request), repository_id
                 )
                 if stream_conv is not None:
-                    _persist_exchange(stream_db, stream_conv, payload.question, sanitized, payload.mode)
+                    _persist_exchange(
+                        stream_db, stream_conv, payload.question, sanitized, payload.mode
+                    )
             yield _sse("done", sanitized.model_dump(mode="json"))
             await _publish_completion(request, repository_id, sanitized)
         except APIError as exc:
             yield _sse(
                 "error",
-                {"code": str(getattr(exc.code, "value", exc.code)), "message": exc.message, "retryable": exc.retryable},
+                {
+                    "code": str(getattr(exc.code, "value", exc.code)),
+                    "message": exc.message,
+                    "retryable": exc.retryable,
+                },
             )
         except Exception:  # noqa: BLE001
             logger.exception("chat_stream_failed", extra={"repo_id": str(repository_id)})
             yield _sse(
                 "error",
-                {"code": "INTERNAL_SERVER_ERROR", "message": "The answer could not be generated.", "retryable": True},
+                {
+                    "code": "INTERNAL_SERVER_ERROR",
+                    "message": "The answer could not be generated.",
+                    "retryable": True,
+                },
             )
         finally:
             if stream_db_gen is not None:
@@ -424,13 +469,18 @@ async def chat_with_repository_stream(
     return StreamingResponse(
         event_stream(),
         media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "Connection": "keep-alive", "X-Accel-Buffering": "no"},
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
     )
 
 
 # ---------------------------------------------------------------------------
 # Conversations (server-side history)
 # ---------------------------------------------------------------------------
+
 
 def _summary(conv: Any) -> ChatConversationSummary:
     return ChatConversationSummary(
@@ -443,9 +493,13 @@ def _summary(conv: Any) -> ChatConversationSummary:
     )
 
 
-def _owned_conversation(request: Request, repository_id: UUID, conversation_id: UUID, db: Session) -> Any:
+def _owned_conversation(
+    request: Request, repository_id: UUID, conversation_id: UUID, db: Session
+) -> Any:
     _owned_repository(repository_id, request, db)
-    conv = ChatRepository(db).get_owned_conversation(conversation_id, _request_user_uuid(request), repository_id)
+    conv = ChatRepository(db).get_owned_conversation(
+        conversation_id, _request_user_uuid(request), repository_id
+    )
     if conv is None:
         raise APIError(404, ErrorCode.RESOURCE_NOT_FOUND, "Conversation not found.")
     return conv

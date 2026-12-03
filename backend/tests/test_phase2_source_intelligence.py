@@ -265,9 +265,9 @@ SAMPLE_TYPESCRIPT_MODULE = "\n".join(
 
 class _DeterministicV2EmbeddingService:
     dimensions = 768
-    model_name = "models/gemini-embedding-001"
-    profile_version = "v2"
-    profile = EmbeddingProfile.v2_gemini(dimensions=768)
+    model_name = "jina-embeddings-v2-base-code"
+    profile_version = "jina-code-v1"
+    profile = EmbeddingProfile.jina_code_v1(dimensions=768)
 
     async def embed_documents(self, texts: list[str]) -> list[list[float]]:
         return [l2_normalize_vector([0.6, 0.8] + [0.0] * 766, expected_dim=768) for _ in texts]
@@ -335,7 +335,7 @@ class _EvidenceEchoGateway:
         self._tool_rounds = list(tool_rounds)
         self.tool_requests: list[LLMToolRequest] = []
         self.generate_requests: list[Any] = []
-        self.provider_name = "gemini"
+        self.provider_name = "groq"
 
     async def generate_with_tools(self, request: LLMToolRequest) -> LLMToolResponse:
         self.tool_requests.append(request)
@@ -344,18 +344,18 @@ class _EvidenceEchoGateway:
             return LLMToolResponse(
                 content="",
                 tool_calls=self._tool_rounds[idx],
-                model="gemini-2.5-flash",
+                model="openai/gpt-oss-120b",
                 input_tokens=100,
                 output_tokens=20,
-                provider="gemini",
+                provider="groq",
             )
         return LLMToolResponse(
             content="Tool evidence collection complete.",
             tool_calls=[],
-            model="gemini-2.5-flash",
+            model="openai/gpt-oss-120b",
             input_tokens=120,
             output_tokens=20,
-            provider="gemini",
+            provider="groq",
         )
 
     async def generate(self, request: Any) -> LLMResponse:
@@ -387,11 +387,11 @@ class _EvidenceEchoGateway:
         }
         return LLMResponse(
             content=json.dumps(payload),
-            model=getattr(request, "model", "gemini-2.5-flash"),
+            model=getattr(request, "model", "openai/gpt-oss-120b"),
             input_tokens=220,
             output_tokens=60,
             latency_ms=8.0,
-            provider="gemini",
+            provider="groq",
         )
 
 
@@ -782,7 +782,7 @@ async def test_inventory_only_normal_and_agentic_chat_refuse_without_llm_specula
     mock_retriever = AsyncMock()
     mock_retriever.retrieve.return_value = []
     mock_llm = AsyncMock()
-    mock_llm.provider_name = "gemini"
+    mock_llm.provider_name = "groq"
 
     pipeline = RAGPipeline(
         retriever=mock_retriever,
@@ -851,7 +851,7 @@ async def test_normal_chat_token_budget_exhaustion_returns_retrieval_degraded(db
     mock_retriever = AsyncMock()
     mock_retriever.retrieve.return_value = retrieved
     mock_llm = AsyncMock()
-    mock_llm.provider_name = "gemini"
+    mock_llm.provider_name = "groq"
 
     pipeline = RAGPipeline(
         retriever=mock_retriever,

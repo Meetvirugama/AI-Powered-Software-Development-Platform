@@ -1,8 +1,8 @@
 """
 Abstract LLM Provider Interface.
 
-Defines the contract for all underlying LLM provider SDK adapters (Gemini, Groq,
-etc.). Concrete providers encapsulate network transport, provider-specific
+Defines the contract for all underlying LLM provider SDK adapters (Groq).
+Concrete providers encapsulate network transport, provider-specific
 parameter mapping, and transient retries. High-level routing, telemetry, and structured
 output validation are governed by LLMGateway.
 """
@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator
-from typing import TYPE_CHECKING, Any, Self
+from typing import TYPE_CHECKING, Self
 
 from .schemas import LLMRequest, LLMResponse, LLMResponseChunk, LLMToolRequest, LLMToolResponse
 
@@ -49,9 +49,7 @@ class LLMProvider(ABC):
         """
         ...
 
-    async def generate_stream(
-        self, request: LLMRequest
-    ) -> AsyncIterator[LLMResponseChunk]:
+    async def generate_stream(self, request: LLMRequest) -> AsyncIterator[LLMResponseChunk]:
         """
         Execute streaming chat completion, yielding LLMResponseChunk tokens as they arrive.
 
@@ -89,8 +87,6 @@ class LLMProvider(ABC):
             request_id=request.request_id,
             estimated_tokens=request.estimated_tokens,
             feature=request.feature,
-            input_token_cap=getattr(request, "input_token_cap", None),
-            context_window_tokens=getattr(request, "context_window_tokens", None),
         )
         resp = await self.generate(llm_req)
         return LLMToolResponse(
@@ -104,41 +100,10 @@ class LLMProvider(ABC):
             provider=self.provider_name,
         )
 
-    def build_token_accounting_payload(
-        self, request: LLMRequest | LLMToolRequest
-    ) -> tuple[dict[str, Any], str]:
-        """Build a pure normalized payload dict and resolved model name for token estimation.
-
-        Does not execute network I/O and excludes output reservations and credentials.
-        """
-        effective_model = (getattr(request, "model", None) or "").strip()
-        if not effective_model or effective_model == "default":
-            effective_model = self.default_model
-        payload: dict[str, Any] = {
-            "model": effective_model,
-            "messages": [m.to_dict() if hasattr(m, "to_dict") else dict(m) for m in request.messages],
-        }
-        tools = getattr(request, "tools", None)
-        if tools:
-            payload["tools"] = [
-                t.to_openai_dict() if hasattr(t, "to_openai_dict") else dict(t)
-                for t in tools
-            ]
-        tool_choice = getattr(request, "tool_choice", None)
-        if tool_choice is not None:
-            payload["tool_choice"] = tool_choice
-        resp_format = getattr(request, "response_format", None)
-        if resp_format is not None:
-            payload["response_format"] = resp_format
-        resp_schema = getattr(request, "response_schema", None)
-        if resp_schema is not None:
-            payload["response_schema"] = resp_schema
-        return payload, effective_model
-
     @property
     @abstractmethod
     def provider_name(self) -> str:
-        """Canonical identifier for the provider (e.g. 'gemini', 'groq')."""
+        """Canonical identifier for the provider (e.g. 'groq')."""
         ...
 
     @property

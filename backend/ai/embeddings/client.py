@@ -1,8 +1,8 @@
 """
 Abstract Embedding Provider Interface, Task Types, L2 Normalization, and Structured Error Hierarchy.
 
-Defines the contract for embedding providers (Gemini, optional local CodeRankEmbed, etc.),
-embedding profile compatibility rules (v1 and v2), strict L2 vector normalization,
+Defines the contract for Jina embedding providers,
+embedding profile compatibility rules, strict L2 vector normalization,
 and domain exceptions used throughout retrieval and vector storage pipelines.
 """
 
@@ -16,30 +16,23 @@ from collections.abc import Callable, Sequence
 from enum import StrEnum
 from typing import Any, Self
 
-from pydantic import BaseModel, model_validator
+from pydantic import BaseModel
 
 _ZERO_NORM_EPSILON: float = 1e-12
 
 
-class GeminiTaskType(StrEnum):
-    """Official Google Gemini Embedding API taskType enum values."""
+class JinaTaskType(StrEnum):
+    """Official Jina Embeddings API task values for asymmetric code retrieval."""
 
-    RETRIEVAL_DOCUMENT = "RETRIEVAL_DOCUMENT"
-    RETRIEVAL_QUERY = "RETRIEVAL_QUERY"
-    CODE_RETRIEVAL_QUERY = "CODE_RETRIEVAL_QUERY"
-    SEMANTIC_SIMILARITY = "SEMANTIC_SIMILARITY"
-    CLASSIFICATION = "CLASSIFICATION"
-    CLUSTERING = "CLUSTERING"
-    QUESTION_ANSWERING = "QUESTION_ANSWERING"
-    FACT_VERIFICATION = "FACT_VERIFICATION"
+    RETRIEVAL_PASSAGE = "retrieval.passage"
+    RETRIEVAL_QUERY = "retrieval.query"
 
 
 # Compatible task-type pairs between indexed documents and search queries
 _COMPATIBLE_RETRIEVAL_TASK_TYPES: frozenset[str] = frozenset(
     {
-        GeminiTaskType.RETRIEVAL_DOCUMENT.value,
-        GeminiTaskType.CODE_RETRIEVAL_QUERY.value,
-        GeminiTaskType.RETRIEVAL_QUERY.value,
+        JinaTaskType.RETRIEVAL_PASSAGE.value,
+        JinaTaskType.RETRIEVAL_QUERY.value,
     }
 )
 
@@ -190,7 +183,7 @@ class EmbeddingCircuitBreaker:
         *,
         failure_threshold: int = 5,
         cooldown_seconds: float = 45.0,
-        provider: str = "gemini",
+        provider: str = "jina",
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         if failure_threshold <= 0:
@@ -397,15 +390,6 @@ def evaluate_vector_storage_modes(
     }
 
 
-def _normalize_gemini_model_name(provider: str, model: str) -> str:
-    clean_provider = (provider or "").strip().lower()
-    clean_model = (model or "").strip()
-    if clean_provider == "gemini" and clean_model and clean_model != "unknown":
-        if not clean_model.startswith("models/"):
-            return f"models/{clean_model}"
-    return clean_model
-
-
 class EmbeddingProfile(BaseModel):
     """
     Standard profile defining the embedding contract across indexing and retrieval.
@@ -423,33 +407,27 @@ class EmbeddingProfile(BaseModel):
     contextual_headers: bool = False
     chunker_version: str = "v1"
 
-    @model_validator(mode="after")
-    def _normalize_model_prefix(self) -> EmbeddingProfile:
-        """Normalize Gemini model names so 'gemini-embedding-001' and 'models/gemini-embedding-001' match."""
-        self.model = _normalize_gemini_model_name(self.provider, self.model)
-        return self
-
     @classmethod
-    def v2_gemini(
+    def jina_code_v1(
         cls,
         *,
-        model: str = "models/gemini-embedding-001",
+        model: str = "jina-embeddings-v2-base-code",
         dimensions: int = 768,
-        document_task_type: str = GeminiTaskType.RETRIEVAL_DOCUMENT.value,
-        query_task_type: str = GeminiTaskType.CODE_RETRIEVAL_QUERY.value,
+        profile_version: str = "jina-code-v1",
+        document_task_type: str = JinaTaskType.RETRIEVAL_PASSAGE.value,
+        query_task_type: str = JinaTaskType.RETRIEVAL_QUERY.value,
         active_task_type: str | None = None,
         contextual_headers: bool = True,
         chunker_version: str = "v2_cast",
     ) -> EmbeddingProfile:
-        """Create the canonical v2 Gemini embedding profile."""
-        normalized_model = _normalize_gemini_model_name("gemini", model)
+        """Create the canonical Jina code embedding profile."""
         return cls(
-            provider="gemini",
-            model=normalized_model,
+            provider="jina",
+            model=(model or "jina-embeddings-v2-base-code").strip(),
             dimensions=dimensions,
             normalization=True,
             distance_metric="cosine",
-            profile_version="v2",
+            profile_version=profile_version,
             document_task_type=document_task_type,
             query_task_type=query_task_type,
             active_task_type=active_task_type or document_task_type,
@@ -464,11 +442,11 @@ class EmbeddingProfile(BaseModel):
         Never mixes:
         - Different dimensions
         - Different providers or models
-        - Different profile_version (e.g. v1 vs v2)
+        - Different profile_version (e.g. v1 vs jina-code-v1)
         - Incompatible task-type families
         """
-        self_model = _normalize_gemini_model_name(self.provider, self.model)
-        other_model = _normalize_gemini_model_name(other.provider, other.model)
+        self_model = (self.model or "").strip()
+        other_model = (other.model or "").strip()
         if (
             self.dimensions != other.dimensions
             or self.provider.strip().lower() != other.provider.strip().lower()
@@ -563,7 +541,7 @@ class EmbeddingProvider(ABC):
     @property
     @abstractmethod
     def provider_name(self) -> str:
-        """Canonical human-readable provider identifier (e.g. 'gemini')."""
+        """Canonical human-readable provider identifier (e.g. 'jina')."""
         ...
 
     @property

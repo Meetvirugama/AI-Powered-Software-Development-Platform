@@ -14,7 +14,7 @@ from sqlalchemy import create_engine, event, text
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from ai.embeddings.client import EmbeddingProfile
+from ai.embeddings.client import EmbeddingProfile, InvalidRequestError
 from app.core.database import Base
 from app.models.github_installation import GitHubInstallation
 from app.models.repository import Repository, SyncStatus
@@ -59,9 +59,9 @@ class _FakeEmbeddingService:
     """Configurable test embedding service simulating success, 429 failures, or partial failures."""
 
     dimensions = 768
-    model = "gemini-embedding-001"
-    profile_version = "v2"
-    document_task_type = "RETRIEVAL_DOCUMENT"
+    model = "jina-embeddings-v2-base-code"
+    profile_version = "jina-code-v1"
+    document_task_type = "retrieval.passage"
 
     def __init__(
         self,
@@ -81,8 +81,8 @@ class _FakeEmbeddingService:
         if self.fail_all_exc is not None:
             raise self.fail_all_exc
         if self.fail_substring and any(self.fail_substring in t for t in texts):
-            raise self.fail_substring_exc or RuntimeError(
-                "HTTP 429 Too Many Requests: rate limit exceeded"
+            raise self.fail_substring_exc or InvalidRequestError(
+                "Malformed input payload for target file"
             )
         return [_deterministic_vec(float(i + 1)) for i in range(len(texts))]
 
@@ -96,11 +96,11 @@ class _FakeEmbeddingService:
 class _FakeProviderForWorker(_FakeEmbeddingService):
     """Provider shape consumed by CachedEmbeddingService inside sync_worker."""
 
-    provider_name = "gemini"
+    provider_name = "jina"
     embedding_dimensions = 768
-    model_name = "models/gemini-embedding-001"
-    query_task_type = "CODE_RETRIEVAL_QUERY"
-    profile = EmbeddingProfile.v2_gemini()
+    model_name = "jina-embeddings-v2-base-code"
+    query_task_type = "retrieval.query"
+    profile = EmbeddingProfile.jina_code_v1()
 
 
 class _FakeGitHubService:
@@ -194,8 +194,8 @@ def _patch_sync_worker_deps(
 ) -> None:
     monkeypatch.setattr(sync_worker, "SessionLocal", session_factory)
     monkeypatch.setattr(sync_worker, "AsyncSessionLocal", session_factory)
-    monkeypatch.setattr(sync_worker, "GeminiEmbeddingProvider", lambda **kwargs: provider)
-    monkeypatch.setenv("GEMINI_API_KEY", "test-fake-gemini-key-for-unit-tests")
+    monkeypatch.setattr(sync_worker, "JinaEmbeddingProvider", lambda **kwargs: provider)
+    monkeypatch.setenv("JINA_API_KEY", "test-fake-jina-key-for-unit-tests")
     base_settings = sync_worker.get_settings()
     settings = base_settings.model_copy(
         update={
@@ -205,12 +205,12 @@ def _patch_sync_worker_deps(
             "sync_worker_heartbeat_interval_seconds": 10,
             "sync_worker_lease_ttl_seconds": 60,
             "sync_worker_repo_lock_ttl_seconds": 60,
-            "embedding_provider": "gemini",
+            "ai_embedding_provider": "jina",
             "embedding_dimensions": 768,
-            "embedding_profile_version": "v2",
-            "gemini_api_key": "test-fake-gemini-key-for-unit-tests",
-            "gemini_api_keys": "",
-            "gemini_embedding_model": "gemini-embedding-001",
+            "embedding_profile_version": "jina-code-v1",
+            "jina_api_key": "test-fake-jina-key-for-unit-tests",
+            "jina_api_keys": "",
+            "jina_embedding_model": "jina-embeddings-v2-base-code",
         }
     )
     monkeypatch.setattr(sync_worker, "get_settings", lambda: settings)
@@ -370,7 +370,7 @@ async def test_phase1_partial_embedding_failure_persists_valid_only_and_fails_sy
         scanned = _scan_dir(repo_dir, files)
         embedder = _FakeEmbeddingService(
             fail_substring="broken_embed_target",
-            fail_substring_exc=RuntimeError("HTTP 429 Too Many Requests: upstream exhausted"),
+            fail_substring_exc=InvalidRequestError("Malformed input payload for broken_embed_target"),
         )
         indexer = IncrementalIndexer(db_session=session_factory, embedding_service=embedder)
 

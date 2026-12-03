@@ -140,9 +140,9 @@ def _seed_repo(db_session: Session, *, name: str = "sample-repo", language: str 
 
 class _FakeV2EmbeddingService:
     dimensions = 768
-    model_name = "models/gemini-embedding-001"
-    profile_version = "v2"
-    profile = EmbeddingProfile.v2_gemini(dimensions=768)
+    model_name = "jina-embeddings-v2-base-code"
+    profile_version = "jina-code-v1"
+    profile = EmbeddingProfile.jina_code_v1(dimensions=768)
 
     async def embed_documents(self, texts: list[str]) -> list[list[float]]:
         return [l2_normalize_vector([0.6, 0.8] + [0.0] * 766, expected_dim=768) for _ in texts]
@@ -158,7 +158,7 @@ class _SpyGateway:
         self._sequence = list(tool_calls_sequence)
         self.tool_requests: list[LLMToolRequest] = []
         self.final_generate_requests: list[Any] = []
-        self.provider_name = "gemini"
+        self.provider_name = "groq"
 
     async def generate_with_tools(self, request: LLMToolRequest) -> LLMToolResponse:
         self.tool_requests.append(request)
@@ -167,19 +167,19 @@ class _SpyGateway:
             return LLMToolResponse(
                 content="",
                 tool_calls=self._sequence[round_idx],
-                model="gemini-3.8-flash",
+                model="openai/gpt-oss-120b",
                 input_tokens=120,
                 output_tokens=25,
-                provider="gemini",
+                provider="groq",
             )
         # Inspect last tool turn when producing the agent summary
         return LLMToolResponse(
             content="Investigation loop finished.",
             tool_calls=[],
-            model="gemini-3.8-flash",
+            model="openai/gpt-oss-120b",
             input_tokens=180,
             output_tokens=30,
-            provider="gemini",
+            provider="groq",
         )
 
     async def generate(self, request: Any) -> LLMResponse:
@@ -200,11 +200,11 @@ class _SpyGateway:
             }
         return LLMResponse(
             content=json.dumps(payload),
-            model=getattr(request, "model", "gemini-3.8-flash"),
+            model=getattr(request, "model", "openai/gpt-oss-120b"),
             input_tokens=200,
             output_tokens=40,
             latency_ms=10.0,
-            provider="gemini",
+            provider="groq",
         )
 
 
@@ -432,7 +432,7 @@ async def test_server_js_1_to_100_sync_embedding_failure_yields_completed_withou
     # Keep sync_worker's `with SessionLocal() as db:` bound to isolated pytest db_session
     monkeypatch.setattr("app.services.sync_worker.SessionLocal", lambda: nullcontext(db_session))
     monkeypatch.setattr("app.services.sync_worker.AsyncSessionLocal", db_session)
-    monkeypatch.setenv("GEMINI_API_KEY", "fake-test-placeholder-not-real")
+    monkeypatch.setenv("JINA_API_KEY", "fake-test-placeholder-not-real")
     from app.core.config import get_settings
     get_settings.cache_clear()
 
@@ -493,11 +493,11 @@ async def test_server_js_1_to_100_sync_embedding_failure_yields_completed_withou
 
     class _FailingEmbeddingProvider:
         def __init__(self, *args: Any, **kwargs: Any) -> None:
-            self.provider_name = "gemini"
-            self.model_name = "models/gemini-embedding-001"
+            self.provider_name = "jina"
+            self.model_name = "jina-embeddings-v2-base-code"
             self.dimensions = 768
-            self.profile_version = "v2"
-            self.profile = EmbeddingProfile.v2_gemini(dimensions=768)
+            self.profile_version = "jina-code-v1"
+            self.profile = EmbeddingProfile.jina_code_v1(dimensions=768)
 
         async def embed_documents(self, texts: list[str]) -> list[list[float]]:
             raise EmbeddingError("Simulated embedding API failure (HTTP 429)", retryable=True)
@@ -511,7 +511,7 @@ async def test_server_js_1_to_100_sync_embedding_failure_yields_completed_withou
     class _FailingCachedEmbeddingService(_FailingEmbeddingProvider):
         pass
 
-    monkeypatch.setattr("app.services.sync_worker.GeminiEmbeddingProvider", _FailingEmbeddingProvider)
+    monkeypatch.setattr("app.services.sync_worker.JinaEmbeddingProvider", _FailingEmbeddingProvider)
     monkeypatch.setattr("app.services.sync_worker.CachedEmbeddingService", _FailingCachedEmbeddingService)
     monkeypatch.setattr("app.services.sync_worker.EmbeddingService", _FailingCachedEmbeddingService)
 

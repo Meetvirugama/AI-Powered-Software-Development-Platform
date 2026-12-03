@@ -3,10 +3,9 @@ Tests for Normalized LLM Tool Calling Layer (Phase 1 / Issue #188).
 
 Validates:
 - Message primitives with system, user, assistant, and tool turns.
-- LLMToolDefinition wire conversion (Gemini and OpenAI/Groq).
-- GeminiProvider tool calling with mocked HTTP transport.
+- LLMToolDefinition wire conversion (OpenAI-compatible / Groq).
 - GroqProvider tool calling with mocked HTTP transport.
-- LLMGateway routing, telemetry, and fallback.
+- LLMGateway routing, telemetry, and generic fallback mechanics.
 """
 
 from __future__ import annotations
@@ -17,7 +16,6 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 from ai.llm.client import LLMGateway
-from ai.llm.gemini_provider import GeminiProvider
 from ai.llm.groq_provider import GroqProvider
 from ai.llm.schemas import (
     LLMRateLimitError,
@@ -48,15 +46,11 @@ def test_tool_definition_wire_conversions() -> None:
         },
     )
 
-    gemini_dict = tool.to_gemini_dict()
-    assert gemini_dict["name"] == "search_code"
-    assert gemini_dict["description"] == "Search repository code chunks."
-    assert "query" in gemini_dict["parameters"]["properties"]
-
     openai_dict = tool.to_openai_dict()
     assert openai_dict["type"] == "function"
     assert openai_dict["function"]["name"] == "search_code"
     assert "query" in openai_dict["function"]["parameters"]["properties"]
+    assert not hasattr(tool, "to_gemini_dict")
 
 
 def test_message_tool_turns_serialization() -> None:
@@ -100,7 +94,7 @@ def test_tool_response_properties() -> None:
     resp_final = LLMToolResponse(
         content="Here is the explanation.",
         tool_calls=[],
-        model="gemini-flash-lite-latest",
+        model="openai/gpt-oss-120b",
         input_tokens=100,
         output_tokens=50,
     )
@@ -111,7 +105,7 @@ def test_tool_response_properties() -> None:
     resp_tool = LLMToolResponse(
         content="",
         tool_calls=[LLMToolCall(id="c1", name="search_code", arguments={"query": "test"})],
-        model="gemini-flash-lite-latest",
+        model="openai/gpt-oss-120b",
         input_tokens=120,
         output_tokens=30,
     )
@@ -120,32 +114,35 @@ def test_tool_response_properties() -> None:
 
 
 # ---------------------------------------------------------------------------
-# 2. GeminiProvider Tool Calling Tests
+# 2. GroqProvider Additional Tool Calling & Rate-Limit Rotation Tests
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
-async def test_gemini_generate_with_tools_emits_tool_calls() -> None:
+async def test_groq_generate_with_tools_custom_model_preserves_id() -> None:
     mock_resp_json = {
-        "candidates": [
+        "choices": [
             {
-                "content": {
-                    "role": "model",
-                    "parts": [
+                "message": {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [
                         {
-                            "functionCall": {
+                            "id": "call_s1",
+                            "type": "function",
+                            "function": {
                                 "name": "search_code",
-                                "args": {"query": "refresh token failure"},
-                            }
+                                "arguments": '{"query": "refresh token failure"}',
+                            },
                         }
                     ],
                 },
-                "finishReason": "STOP",
+                "finish_reason": "tool_calls",
             }
         ],
-        "usageMetadata": {
-            "promptTokenCount": 250,
-            "candidatesTokenCount": 45,
+        "usage": {
+            "prompt_tokens": 250,
+            "completion_tokens": 45,
         },
     }
 
@@ -154,9 +151,9 @@ async def test_gemini_generate_with_tools_emits_tool_calls() -> None:
     mock_response = httpx.Response(200, json=mock_resp_json, request=httpx.Request("POST", "http://test"))
     mock_client.post.return_value = mock_response
 
-    provider = GeminiProvider(api_keys=["test-key-123"], client=mock_client)
+    provider = GroqProvider(api_keys=["gsk-test-key-123"], client=mock_client)
     req = LLMToolRequest.create(
-        model="gemini-flash-lite-latest",
+        model="openai/gpt-oss-120b",
         messages=[Message.user("Where does token refresh fail?")],
         tools=[
             LLMToolDefinition(
@@ -174,50 +171,11 @@ async def test_gemini_generate_with_tools_emits_tool_calls() -> None:
     assert resp.tool_calls[0].arguments == {"query": "refresh token failure"}
     assert resp.input_tokens == 250
     assert resp.output_tokens == 45
-    assert resp.provider == "gemini"
+    assert resp.provider == "groq"
 
 
 @pytest.mark.asyncio
-async def test_gemini_generate_with_tools_final_answer() -> None:
-    mock_resp_json = {
-        "candidates": [
-            {
-                "content": {
-                    "role": "model",
-                    "parts": [{"text": "Token refresh fails because expiry isn't checked."}],
-                },
-                "finishReason": "STOP",
-            }
-        ],
-        "usageMetadata": {"promptTokenCount": 400, "candidatesTokenCount": 60},
-    }
-
-    mock_client = AsyncMock(spec=httpx.AsyncClient)
-    mock_client.is_closed = False
-    mock_response = httpx.Response(200, json=mock_resp_json, request=httpx.Request("POST", "http://test"))
-    mock_client.post.return_value = mock_response
-
-    provider = GeminiProvider(api_keys=["test-key-123"], client=mock_client)
-    req = LLMToolRequest.create(
-        model="gemini-flash-lite-latest",
-        messages=[
-            Message.user("Where does token refresh fail?"),
-            Message.assistant(
-                tool_calls=[LLMToolCall(id="c1", name="search_code", arguments={"query": "token"})]
-            ),
-            Message.tool_result("c1", "search_code", json.dumps({"content": "expiry check bug"})),
-        ],
-        tools=[],
-    )
-
-    resp = await provider.generate_with_tools(req)
-    assert resp.is_final is True
-    assert "Token refresh fails" in resp.content
-    assert len(resp.tool_calls) == 0
-
-
-@pytest.mark.asyncio
-async def test_gemini_generate_with_tools_rate_limit_rotation() -> None:
+async def test_groq_generate_with_tools_rate_limit_rotation() -> None:
     mock_client = AsyncMock(spec=httpx.AsyncClient)
     mock_client.is_closed = False
 
@@ -225,18 +183,18 @@ async def test_gemini_generate_with_tools_rate_limit_rotation() -> None:
     resp_200 = httpx.Response(
         200,
         json={
-            "candidates": [
-                {"content": {"parts": [{"text": "Resolved after rotation"}]}, "finishReason": "STOP"}
+            "choices": [
+                {"message": {"role": "assistant", "content": "Resolved after rotation"}, "finish_reason": "stop"}
             ],
-            "usageMetadata": {"promptTokenCount": 10, "candidatesTokenCount": 10},
+            "usage": {"prompt_tokens": 10, "completion_tokens": 10},
         },
         request=httpx.Request("POST", "http://test"),
     )
     mock_client.post.side_effect = [resp_429, resp_200]
 
-    provider = GeminiProvider(api_keys=["key-1", "key-2"], client=mock_client)
+    provider = GroqProvider(api_keys=["gsk-key-1", "gsk-key-2"], client=mock_client)
     req = LLMToolRequest.create(
-        model="gemini-flash-lite-latest",
+        model="openai/gpt-oss-120b",
         messages=[Message.user("Hello")],
     )
 
@@ -350,37 +308,37 @@ async def test_groq_generate_with_tools_final_answer() -> None:
 
 @pytest.mark.asyncio
 async def test_llm_gateway_tool_calling_success() -> None:
-    mock_provider = AsyncMock(spec=GeminiProvider)
-    mock_provider.provider_name = "gemini"
-    mock_provider.default_model = "gemini-flash-lite-latest"
+    mock_provider = AsyncMock(spec=GroqProvider)
+    mock_provider.provider_name = "groq"
+    mock_provider.default_model = "openai/gpt-oss-120b"
     mock_resp = LLMToolResponse(
         content="Primary answer",
         tool_calls=[],
-        model="gemini-flash-lite-latest",
+        model="openai/gpt-oss-120b",
         input_tokens=50,
         output_tokens=25,
-        provider="gemini",
+        provider="groq",
     )
     mock_provider.generate_with_tools.return_value = mock_resp
 
     gateway = LLMGateway(provider=mock_provider)
     req = LLMToolRequest.create(
-        model="gemini-flash-lite-latest",
+        model="openai/gpt-oss-120b",
         messages=[Message.user("Hello")],
     )
 
     resp = await gateway.generate_with_tools(req)
     assert resp.content == "Primary answer"
-    assert resp.provider == "gemini"
+    assert resp.provider == "groq"
     mock_provider.generate_with_tools.assert_called_once()
 
 
 @pytest.mark.asyncio
 async def test_llm_gateway_tool_calling_fallback_on_transient_error() -> None:
-    primary = AsyncMock(spec=GeminiProvider)
-    primary.provider_name = "gemini"
-    primary.default_model = "gemini-flash-lite-latest"
-    primary.generate_with_tools.side_effect = LLMRateLimitError("Gemini 429", provider="gemini")
+    primary = AsyncMock(spec=GroqProvider)
+    primary.provider_name = "groq"
+    primary.default_model = "openai/gpt-oss-120b"
+    primary.generate_with_tools.side_effect = LLMRateLimitError("Groq 429", provider="groq")
 
     fallback = AsyncMock(spec=GroqProvider)
     fallback.provider_name = "groq"
@@ -397,7 +355,7 @@ async def test_llm_gateway_tool_calling_fallback_on_transient_error() -> None:
 
     gateway = LLMGateway(provider=primary, fallback_provider=fallback)
     req = LLMToolRequest.create(
-        model="gemini-flash-lite-latest",
+        model="openai/gpt-oss-120b",
         messages=[Message.user("Hello")],
     )
 

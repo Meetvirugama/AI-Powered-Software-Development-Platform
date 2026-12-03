@@ -10,7 +10,7 @@ Responsibilities:
 4. Attribute defects accurately (is_new_in_change: bool) and calibrate confidence/uncertainty.
 5. Provide bounded 2-attempt self-healing repair loop with markdown fence stripping.
 6. Fail closed with HTTP 503 if LLMGateway is unconfigured.
-7. Enforce provider policy (Gemini/Groq allowed, OpenAI rejected with HTTP 400).
+7. Enforce provider policy (Groq allowed, unsupported providers rejected with HTTP 400).
 8. Ensure invalid AI output is rejected or repaired; never silently empty.
 """
 
@@ -43,7 +43,7 @@ from ai.schemas.validator import OutputValidator
 
 logger = logging.getLogger(__name__)
 
-_DEFAULT_MODEL = "gemini-3.8-flash"
+_DEFAULT_MODEL = "openai/gpt-oss-120b"
 _MAX_REPAIR_ATTEMPTS = 2
 
 
@@ -55,8 +55,9 @@ def _resolve_engine_model(model: str | None, llm: Any) -> str:
         prov_model = getattr(getattr(llm, "provider", None), "default_model", None)
         if isinstance(prov_model, str) and prov_model.strip():
             return prov_model
-        from app.core.config import settings
-        return settings.active_chat_model
+        from app.core.config import get_settings
+
+        return get_settings().active_chat_model
     except Exception:  # noqa: BLE001
         return model or _DEFAULT_MODEL
 
@@ -103,14 +104,18 @@ class AICodeReviewEngine(CodeReviewServiceProtocol):
         if gateway is None:
             return
         provider = getattr(gateway, "provider", None)
-        provider_name = getattr(provider, "provider_name", None) or getattr(provider, "name", None)
+        provider_name = (
+            getattr(provider, "provider_name", None)
+            or getattr(provider, "name", None)
+            or getattr(gateway, "provider_name", None)
+        )
         if isinstance(provider_name, str):
             normalized = provider_name.strip().lower()
-            if normalized not in ("gemini", "groq", "mock", "test"):
+            if normalized not in ("groq", "mock", "test"):
                 raise APIError(
                     400,
                     ErrorCode.INVALID_REQUEST,
-                    f"Provider '{provider_name}' is not permitted by policy. Only Gemini and Groq are allowed.",
+                    f"Provider '{provider_name}' is not permitted by policy. Only Groq is allowed.",
                 )
 
     async def review(
@@ -201,7 +206,13 @@ class AICodeReviewEngine(CodeReviewServiceProtocol):
                 )
                 return report
 
-            except (LLMValidationError, json.JSONDecodeError, ValidationError, ValueError, TypeError) as err:
+            except (
+                LLMValidationError,
+                json.JSONDecodeError,
+                ValidationError,
+                ValueError,
+                TypeError,
+            ) as err:
                 logger.warning(
                     "code_review_validation_failed",
                     extra={"attempt": attempt, "error": str(err)},

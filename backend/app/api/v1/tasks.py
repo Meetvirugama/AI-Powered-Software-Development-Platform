@@ -485,6 +485,61 @@ def _serialize_pull_request_record(pr: TaskPullRequest) -> TaskPullRequestRespon
     return TaskPullRequestResponse.model_validate(payload)
 
 
+def _emit_task_status_sse(
+    *,
+    user_id: Any,
+    task: AgentTask,
+    previous_status: str | None = None,
+    message: str | None = None,
+) -> None:
+    """Emit `task.status.updated` SSE event non-blockingly without breaking request handling."""
+    try:
+        from app.services.sse_redis_streams import emit_sse_event_nonblocking, publish_task_status_event
+
+        status_str = task.status.value if hasattr(task.status, "value") else str(task.status)
+        emit_sse_event_nonblocking(
+            publish_task_status_event(
+                user_id=str(user_id or "system"),
+                task_id=str(task.id),
+                status=status_str,
+                previous_status=previous_status,
+                message=message,
+            )
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("task_status_sse_emit_skipped: %s", exc)
+
+
+def _emit_tool_approval_sse(
+    *,
+    user_id: Any,
+    task: AgentTask,
+    approval: TaskApprovalRecord,
+    decision: str,
+    resolved: bool,
+    reason: str | None = None,
+) -> None:
+    """Emit `tool.approval.requested` or `tool.approval.resolved` SSE event non-blockingly."""
+    try:
+        from app.services.sse_redis_streams import emit_sse_event_nonblocking, publish_tool_approval_event
+
+        emit_sse_event_nonblocking(
+            publish_tool_approval_event(
+                user_id=str(user_id or "system"),
+                task_id=str(task.id),
+                approval_id=str(approval.id),
+                tool_name=str(approval.tool_name or ""),
+                decision=decision,
+                resolved=resolved,
+                risk_tier=getattr(approval, "risk_level", None),
+                arguments_preview=getattr(approval, "arguments", None) or {},
+                reason=reason,
+            )
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("tool_approval_sse_emit_skipped: %s", exc)
+
+
 def _serialize_task_detail(task: AgentTask, task_repo: TaskRepository) -> TaskDetailResponse:
     latest_plan = task_repo.get_latest_plan(task.id)
     approvals = task_repo.list_approvals(task.id)
@@ -846,7 +901,7 @@ def approve_task_plan(
     task_repo = TaskRepository(db)
 
     # Server-side completeness and validity enforcement (Part 17 / F04 / ADR-009)
-    target_version = body.plan_version if (body and body.plan_version is not None) else task.latest_plan_version
+    target_version = body.plan_version if (body and body.plan_version is not None) else getattr(task, "plan_version", None)
     plan_record = task_repo.get_plan_by_version(task.id, target_version) if target_version else task_repo.get_latest_plan(task.id)
     if plan_record is not None and plan_record.steps is not None and len(plan_record.steps) == 0:
         raise APIError(
@@ -856,10 +911,12 @@ def approve_task_plan(
         )
 
     if plan_record and getattr(task, "source_type", None) == "USER_PROMPT":
+        raw_plan_rev = (plan_record.base_revision or "").strip()
+        safe_plan_rev = raw_plan_rev if re.fullmatch(r"[0-9a-fA-F]{7,64}", raw_plan_rev) else None
         parsed_plan = StructuredPlan(
             task_id=str(task.id),
-            plan_version=plan_record.plan_version,
-            base_revision=plan_record.base_revision,
+            plan_version=getattr(plan_record, "version", None) or getattr(plan_record, "plan_version", 1),
+            base_revision=safe_plan_rev,
             summary=plan_record.summary,
             steps=[PlanStep.model_validate(step) for step in plan_record.steps or []],
             tests_to_run=plan_record.tests_to_run or [],
@@ -874,15 +931,16 @@ def approve_task_plan(
         from ai.services.task_requirement_discovery import DiscoveredTaskRequirement
         discovered_reqs: list[DiscoveredTaskRequirement] = []
         for req in task.requirements:
-            if isinstance(req, dict) and req.get("requirement_id"):
+            req_id = (req.get("requirement_id") or req.get("id")) if isinstance(req, dict) else None
+            if req_id:
                 try:
                     discovered_reqs.append(
                         DiscoveredTaskRequirement(
-                            requirement_id=req["requirement_id"],
+                            requirement_id=req_id,
                             description=req.get("description", ""),
                             category=req.get("category", "implementation"),
                             priority=req.get("priority", "HIGH"),
-                            affected_files=req.get("affected_files", []),
+                            affected_files=req.get("affected_files") or req.get("target_files") or [],
                             affected_symbols=req.get("affected_symbols", []),
                             dependencies=req.get("dependencies", []),
                             acceptance_criteria=req.get("acceptance_criteria", []),
@@ -899,10 +957,12 @@ def approve_task_plan(
                     parsed_steps.append(PlanStep.model_validate(s) if isinstance(s, dict) else s)
                 except Exception:
                     continue
+            raw_dummy_rev = (plan_record.base_revision or "").strip()
+            safe_dummy_rev = raw_dummy_rev if re.fullmatch(r"[0-9a-fA-F]{7,64}", raw_dummy_rev) else None
             dummy_plan = StructuredPlan(
                 task_id=str(task.id),
                 plan_version=plan_record.version,
-                base_revision=plan_record.base_revision,
+                base_revision=safe_dummy_rev,
                 summary=plan_record.summary,
                 steps=parsed_steps,
                 tests_to_run=plan_record.tests_to_run or [],
@@ -933,6 +993,7 @@ def approve_task_plan(
             str(exc),
         )
     approval_resp = _serialize_approval_record(approval, task)
+    _emit_task_status_sse(user_id=user_id, task=task, message="Implementation plan approved.")
     task_detail = _serialize_task_detail(task, task_repo).model_dump(mode="json")
     merged = {**task_detail, **approval_resp.model_dump(mode="json", exclude_none=True)}
     return TaskApprovalResponse.model_validate(merged)
@@ -960,6 +1021,7 @@ def reject_task_plan(
         reason=(body.reason if body else None) or "Plan rejected by reviewer.",
     )
     approval_resp = _serialize_approval_record(approval, task)
+    _emit_task_status_sse(user_id=user_id, task=task, message="Implementation plan rejected.")
     task_detail = _serialize_task_detail(task, task_repo).model_dump(mode="json")
     merged = {**task_detail, **approval_resp.model_dump(mode="json", exclude_none=True)}
     return TaskApprovalResponse.model_validate(merged)
@@ -1027,6 +1089,13 @@ def request_tool_approval(
         summary=f"Tool approval requested for '{approval.tool_name}'.",
     )
     db.commit()
+    _emit_tool_approval_sse(
+        user_id=user_id,
+        task=task,
+        approval=approval,
+        decision="PENDING",
+        resolved=False,
+    )
     return _serialize_task_approval(approval)
 
 
@@ -1084,6 +1153,14 @@ def approve_tool_execution(
         summary=f"Tool approval granted for '{approval.tool_name}'.",
     )
     db.commit()
+    _emit_tool_approval_sse(
+        user_id=user_id,
+        task=task,
+        approval=approval,
+        decision="APPROVED",
+        resolved=True,
+        reason=body.feedback if body else None,
+    )
     return _serialize_task_approval(approval)
 
 
@@ -1123,6 +1200,14 @@ def reject_tool_execution(
         summary=f"Tool approval rejected for '{approval.tool_name}'.",
     )
     db.commit()
+    _emit_tool_approval_sse(
+        user_id=user_id,
+        task=task,
+        approval=approval,
+        decision="REJECTED",
+        resolved=True,
+        reason=effective_reason,
+    )
     return _serialize_task_approval(approval)
 
 
@@ -1307,6 +1392,7 @@ def execute_approved_task(
         run_tests_after=body.run_tests_after if body else False,
         auto_repair=body.auto_repair if body else False,
     )
+    _emit_task_status_sse(user_id=user_id, task=task, message="Task execution updated.")
     return _serialize_task_detail(task, task_repo)
 
 
@@ -1389,6 +1475,7 @@ def cancel_task(
         event_type="TASK_CANCELLED",
         summary="Task cancelled by user.",
     )
+    _emit_task_status_sse(user_id=user_id, task=task, message="Task cancelled by user.")
     return _serialize_task_detail(task, task_repo)
 
 
@@ -1506,6 +1593,33 @@ def get_task_diff(
             "total_additions": 0,
             "total_deletions": 0,
         }
+
+
+class RevertWorkspaceFileRequest(BaseModel):
+    file_path: str = Field(..., min_length=1, max_length=512, description="Repository-relative file path to revert.")
+
+
+@router.post(
+    "/{task_id}/workspace/revert-file",
+    summary="Revert a single modified or newly created workspace file back to base revision",
+)
+def revert_task_workspace_file(
+    task_id: UUID,
+    payload: RevertWorkspaceFileRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    task, user_id = _owned_task(task_id, request, db, min_role=UserRole.DEVELOPER)
+    task_repo = TaskRepository(db)
+    orchestrator = get_task_execution_orchestrator(request.app.state)
+    return redact_obj(
+        orchestrator.revert_workspace_file(
+            task=task,
+            task_repo=task_repo,
+            file_path=payload.file_path,
+            actor_id=user_id,
+        )
+    )
 
 
 @router.post(
@@ -1770,6 +1884,7 @@ def trigger_task_verification(
     return redact_obj(
         {
             **ver_result.model_dump(mode="json"),
+            "base_revision": task.base_revision,
             "task_status": task.status,
             "is_eligible_for_publication": ver_result.is_eligible_for_publication,
         }
@@ -1792,6 +1907,7 @@ def get_task_verification(
         return {
             "task_id": str(task.id),
             "verified_revision": task.base_revision or "main",
+            "base_revision": task.base_revision,
             "status": "INCONCLUSIVE",
             "checks": [],
             "blocking_findings": [],
@@ -1804,6 +1920,7 @@ def get_task_verification(
         {
             "task_id": str(task.id),
             "verified_revision": ver.verified_revision,
+            "base_revision": task.base_revision,
             "status": norm_status,
             "checks": ver.checks or [],
             "blocking_findings": ver.blocking_findings or [],
@@ -1910,6 +2027,7 @@ def authorize_task_publication_endpoint(
     updated = orchestrator.authorize_verified_publication(
         task, task_repo, user_id, payload.head_sha, payload.notes,
     )
+    _emit_task_status_sse(user_id=user_id, task=updated, message="Draft PR publication authorized.")
     return PublicationAuthorizationResponse(
         task_id=str(updated.id),
         status=updated.status,
@@ -1947,6 +2065,7 @@ def create_task_draft_pr_endpoint(
         head_branch=body.head_branch if body else None,
         current_remote_head_sha=body.current_remote_head_sha if body else None,
     )
+    _emit_task_status_sse(user_id=user_id, task=task, message="Draft Pull Request created.")
     return _serialize_pull_request_record(pr_record)
 
 
@@ -2194,18 +2313,11 @@ def get_task_workflow_status(
 ) -> dict[str, Any]:
     task, _ = _owned_task(task_id, request, db)
     from ai.workflows.autonomous_task_workflow import (
-        _active_workflows,
-        _registry_lock,
-        _task_to_workflow,
         get_active_workflow,
+        get_workflow_state,
     )
 
-    wf = get_active_workflow(str(task.id))
-    if not wf:
-        with _registry_lock:
-            wf_id = _task_to_workflow.get(str(task.id))
-            if wf_id:
-                wf = _active_workflows.get(wf_id)
+    wf = get_workflow_state(str(task.id)) or get_active_workflow(str(task.id))
 
     if not wf:
         is_completed = task.status in (
@@ -2241,6 +2353,21 @@ def get_task_workflow_status(
                 }
             )
         err_summary = redact(task.error_message) if getattr(task, "error_message", None) else None
+        completed_dt = getattr(task, "completed_at", None)
+        if completed_dt is None:
+            executions = list(getattr(task, "executions", None) or [])
+            completed_execs = [ex for ex in executions if getattr(ex, "completed_at", None) is not None]
+            if completed_execs:
+                latest_exec = max(
+                    completed_execs,
+                    key=lambda ex: (
+                        getattr(ex, "attempt_number", 0) or 0,
+                        ex.completed_at.timestamp(),
+                    ),
+                )
+                completed_dt = latest_exec.completed_at
+            elif is_completed:
+                completed_dt = getattr(task, "updated_at", None)
         return redact_obj({
             "task_id": str(task.id),
             "workflow_id": f"wf-{task.id}",
@@ -2253,11 +2380,7 @@ def get_task_workflow_status(
             "error_summary": err_summary,
             "started_at": task.created_at.isoformat() if getattr(task, "created_at", None) else "",
             "updated_at": task.updated_at.isoformat() if getattr(task, "updated_at", None) else "",
-            "completed_at": (
-                task.completed_at.isoformat()
-                if getattr(task, "completed_at", None)
-                else None
-            ),
+            "completed_at": completed_dt.isoformat() if completed_dt is not None else None,
             "status_url": f"/api/v1/tasks/{task.id}/workflow-status",
             "durability_mode": "NATIVE_TRANSIENT",
         })

@@ -2,9 +2,9 @@
 Unit tests for Feature F28: LLM gateway, providers, prompts, validation, grounding.
 Validates:
 - Unified tool calling & streaming in LLMRequest and LLMResponse
-- Strict response schema converters (Gemini & Groq)
+- Strict response schema enforcement (Groq)
 - Explicit model aliasing (no silent remaps)
-- Streaming via generate_stream() for Gemini, Groq, and LLMGateway
+- Streaming via generate_stream() for Groq and LLMGateway
 - LLMGateway fallback preservation
 - Model-aware telemetry cost calibration
 """
@@ -19,10 +19,6 @@ import httpx
 from pydantic import BaseModel, Field
 
 from backend.ai.llm.client import LLMGateway
-from backend.ai.llm.gemini_provider import (
-    GeminiProvider,
-    build_strict_gemini_response_schema,
-)
 from backend.ai.llm.groq_provider import (
     GroqProvider,
     build_strict_groq_json_schema,
@@ -33,6 +29,7 @@ from backend.ai.llm.schemas import (
     LLMResponseChunk,
     LLMToolCall,
     LLMToolDefinition,
+    LLMValidationError,
     Message,
     LLMUnavailableError,
 )
@@ -68,7 +65,7 @@ def test_llm_request_primitives():
         parameters={"type": "object", "properties": {"expr": {"type": "string"}}},
     )
     req = LLMRequest.create(
-        model="gemini-flash-lite-latest",
+        model="openai/gpt-oss-120b",
         messages=[{"role": "user", "content": "hello"}],
         tools=[tool],
         tool_choice="auto",
@@ -76,7 +73,7 @@ def test_llm_request_primitives():
         response_schema_mode="strict",
         allow_fallback=False,
     )
-    assert req.model == "gemini-flash-lite-latest"
+    assert req.model == "openai/gpt-oss-120b"
     assert len(req.messages) == 1
     assert req.messages[0].role == "user"
     assert req.tools is not None and len(req.tools) == 1
@@ -91,23 +88,23 @@ def test_llm_response_coalescing_and_properties():
     # Content is None should safely coalesce to empty string
     resp = LLMResponse(
         content=None,  # type: ignore[arg-type]
-        model="gemini-flash-lite-latest",
+        model="openai/gpt-oss-120b",
         input_tokens=100,
         output_tokens=50,
         tool_calls=[LLMToolCall(id="c1", name="fn", arguments={"a": 1})],
         finish_reason="tool_calls",
-        provider="gemini",
+        provider="groq",
     )
     assert resp.content == ""
     assert resp.is_final is False
     assert resp.total_tokens == 150
     assert resp.finish_reason == "tool_calls"
-    assert resp.provider == "gemini"
+    assert resp.provider == "groq"
 
     # Final response without tool calls
     resp_final = LLMResponse(
         content="All done",
-        model="gemini-flash-lite-latest",
+        model="openai/gpt-oss-120b",
         input_tokens=50,
         output_tokens=20,
     )
@@ -120,8 +117,8 @@ def test_llm_response_chunk_primitive():
         delta="partial text",
         index=0,
         finish_reason=None,
-        model="gemini-flash-lite-latest",
-        provider="gemini",
+        model="openai/gpt-oss-120b",
+        provider="groq",
     )
     assert chunk.delta == "partial text"
     assert chunk.index == 0
@@ -131,19 +128,6 @@ def test_llm_response_chunk_primitive():
 # ---------------------------------------------------------------------------
 # Test 2: Strict Schema Converters
 # ---------------------------------------------------------------------------
-
-def test_gemini_strict_response_schema_builder():
-    schema = build_strict_gemini_response_schema(SampleReviewReport)
-    assert schema["type"] == "OBJECT"
-    assert "properties" in schema
-    assert "summary" in schema["properties"]
-    assert schema["properties"]["summary"]["type"] == "STRING"
-    assert "items" in schema["properties"]
-    assert schema["properties"]["items"]["type"] == "ARRAY"
-    items_schema = schema["properties"]["items"]["items"]
-    assert items_schema["type"] == "OBJECT"
-    assert "severity" in items_schema["properties"]
-
 
 def test_groq_strict_json_schema_builder():
     format_payload = build_strict_groq_json_schema(SampleReviewReport)
@@ -155,71 +139,23 @@ def test_groq_strict_json_schema_builder():
     assert ast.get("additionalProperties") is False
     assert "summary" in ast.get("required", [])
     assert "items" in ast.get("required", [])
-    # Verify nested items in $defs have additionalProperties: False
     defs_item = ast["$defs"]["SampleReviewItem"]
     assert defs_item.get("additionalProperties") is False
     assert "title" in defs_item.get("required", [])
 
 
-# ---------------------------------------------------------------------------
-# Test 3: Explicit Model Aliasing (No Silent Remaps)
-# ---------------------------------------------------------------------------
-
-def test_gemini_explicit_model_resolution():
-    provider = GeminiProvider(api_keys=["test-key"])
-    # Default model should be gemini-flash-lite-latest
-    assert provider.default_model == "gemini-flash-lite-latest"
-    # Resolution of flash-lite should remain flash-lite, NOT silently remap to flash
-    resolved = provider._resolve_model("gemini-flash-lite-latest")
-    assert resolved == "gemini-flash-lite-latest"
-    # Pro model
-    assert provider._resolve_model("gemini-1.5-pro") == "gemini-1.5-pro"
-
-
 def test_groq_explicit_model_resolution():
     provider = GroqProvider(api_key="test-key")
-    # Flash lite should map to openai/gpt-oss-120b in Groq
-    resolved = provider._resolve_model("gemini-flash-lite-latest")
-    assert resolved == "openai/gpt-oss-120b"
+    assert provider.default_model == "openai/gpt-oss-120b"
+    assert provider._resolve_model("openai/gpt-oss-20b") == "openai/gpt-oss-20b"
+    assert provider._resolve_model("llama-3.3-70b-versatile") == "llama-3.3-70b-versatile"
+    with pytest.raises(LLMValidationError, match="Unsupported non-Groq model"):
+        provider._resolve_model("gemini-flash-lite-latest")
 
 
 # ---------------------------------------------------------------------------
-# Test 4: Streaming via Gemini & Groq Providers
+# Test 4: Streaming via GroqProvider & LLMGateway
 # ---------------------------------------------------------------------------
-
-@pytest.mark.asyncio
-@respx.mock
-async def test_gemini_provider_generate_stream():
-    provider = GeminiProvider(api_keys=["test-key"])
-    req = LLMRequest.create(
-        model="gemini-flash-lite-latest",
-        messages=[{"role": "user", "content": "stream test"}],
-        stream=True,
-    )
-
-    sse_data = (
-        'data: {"candidates": [{"content": {"parts": [{"text": "Hello "}]}}]}\n\n'
-        'data: {"candidates": [{"content": {"parts": [{"text": "world!"}]}, "finishReason": "STOP"}], "usageMetadata": {"promptTokenCount": 5, "candidatesTokenCount": 2}}\n\n'
-    )
-
-    respx.post("https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-lite-latest:streamGenerateContent?alt=sse").mock(
-        return_value=httpx.Response(200, text=sse_data)
-    )
-
-    chunks: list[LLMResponseChunk] = []
-    async for chunk in provider.generate_stream(req):
-        chunks.append(chunk)
-
-    assert len(chunks) == 2
-    assert chunks[0].delta == "Hello "
-    assert chunks[0].index == 0
-    assert chunks[0].finish_reason is None
-
-    assert chunks[1].delta == "world!"
-    assert chunks[1].index == 1
-    assert chunks[1].finish_reason == "STOP"
-    assert chunks[1].input_tokens == 5
-    assert chunks[1].output_tokens == 2
 
 
 @pytest.mark.asyncio
@@ -262,19 +198,20 @@ async def test_groq_provider_generate_stream():
 @pytest.mark.asyncio
 @respx.mock
 async def test_llm_gateway_generate_stream():
-    primary = GeminiProvider(api_keys=["test-key"])
+    primary = GroqProvider(api_keys=["gsk_test_key"])
     gateway = LLMGateway(primary=primary)
 
     sse_data = (
-        'data: {"candidates": [{"content": {"parts": [{"text": "Gateway stream"}]}}]}\n\n'
-        'data: {"candidates": [{"content": {"parts": [{"text": " completed"}]}, "finishReason": "STOP"}]}\n\n'
+        'data: {"choices": [{"delta": {"content": "Gateway stream"}}]}\n\n'
+        'data: {"choices": [{"delta": {"content": " completed"}, "finish_reason": "stop"}]}\n\n'
+        "data: [DONE]\n\n"
     )
-    respx.post("https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-lite-latest:streamGenerateContent?alt=sse").mock(
+    respx.post("https://api.groq.com/openai/v1/chat/completions").mock(
         return_value=httpx.Response(200, text=sse_data)
     )
 
     req = LLMRequest.create(
-        model="gemini-flash-lite-latest",
+        model="openai/gpt-oss-120b",
         messages=[{"role": "user", "content": "stream test"}],
         stream=True,
     )
@@ -288,19 +225,18 @@ async def test_llm_gateway_generate_stream():
 @pytest.mark.asyncio
 @respx.mock
 async def test_llm_gateway_fallback_disabled_when_disallowed():
-    primary = GeminiProvider(api_keys=["test-key"])
-    secondary = GroqProvider(api_key="groq-key")
-    gateway = LLMGateway(primary=primary, secondary=secondary)
+    primary = GroqProvider(api_keys=["gsk_test_key"])
+    gateway = LLMGateway(primary=primary)
 
     # Primary fails with 503
-    respx.post("https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-lite-latest:generateContent").mock(
+    respx.post("https://api.groq.com/openai/v1/chat/completions").mock(
         return_value=httpx.Response(503, text="Service Unavailable")
     )
 
     req = LLMRequest.create(
-        model="gemini-flash-lite-latest",
+        model="openai/gpt-oss-120b",
         messages=[{"role": "user", "content": "test"}],
-        allow_fallback=False,  # Disallow fallback
+        allow_fallback=False,
     )
 
     with pytest.raises(LLMUnavailableError):
@@ -312,32 +248,27 @@ async def test_llm_gateway_fallback_disabled_when_disallowed():
 # ---------------------------------------------------------------------------
 
 def test_telemetry_get_token_pricing():
-    # Gemini Flash Lite: $0.075 / $0.30
-    in_p, out_p = get_token_pricing("gemini", "gemini-flash-lite-latest")
-    assert in_p == 0.075
-    assert out_p == 0.30
-
-    # Gemini 1.5 Pro: $1.25 / $5.00
-    in_p, out_p = get_token_pricing("gemini", "gemini-1.5-pro")
-    assert in_p == 1.25
-    assert out_p == 5.00
-
     # Groq GPT-OSS-120b: $0.15 / $0.60
     in_p, out_p = get_token_pricing("groq", "openai/gpt-oss-120b")
     assert in_p == 0.15
     assert out_p == 0.60
 
+    # Groq Llama-3.3-70b-versatile: $0.59 / $0.79
+    in_p, out_p = get_token_pricing("groq", "llama-3.3-70b-versatile")
+    assert in_p == 0.59
+    assert out_p == 0.79
+
     # Fallback to provider default
-    in_p, out_p = get_token_pricing("gemini", "unknown-model")
-    assert in_p == 0.075
-    assert out_p == 0.30
+    in_p, out_p = get_token_pricing("groq", "unknown-model")
+    assert in_p == 0.15
+    assert out_p == 0.60
 
 
 def test_stage_execution_timer_model_aware_cost():
     timer = StageExecutionTimer("code_review")
-    timer.add_tokens(1_000_000, 1_000_000, provider="gemini", model="gemini-1.5-pro")
+    timer.add_tokens(1_000_000, 1_000_000, provider="groq", model="openai/gpt-oss-120b")
     metrics = timer.finish()
-    # 1M input @ 1.25 + 1M output @ 5.00 = $6.25
-    assert round(metrics.estimated_cost_usd, 4) == 6.2500
-    assert metrics.model == "gemini-1.5-pro"
-    assert metrics.provider == "gemini"
+    # 1M input @ 0.15 + 1M output @ 0.60 = $0.75
+    assert round(metrics.estimated_cost_usd, 4) == 0.7500
+    assert metrics.model == "openai/gpt-oss-120b"
+    assert metrics.provider == "groq"

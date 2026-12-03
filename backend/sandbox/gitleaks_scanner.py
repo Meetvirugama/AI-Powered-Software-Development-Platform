@@ -226,12 +226,12 @@ class GitleaksDiffScanner:
                 ):
                     continue
 
-                # Skip obvious placeholder comments or redacted content
-                if PLACEHOLDER_REGEX.search(content):
-                    continue
-
                 for rule_id, pattern in self.rules.items():
-                    if pattern.search(content):
+                    match = pattern.search(content)
+                    if match:
+                        candidate = match.group(match.lastindex or 0)
+                        if PLACEHOLDER_REGEX.search(candidate):
+                            continue
                         yield SecretScanFinding(
                             file_path=current_file,
                             line_number=current_line_no,

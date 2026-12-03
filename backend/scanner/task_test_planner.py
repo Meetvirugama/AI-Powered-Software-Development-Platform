@@ -199,10 +199,11 @@ class TaskTestPlanner:
         edges = list(symbol_edges or [])
         test_callers_for_symbol: dict[str, list[str]] = {}
         for edge in edges:
-            caller = getattr(edge, "caller_symbol", "")
-            callee = getattr(edge, "callee_symbol", "")
+            # Support both legacy caller/callee attributes and canonical SymbolEdge source_id/target_id.
+            caller = getattr(edge, "caller_symbol", None) or getattr(edge, "source_id", "")
+            callee = getattr(edge, "callee_symbol", None) or getattr(edge, "target_id", "")
             if caller and callee and "test" in str(caller).lower():
-                test_callers_for_symbol.setdefault(callee, []).append(caller)
+                test_callers_for_symbol.setdefault(str(callee), []).append(str(caller))
 
         for sym in directly_modified:
             sym_clean = sym.name.lower().lstrip("_")

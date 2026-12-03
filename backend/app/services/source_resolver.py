@@ -83,6 +83,7 @@ class SourceResolutionResult:
     from_cache: bool = False
     ambiguity_candidates: list[str] = field(default_factory=list)
     latency_ms: float = 0.0
+    raw_content: str | None = field(default=None, repr=False)
 
 
 @dataclass
@@ -590,6 +591,7 @@ class SourceResolver:
         allow_github_fallback: bool = True,
         timeout_seconds: float | None = None,
         skip_db_chunks: bool = False,
+        include_raw_for_static_scan: bool = False,
         preloaded_repo: Any = None,
         preloaded_file: Any = None,
     ) -> SourceResolutionResult:
@@ -607,6 +609,7 @@ class SourceResolver:
                 ref=ref,
                 allow_github_fallback=allow_github_fallback,
                 skip_db_chunks=skip_db_chunks,
+                include_raw_for_static_scan=include_raw_for_static_scan,
                 preloaded_repo=preloaded_repo,
                 preloaded_file=preloaded_file,
                 started_at=t0,
@@ -666,6 +669,7 @@ class SourceResolver:
         ref: str | None,
         allow_github_fallback: bool,
         skip_db_chunks: bool,
+        include_raw_for_static_scan: bool,
         preloaded_repo: Any,
         preloaded_file: Any,
         started_at: float,
@@ -1245,13 +1249,15 @@ class SourceResolver:
                 )
 
             if start_line is None and end_line is None:
+                raw_slice = full_text
                 sliced_content = redact(full_text)
                 req_start = 1
                 actual_end = total_lines
             else:
                 req_start = start_line or 1
                 actual_end = min(end_line, total_lines) if end_line is not None else total_lines
-                sliced_content = redact("\n".join(full_lines[req_start - 1 : actual_end]))
+                raw_slice = "\n".join(full_lines[req_start - 1 : actual_end])
+                sliced_content = redact(raw_slice)
 
             return SourceResolutionResult(
                 ok=True,
@@ -1269,6 +1275,7 @@ class SourceResolver:
                 ref=getattr(resp, "ref", None),
                 from_cache=bool(getattr(resp, "from_cache", False)),
                 latency_ms=_elapsed(),
+                raw_content=raw_slice if include_raw_for_static_scan else None,
             )
 
         # All candidates returned 404

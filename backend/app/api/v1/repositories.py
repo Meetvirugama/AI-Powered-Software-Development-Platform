@@ -371,8 +371,8 @@ def list_files(
 )
 def get_file_by_path(
     repository_id: UUID,
+    request: Request,
     path: str = Query(..., description="Repository-relative file path"),
-    request: Request = None,
     db: Session = Depends(get_db),
 ) -> RepositoryFileResponse:
     _owned_repository(repository_id, request, db)

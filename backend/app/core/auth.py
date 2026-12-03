@@ -148,8 +148,8 @@ async def _is_token_blocklisted_async(jti: str) -> bool:
         if fut is not None and not fut.done():
             fut.set_result(res)
         if is_live_environment:
-            # Revoked tokens stay revoked (300s); valid tokens are cached 30s (invalidated via pub/sub on logout)
-            ttl = 300.0 if res else 30.0
+            # Revoked tokens stay revoked (300s); valid tokens are cached 45s (invalidated via pub/sub on logout)
+            ttl = 300.0 if res else 45.0
             _cache_blocklist_entry(jti, res, ttl)
         return res
     except Exception as exc:

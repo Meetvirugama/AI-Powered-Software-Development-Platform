@@ -17,11 +17,18 @@ from sqlalchemy.orm import Session
 _SECRET_REDACTION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("openai_key", re.compile(r"\bsk-(?:proj-|ant-)?[A-Za-z0-9_\-]{20,}")),
     ("groq_key", re.compile(r"\bgsk_[A-Za-z0-9]{20,}")),
+    ("jina_key", re.compile(r"\bjina_[A-Za-z0-9_\-]{20,}\b")),
     ("gemini_key", re.compile(r"\bAIza[0-9A-Za-z_\-]{35}\b")),
     ("github_token", re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,})")),
     ("aws_access_key", re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b")),
-    ("jwt_token", re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b")),
-    ("db_connection_uri", re.compile(r"(?i)\b(postgres(?:ql)?|mysql|mongodb(?:\+srv)?):\/\/([^:\s]+):([^@\s]+)@")),
+    (
+        "jwt_token",
+        re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"),
+    ),
+    (
+        "db_connection_uri",
+        re.compile(r"(?i)\b(postgres(?:ql)?|mysql|mongodb(?:\+srv)?):\/\/([^:\s]+):([^@\s]+)@"),
+    ),
     (
         "private_key_block",
         re.compile(
@@ -53,6 +60,7 @@ def scrub_sensitive_text(text: Optional[str]) -> Optional[str]:
     redacted = text
     for name, pattern in _SECRET_REDACTION_PATTERNS:
         if name == "credential_assignment":
+
             def _repl_assign(match: re.Match[str]) -> str:
                 prefix, val, suffix = match.group(1), match.group(2), match.group(3)
                 if _PLACEHOLDER_HINTS.search(val):
@@ -102,7 +110,6 @@ def _ensure_datetime(val: Any) -> Optional[datetime]:
         except (ValueError, TypeError):
             return None
     return None
-
 
 
 class AnalysisRepositoryBase:

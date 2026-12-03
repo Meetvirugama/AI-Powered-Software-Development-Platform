@@ -423,3 +423,125 @@ def test_command_allowlist_rejects_different_prefix():
     error = router._validate_command("run_tests", {"argv": ["python", "malicious.py"]})
     assert error is not None
     assert "allowlist" in error
+
+
+def test_orchestrator_wires_taint_policy_engine_and_removes_policy_bypass():
+    """P0.3: TaskExecutionOrchestrator must wire TaintPolicyEngine and bridged tools must not bypass _authorize."""
+    from ai.security.taint_policy import TaintPolicyEngine
+    from app.services.task_execution_orchestrator import TaskExecutionOrchestrator
+    from sandbox.tool_policy_bridge import WorkspaceToolPolicyBridge
+
+    orchestrator = TaskExecutionOrchestrator()
+    assert isinstance(orchestrator.tool_router._policy_engine, TaintPolicyEngine)
+    assert getattr(WorkspaceToolPolicyBridge.execute_tool, "_is_policy_guarded", False) is False
+
+
+def test_agent_execution_loop_routes_workspace_operations_through_tool_router(tmp_path):
+    """P0.3: AgentExecutionLoop must dispatch read/write/patch/delete ops through ToolRouter.route."""
+    from uuid import uuid4
+    from ai.security.taint_policy import TaintPolicyEngine
+    from ai.services.agent_execution_loop import AgentExecutionLoop
+    from app.schemas.plan import PlanStep, StructuredPlan
+    from app.schemas.workspace import WorkspaceCreateRequest, WorkspaceStatus
+    from app.services.task_execution_orchestrator import DEFAULT_COMMAND_ALLOWLIST
+    from sandbox.tool_policy_bridge import register_workspace_tools
+    from sandbox.workspace_manager import WorkspaceManager
+
+    ws_manager = WorkspaceManager(base_workspaces_dir=tmp_path / "ws")
+    task_id = "task-router-wiring"
+    ws_manager.create_workspace(
+        WorkspaceCreateRequest(
+            task_id=task_id,
+            repository_id=str(uuid4()),
+            base_revision="abcdef1234567890abcdef1234567890abcdef12",
+            isolation_type="directory_copy",
+        )
+    )
+    ws_manager.transition_state(task_id, WorkspaceStatus.IN_USE)
+
+    from ai.security.provenance import TrustLevel
+
+    policy = TaintPolicyEngine()
+    trusted_prov = policy.tracker.register_source(
+        source_type="human_approved_plan",
+        trust_level=TrustLevel.USER_APPROVED,
+        tainted=False,
+        metadata={"task_id": task_id},
+    )
+    router = ToolRouter(command_allowlist=DEFAULT_COMMAND_ALLOWLIST, policy_engine=policy)
+    register_workspace_tools(router, ws_manager)
+
+    routed_tools: list[str] = []
+    orig_route = router.route
+
+    def spy_route(req, agent_state=None, policy_engine=None):
+        routed_tools.append(req.tool_name)
+        return orig_route(req, agent_state=agent_state, policy_engine=policy_engine)
+
+    router.route = spy_route  # type: ignore[method-assign]
+
+    loop = AgentExecutionLoop(workspace_manager=ws_manager, tool_router=router, policy_engine=policy)
+    plan = StructuredPlan(
+        task_id=task_id,
+        plan_version=1,
+        base_revision="abcdef1234567890abcdef1234567890abcdef12",
+        summary="Create, patch, inspect, and delete via ToolRouter.",
+        steps=[
+            PlanStep(step_id="s1", description="Write module", action_type="write", expected_files=["src/mod.py"]),
+            PlanStep(step_id="s2", description="Patch module", action_type="patch", expected_files=["src/mod.py"], depends_on=["s1"]),
+            PlanStep(step_id="s3", description="Inspect module", action_type="read", expected_files=["src/mod.py"], depends_on=["s2"]),
+            PlanStep(
+                step_id="s4",
+                description="Delete module",
+                action_type="delete",
+                expected_files=["src/mod.py"],
+                depends_on=["s3"],
+                provenance_ids=[trusted_prov.provenance_id],
+            ),
+        ],
+    )
+    res = loop.execute_plan(
+        task_id,
+        plan,
+        step_payloads={
+            "s1": {"content": "def f():\n    return 1\n"},
+            "s2": {"target_content": "return 1", "replacement_content": "return 2"},
+            "s3": {},
+            "s4": {},
+        },
+    )
+    assert res.status.value == "COMPLETED", f"error={res.error_message!r}, routed={routed_tools!r}"
+    assert routed_tools == ["write_file", "patch_file", "read_file", "delete_file"]
+
+
+def test_tool_router_runs_taint_policy_on_bridged_protected_file_write(tmp_path):
+    """P0.3: Bridged tools must still go through ToolRouter._authorize() (POLICY_ERROR on .env)."""
+    from uuid import uuid4
+    from ai.security.taint_policy import TaintPolicyEngine
+    from app.schemas.workspace import WorkspaceCreateRequest, WorkspaceStatus
+    from app.services.task_execution_orchestrator import DEFAULT_COMMAND_ALLOWLIST
+    from sandbox.tool_policy_bridge import register_workspace_tools
+    from sandbox.workspace_manager import WorkspaceManager
+
+    ws_manager = WorkspaceManager(base_workspaces_dir=tmp_path / "ws")
+    task_id = "task-policy-check"
+    ws_manager.create_workspace(
+        WorkspaceCreateRequest(
+            task_id=task_id,
+            repository_id=str(uuid4()),
+            base_revision="abcdef1234567890abcdef1234567890abcdef12",
+            isolation_type="directory_copy",
+        )
+    )
+    ws_manager.transition_state(task_id, WorkspaceStatus.IN_USE)
+
+    router = ToolRouter(command_allowlist=DEFAULT_COMMAND_ALLOWLIST, policy_engine=TaintPolicyEngine())
+    register_workspace_tools(router, ws_manager)
+
+    res = router.route(
+        ToolRequest("write_file", {"task_id": task_id, "file_path": ".env", "content": "SECRET=1"}),
+        agent_state={"task_id": task_id},
+    )
+    assert res.success is False
+    assert res.error_category == "POLICY_ERROR"
+    assert "Policy denied tool execution" in (res.error or "")

@@ -4,9 +4,17 @@ Owner: Meet — W1-12
 
 from __future__ import annotations
 
+import re
+import secrets
 from typing import Any
 
+from app.core.secret_redaction import redact
+
 from .models import AgentContext, ChatMessage, IntelligenceContext, MemoryEntry
+
+_SPOOFED_BOUNDARY_RE = re.compile(
+    r"<<<(?:END_)?REPO_DATA(?:_[A-Za-z0-9]+)?(?:_START|_END)?>>>"
+)
 
 
 def format_chunk(chunk: Any) -> str:
@@ -34,45 +42,6 @@ def format_history_message(msg: ChatMessage) -> str:
     return f"{role}: {msg.content}"
 
 
-def render_inventory_section(ctx: AgentContext, *, max_display_files: int = 100) -> str:
-    """Render the repository inventory header and file list, preserving true total counts."""
-    total_files_count = (
-        ctx.total_related_files_count
-        if getattr(ctx, "total_related_files_count", None) is not None
-        else len(ctx.related_files)
-    )
-    if not ctx.related_files and not total_files_count:
-        return ""
-
-    parts: list[str] = []
-    if not ctx.code_chunks:
-        parts.append(
-            "SOURCE EVIDENCE STATUS: UNVERIFIED_INVENTORY_ONLY\n"
-            "------------------------------------------------\n"
-            "No verified source code chunks are present. Never claim, infer, or guess "
-            "imports, functions, routes, middleware, models, or dependencies from filenames alone."
-        )
-    total_lines = (
-        ctx.total_related_lines
-        if getattr(ctx, "total_related_lines", None) is not None
-        else sum(f.line_count for f in ctx.related_files)
-    )
-    file_lines = [
-        "REPOSITORY OVERVIEW & FILE INVENTORY:",
-        "-------------------------------------",
-        f"Total files: {total_files_count}",
-        f"Total lines: {total_lines}",
-        "Files in repository:",
-    ]
-    displayed = ctx.related_files[:max_display_files]
-    for f in displayed:
-        file_lines.append(f"- {f.path} ({f.language or 'unknown'}, {f.line_count} lines)")
-    if total_files_count > len(displayed):
-        file_lines.append(f"... and {total_files_count - len(displayed)} more files")
-    parts.append("\n".join(file_lines))
-    return "\n\n".join(parts)
-
-
 def render_repository_data(ctx: AgentContext) -> str:
     """
     Render the REPOSITORY DATA and MEMORY sections as a plain string.
@@ -82,9 +51,27 @@ def render_repository_data(ctx: AgentContext) -> str:
     sections: list[str] = []
 
     # ---- Repository files & structure -----------------------------------
-    inventory_block = render_inventory_section(ctx)
-    if inventory_block:
-        sections.append(inventory_block)
+    if ctx.related_files:
+        if not ctx.code_chunks:
+            sections.append(
+                "SOURCE EVIDENCE STATUS: UNVERIFIED_INVENTORY_ONLY\n"
+                "------------------------------------------------\n"
+                "No verified source code chunks are present. Never claim, infer, or guess "
+                "imports, functions, routes, middleware, models, or dependencies from filenames alone."
+            )
+        total_lines = sum(f.line_count for f in ctx.related_files)
+        file_lines = [
+            "REPOSITORY OVERVIEW & FILE INVENTORY:",
+            "-------------------------------------",
+            f"Total files: {len(ctx.related_files)}",
+            f"Total lines: {total_lines}",
+            "Files in repository:",
+        ]
+        for f in ctx.related_files[:100]:
+            file_lines.append(f"- {f.path} ({f.language or 'unknown'}, {f.line_count} lines)")
+        if len(ctx.related_files) > 100:
+            file_lines.append(f"... and {len(ctx.related_files) - 100} more files")
+        sections.append("\n".join(file_lines))
 
     # ---- Code chunks ----------------------------------------------------
     if ctx.code_chunks:
@@ -125,9 +112,8 @@ def render_related_files_section(ctx: AgentContext) -> str:
 
 
 def render_intelligence_data(ctx: IntelligenceContext) -> str:
-    """Render the complete intelligence context into structured prompt data sections with untrusted boundaries."""
+    """Render the complete intelligence context into structured prompt data sections with nonced boundaries."""
     sections = [
-        "<<<REPO_DATA_START>>>",
         "TARGET CODE UNDER ANALYSIS:\n"
         "---------------------------\n"
         f"File: {ctx.target.file_path} (lines {ctx.target.start_line}–{ctx.target.end_line})\n"
@@ -165,6 +151,7 @@ def render_intelligence_data(ctx: IntelligenceContext) -> str:
             missing_lines.append(f"- [{m.file_path}] {m.reason}")
         sections.append("\n".join(missing_lines))
 
-    sections.append("<<<REPO_DATA_END>>>")
-    return "\n\n".join(sections)
+    body = _SPOOFED_BOUNDARY_RE.sub("[NEUTRALIZED_BOUNDARY]", redact("\n\n".join(sections)))
+    nonce = secrets.token_hex(8)
+    return f"<<<REPO_DATA_{nonce}_START>>>\n{body}\n<<<REPO_DATA_{nonce}_END>>>"
 

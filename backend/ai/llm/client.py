@@ -37,38 +37,16 @@ from .schemas import (
     LLMToolRequest,
     LLMToolResponse,
     LLMUnavailableError,
-    PromptBudgetExceededError,
 )
 
 logger = logging.getLogger(__name__)
 
-# Canonical cross-vendor model translations
+# Canonical Groq model default
 CROSS_PROVIDER_DEFAULT_MODELS: dict[str, str] = {
     "groq": "openai/gpt-oss-120b",
-    "gemini": "gemini-3.8-flash",
 }
 
-EXPLICIT_MODEL_TRANSLATION_MAP: dict[tuple[str, str], str] = {
-    # (exact_requested_model, target_provider_name) -> target_model_name
-    ("gemini-3.8-flash", "groq"): "openai/gpt-oss-120b",
-    ("gemini-3.8-flash-lite", "groq"): "openai/gpt-oss-120b",
-    ("gemini-2.5-flash", "groq"): "openai/gpt-oss-120b",
-    ("gemini-2.5-flash-lite", "groq"): "openai/gpt-oss-120b",
-    ("gemini-flash-lite-latest", "groq"): "openai/gpt-oss-120b",
-    ("gemini-flash-latest", "groq"): "openai/gpt-oss-120b",
-    ("gemini-2.0-flash-lite", "groq"): "openai/gpt-oss-120b",
-    ("gemini-2.0-flash-lite-preview", "groq"): "openai/gpt-oss-120b",
-    ("gemini-2.0-flash-lite-preview-02-05", "groq"): "openai/gpt-oss-120b",
-    ("gemini-2.0-flash-exp", "groq"): "openai/gpt-oss-120b",
-    ("gemini-1.5-flash", "groq"): "openai/gpt-oss-120b",
-    ("gemini-2.0-flash", "groq"): "openai/gpt-oss-120b",
-    ("gemini-1.5-pro", "groq"): "openai/gpt-oss-120b",
-    ("openai/gpt-oss-120b", "gemini"): "gemini-3.8-flash",
-    ("openai/gpt-oss-20b", "gemini"): "gemini-3.8-flash",
-    ("llama-3.3-70b-versatile", "gemini"): "gemini-3.8-flash",
-    ("llama-3.1-70b-versatile", "gemini"): "gemini-3.8-flash",
-    ("qwen/qwen3.8-27b", "gemini"): "gemini-3.8-flash",
-}
+EXPLICIT_MODEL_TRANSLATION_MAP: dict[tuple[str, str], str] = {}
 
 
 class LLMGateway:
@@ -83,10 +61,10 @@ class LLMGateway:
 
     Usage::
 
-        from ai.llm.gemini_provider import GeminiProvider
+        from ai.llm.groq_provider import GroqProvider
         from ai.llm.client import LLMGateway
 
-        gateway  = LLMGateway(provider=GeminiProvider(api_keys=["key"]))
+        gateway  = LLMGateway(provider=GroqProvider(api_keys=["key"]))
         response = await gateway.generate(request)
     """
 
@@ -101,8 +79,6 @@ class LLMGateway:
         model_map: dict[tuple[str, str], str] | None = None,
         vcr_cassette: Any | None = None,
         max_concurrent_calls: int | None = None,
-        model_context_limits: dict[str, int] | None = None,
-        require_model_context_limits: bool = False,
     ) -> None:
         effective_provider = provider or primary
         if effective_provider is None:
@@ -113,8 +89,6 @@ class LLMGateway:
         self._model_map = model_map or {}
         self._vcr_cassette = vcr_cassette
         self._max_concurrent_calls = max_concurrent_calls
-        self._model_context_limits = dict(model_context_limits) if model_context_limits is not None else None
-        self._require_model_context_limits = bool(require_model_context_limits)
         self._semaphore: asyncio.Semaphore | None = None
 
     # ------------------------------------------------------------------
@@ -129,6 +103,7 @@ class LLMGateway:
             if limit is None:
                 try:
                     from app.core.config import get_settings
+
                     limit = get_settings().ai_max_concurrent_calls
                 except Exception:  # noqa: BLE001
                     limit = 10
@@ -154,148 +129,6 @@ class LLMGateway:
     def fallback_on_auth_error(self) -> bool:
         """Whether authentication errors trigger fallback."""
         return self._fallback_on_auth_error
-
-    def _get_model_context_limits_map(self) -> dict[str, int]:
-        if self._model_context_limits is not None:
-            return self._model_context_limits
-        try:
-            from app.core.config import get_settings
-
-            raw = getattr(get_settings(), "ai_model_context_limits", None)
-            if isinstance(raw, dict):
-                return raw
-        except Exception:  # noqa: BLE001
-            pass
-        return {}
-
-    @staticmethod
-    def _lookup_model_limit(
-        provider_name: str | None, model_name: str | None, limits_map: dict[str, int]
-    ) -> int | None:
-        if not provider_name or not model_name or not limits_map:
-            return None
-        prov = str(provider_name).strip().lower()
-        mod = str(model_name).strip().removeprefix("models/")
-        canonical = f"{prov}:{mod}"
-        if canonical in limits_map:
-            return int(limits_map[canonical])
-        lower = canonical.lower()
-        for k, v in limits_map.items():
-            if str(k).strip().lower() == lower:
-                return int(v)
-        return None
-
-    @staticmethod
-    def _is_production_env() -> bool:
-        try:
-            from app.core.config import get_settings
-
-            return bool(get_settings().is_production)
-        except Exception:  # noqa: BLE001
-            return False
-
-    def _validate_request_budget(
-        self,
-        request: LLMRequest | LLMToolRequest,
-        provider_adapter: LLMProvider,
-        *,
-        is_fallback: bool = False,
-    ) -> Any | None:
-        """Validate complete request token budget immediately before provider dispatch."""
-        req_cap = getattr(request, "input_token_cap", None)
-        req_win = getattr(request, "context_window_tokens", None)
-        if req_cap is None and req_win is None:
-            return None
-
-        from ai.context.token_budget import estimate_request_tokens
-
-        prov_name = str(getattr(provider_adapter, "provider_name", "") or "unknown").strip().lower()
-        accounting_fn = getattr(provider_adapter, "build_token_accounting_payload", None)
-        payload: dict[str, Any] | None = None
-        effective_model: str | None = None
-        if callable(accounting_fn):
-            try:
-                res = accounting_fn(request)
-                if (
-                    isinstance(res, tuple)
-                    and len(res) == 2
-                    and isinstance(res[0], dict)
-                    and isinstance(res[1], str)
-                ):
-                    payload, effective_model = res
-            except Exception as exc:  # noqa: BLE001
-                logger.debug("gateway_token_accounting_fallback", extra={"error": str(exc)})
-
-        if payload is None:
-            effective_model = str(getattr(request, "model", "") or getattr(provider_adapter, "default_model", ""))
-            payload = {
-                "model": effective_model,
-                "messages": [
-                    m.to_dict() if hasattr(m, "to_dict") else dict(m)
-                    for m in getattr(request, "messages", [])
-                ],
-                "tools": getattr(request, "tools", None),
-                "tool_choice": getattr(request, "tool_choice", None),
-                "response_format": getattr(request, "response_format", None),
-                "response_schema": getattr(request, "response_schema", None),
-            }
-
-        estimate = estimate_request_tokens(
-            payload,
-            provider=prov_name,
-            model=effective_model,
-        )
-
-        limits_map = self._get_model_context_limits_map()
-        w_model = self._lookup_model_limit(prov_name, effective_model, limits_map)
-        if w_model is None and (
-            is_fallback
-            or self._require_model_context_limits
-            or bool(limits_map)
-            or self._is_production_env()
-        ):
-            raise PromptBudgetExceededError(
-                f"Refusing budgeted request for unconfigured provider/model '{prov_name}:{effective_model}'.",
-                estimated_tokens=estimate.estimated_tokens,
-                input_cap=req_cap,
-                provider=prov_name,
-                model=effective_model,
-                reason="missing_model_context_limit",
-                is_fallback=is_fallback,
-            )
-
-        effective_window: int | None = None
-        if req_win is not None and w_model is not None:
-            effective_window = min(int(req_win), int(w_model))
-        elif w_model is not None:
-            effective_window = int(w_model)
-        elif req_win is not None:
-            effective_window = int(req_win)
-
-        caps: list[int] = []
-        if req_cap is not None and not is_fallback:
-            caps.append(int(req_cap))
-        elif req_cap is not None and is_fallback:
-            # Preserve caller/agent input cap on fallback, bounded cleanly by fallback's own window
-            caps.append(int(req_cap))
-        if effective_window is not None:
-            caps.append(int(effective_window) - int(request.max_tokens))
-
-        effective_cap = min(caps) if caps else None
-        if effective_cap is not None and (effective_cap <= 0 or estimate.estimated_tokens > effective_cap):
-            raise PromptBudgetExceededError(
-                (
-                    f"Request estimated at {estimate.estimated_tokens} input tokens exceeds effective "
-                    f"input cap {effective_cap} for '{prov_name}:{effective_model}'."
-                ),
-                estimated_tokens=estimate.estimated_tokens,
-                input_cap=effective_cap,
-                provider=prov_name,
-                model=effective_model,
-                reason="prompt_budget_exceeded",
-                is_fallback=is_fallback,
-            )
-        return estimate
 
     # ------------------------------------------------------------------
     # Public API
@@ -346,6 +179,7 @@ class LLMGateway:
         if estimated_tokens is None:
             try:
                 from ai.context.token_budget import estimate_messages_tokens
+
                 estimated_tokens = await asyncio.to_thread(
                     estimate_messages_tokens,
                     request.messages,
@@ -370,24 +204,27 @@ class LLMGateway:
             },
         ) as span:
             try:
-                budget_est = self._validate_request_budget(
-                    request, self._provider, is_fallback=False
-                )
-                if budget_est is not None:
-                    estimated_tokens = budget_est.estimated_tokens
                 async with self.semaphore:
                     try:
                         if self._vcr_cassette is not None:
-                            msg_dicts = [m.to_dict() if hasattr(m, "to_dict") else dict(m) for m in request.messages]
+                            msg_dicts = [
+                                m.to_dict() if hasattr(m, "to_dict") else dict(m)
+                                for m in request.messages
+                            ]
                             schema_dict = (
                                 request.response_schema.model_json_schema()
                                 if getattr(request, "response_schema", None) is not None
                                 and hasattr(request.response_schema, "model_json_schema")
                                 else None
                             )
+
                             async def _live_gen() -> dict[str, Any]:
                                 live_resp = await self._provider.generate(request)
-                                return live_resp.model_dump() if hasattr(live_resp, "model_dump") else live_resp.dict()
+                                return (
+                                    live_resp.model_dump()
+                                    if hasattr(live_resp, "model_dump")
+                                    else live_resp.dict()
+                                )
 
                             recorded_dict = await self._vcr_cassette.execute_or_replay(
                                 provider=self._provider.provider_name,
@@ -404,7 +241,9 @@ class LLMGateway:
                                 output_tokens=int(recorded_dict.get("output_tokens", 0)),
                                 latency_ms=float(recorded_dict.get("latency_ms", 0.5)),
                                 finish_reason=recorded_dict.get("finish_reason", "stop"),
-                                provider=str(recorded_dict.get("provider", self._provider.provider_name)),
+                                provider=str(
+                                    recorded_dict.get("provider", self._provider.provider_name)
+                                ),
                             )
                         else:
                             response = await self._provider.generate(request)
@@ -415,14 +254,25 @@ class LLMGateway:
                         LLMAuthenticationError,
                     ) as exc:
                         # Do not fallback on auth errors by default (P0.1)
-                        if isinstance(exc, LLMAuthenticationError) and not self._fallback_on_auth_error:
+                        if (
+                            isinstance(exc, LLMAuthenticationError)
+                            and not self._fallback_on_auth_error
+                        ):
                             raise
 
-                        if getattr(request, "allow_fallback", True) and self._fallback_provider is not None:
+                        if (
+                            getattr(request, "allow_fallback", True)
+                            and self._fallback_provider is not None
+                        ):
                             fallback_occurred = True
                             span.set_attribute("gen_ai.fallback.attempted", True)
-                            span.set_attribute("gen_ai.fallback.initial_provider", initial_provider_name)
-                            span.set_attribute("gen_ai.fallback.target_provider", self._fallback_provider.provider_name)
+                            span.set_attribute(
+                                "gen_ai.fallback.initial_provider", initial_provider_name
+                            )
+                            span.set_attribute(
+                                "gen_ai.fallback.target_provider",
+                                self._fallback_provider.provider_name,
+                            )
                             span.set_attribute("gen_ai.fallback.reason", type(exc).__name__)
                             logger.warning(
                                 "llm_gateway_primary_failed_trying_fallback",
@@ -436,24 +286,19 @@ class LLMGateway:
                             effective_provider = self._fallback_provider
                             fallback_request = self._build_fallback_request(request)
                             effective_model = fallback_request.model
-                            fb_est = self._validate_request_budget(
-                                fallback_request, self._fallback_provider, is_fallback=True
-                            )
-                            if fb_est is not None:
-                                estimated_tokens = fb_est.estimated_tokens
-                            else:
-                                # Recompute estimated_tokens for the effective fallback provider and model;
-                                # do not reuse the primary-provider estimate or request.estimated_tokens
-                                try:
-                                    from ai.context.token_budget import estimate_messages_tokens
-                                    estimated_tokens = await asyncio.to_thread(
-                                        estimate_messages_tokens,
-                                        fallback_request.messages,
-                                        provider=self._fallback_provider.provider_name,
-                                        model=fallback_request.model,
-                                    )
-                                except Exception:  # noqa: BLE001
-                                    estimated_tokens = None
+                            # Recompute estimated_tokens for the effective fallback provider and model;
+                            # do not reuse the primary-provider estimate or request.estimated_tokens
+                            try:
+                                from ai.context.token_budget import estimate_messages_tokens
+
+                                estimated_tokens = await asyncio.to_thread(
+                                    estimate_messages_tokens,
+                                    fallback_request.messages,
+                                    provider=self._fallback_provider.provider_name,
+                                    model=fallback_request.model,
+                                )
+                            except Exception:  # noqa: BLE001
+                                estimated_tokens = None
                             response = await self._fallback_provider.generate(fallback_request)
                         else:
                             raise
@@ -482,7 +327,9 @@ class LLMGateway:
                     span.set_attribute("gen_ai.usage.input_tokens", response.input_tokens)
                     span.set_attribute("gen_ai.usage.output_tokens", response.output_tokens)
                     if response.finish_reason:
-                        span.set_attribute("gen_ai.response.finish_reasons", [response.finish_reason])
+                        span.set_attribute(
+                            "gen_ai.response.finish_reasons", [response.finish_reason]
+                        )
                     if response.tool_calls:
                         span.set_attribute("gen_ai.tool.call_count", len(response.tool_calls))
                     span.set_status(Status(StatusCode.OK))
@@ -492,6 +339,7 @@ class LLMGateway:
                 # Record OpenTelemetry Metrics
                 try:
                     from app.observability.metrics import get_observability_metrics
+
                     get_observability_metrics().record_llm_request(
                         provider=effective_provider.provider_name,
                         model=effective_model,
@@ -508,10 +356,13 @@ class LLMGateway:
                 # Record Langfuse Generation
                 try:
                     from app.observability.langfuse_adapter import get_langfuse_adapter
+
                     lf = get_langfuse_adapter()
                     if lf.is_active:
                         ctx = span.get_span_context()
-                        trace_id_str = format(ctx.trace_id, "032x") if ctx and ctx.is_valid else request_id
+                        trace_id_str = (
+                            format(ctx.trace_id, "032x") if ctx and ctx.is_valid else request_id
+                        )
                         lf.record_generation(
                             trace_id=trace_id_str,
                             name="llm.generate",
@@ -524,7 +375,9 @@ class LLMGateway:
                             metadata={
                                 "request_id": request_id,
                                 "fallback": fallback_occurred,
-                                "tool_calls_count": len(response.tool_calls) if response and response.tool_calls else 0,
+                                "tool_calls_count": len(response.tool_calls)
+                                if response and response.tool_calls
+                                else 0,
                             },
                             prompt=request.messages if getattr(request, "messages", None) else None,
                             completion=response.content if response else None,
@@ -556,7 +409,9 @@ class LLMGateway:
                         timestamp=iso_ts,
                     )
                 except Exception as calib_exc:  # noqa: BLE001
-                    logger.warning("token_calibration_recording_failed", extra={"error": str(calib_exc)})
+                    logger.warning(
+                        "token_calibration_recording_failed", extra={"error": str(calib_exc)}
+                    )
 
                 logger.info(
                     "llm_call",
@@ -579,14 +434,14 @@ class LLMGateway:
                         "latency_ms": round(latency_ms, 2),
                         "success": success,
                         "error_type": error_type,
-                        "tool_calls_count": len(response.tool_calls) if response and response.tool_calls else 0,
+                        "tool_calls_count": len(response.tool_calls)
+                        if response and response.tool_calls
+                        else 0,
                         "finish_reason": response.finish_reason if response else None,
                     },
                 )
 
-    async def generate_stream(
-        self, request: LLMRequest
-    ) -> AsyncIterator[LLMResponseChunk]:
+    async def generate_stream(self, request: LLMRequest) -> AsyncIterator[LLMResponseChunk]:
         """
         Execute streaming inference through the provider with chunk yield and fallback.
         """
@@ -596,7 +451,9 @@ class LLMGateway:
             raise ValueError("LLMRequest must contain at least one Message turn.")
 
         request_id = request.request_id or uuid.uuid4().hex[:12]
-        req_with_id = request if request.request_id else request.model_copy(update={"request_id": request_id})
+        req_with_id = (
+            request if request.request_id else request.model_copy(update={"request_id": request_id})
+        )
 
         tracer = trace.get_tracer("ai.llm")
         with tracer.start_as_current_span(
@@ -608,7 +465,6 @@ class LLMGateway:
                 "request_id": request_id,
             },
         ) as span:
-            self._validate_request_budget(req_with_id, self._provider, is_fallback=False)
             async with self.semaphore:
                 yielded_any = False
                 try:
@@ -620,17 +476,22 @@ class LLMGateway:
                     # Once text has reached the caller, restarting on the fallback provider would
                     # send the answer again from the beginning (duplicated output). Only fall back
                     # if the primary failed before producing anything.
-                    if yielded_any or not self._should_attempt_fallback(exc) or not self._fallback_provider:
+                    if (
+                        yielded_any
+                        or not self._should_attempt_fallback(exc)
+                        or not self._fallback_provider
+                    ):
                         span.record_exception(exc)
                         span.set_status(Status(StatusCode.ERROR, description=str(exc)))
                         raise
                     fallback_request = self._build_fallback_request(req_with_id)
-                    self._validate_request_budget(
-                        fallback_request, self._fallback_provider, is_fallback=True
-                    )
                     span.set_attribute("gen_ai.fallback.attempted", True)
-                    span.set_attribute("gen_ai.fallback.initial_provider", self._provider.provider_name)
-                    span.set_attribute("gen_ai.fallback.target_provider", self._fallback_provider.provider_name)
+                    span.set_attribute(
+                        "gen_ai.fallback.initial_provider", self._provider.provider_name
+                    )
+                    span.set_attribute(
+                        "gen_ai.fallback.target_provider", self._fallback_provider.provider_name
+                    )
                     span.set_attribute("gen_ai.fallback.reason", str(exc))
                     logger.warning(
                         "llm_stream_primary_failed_attempting_fallback",
@@ -683,6 +544,7 @@ class LLMGateway:
         if estimated_tokens is None:
             try:
                 from ai.context.token_budget import estimate_messages_tokens
+
                 estimated_tokens = await asyncio.to_thread(
                     estimate_messages_tokens,
                     request.messages,
@@ -707,11 +569,6 @@ class LLMGateway:
             },
         ) as span:
             try:
-                budget_est = self._validate_request_budget(
-                    request, self._provider, is_fallback=False
-                )
-                if budget_est is not None:
-                    estimated_tokens = budget_est.estimated_tokens
                 async with self.semaphore:
                     try:
                         response = await self._provider.generate_with_tools(request)
@@ -721,14 +578,25 @@ class LLMGateway:
                         LLMRateLimitError,
                         LLMAuthenticationError,
                     ) as exc:
-                        if isinstance(exc, LLMAuthenticationError) and not self._fallback_on_auth_error:
+                        if (
+                            isinstance(exc, LLMAuthenticationError)
+                            and not self._fallback_on_auth_error
+                        ):
                             raise
 
-                        if getattr(request, "allow_fallback", True) and self._fallback_provider is not None:
+                        if (
+                            getattr(request, "allow_fallback", True)
+                            and self._fallback_provider is not None
+                        ):
                             fallback_occurred = True
                             span.set_attribute("gen_ai.fallback.attempted", True)
-                            span.set_attribute("gen_ai.fallback.initial_provider", initial_provider_name)
-                            span.set_attribute("gen_ai.fallback.target_provider", self._fallback_provider.provider_name)
+                            span.set_attribute(
+                                "gen_ai.fallback.initial_provider", initial_provider_name
+                            )
+                            span.set_attribute(
+                                "gen_ai.fallback.target_provider",
+                                self._fallback_provider.provider_name,
+                            )
                             span.set_attribute("gen_ai.fallback.reason", type(exc).__name__)
                             logger.warning(
                                 "llm_gateway_primary_tool_failed_trying_fallback",
@@ -742,23 +610,20 @@ class LLMGateway:
                             effective_provider = self._fallback_provider
                             fallback_request = self._build_fallback_tool_request(request)
                             effective_model = fallback_request.model
-                            fb_est = self._validate_request_budget(
-                                fallback_request, self._fallback_provider, is_fallback=True
+                            try:
+                                from ai.context.token_budget import estimate_messages_tokens
+
+                                estimated_tokens = await asyncio.to_thread(
+                                    estimate_messages_tokens,
+                                    fallback_request.messages,
+                                    provider=self._fallback_provider.provider_name,
+                                    model=fallback_request.model,
+                                )
+                            except Exception:  # noqa: BLE001
+                                estimated_tokens = None
+                            response = await self._fallback_provider.generate_with_tools(
+                                fallback_request
                             )
-                            if fb_est is not None:
-                                estimated_tokens = fb_est.estimated_tokens
-                            else:
-                                try:
-                                    from ai.context.token_budget import estimate_messages_tokens
-                                    estimated_tokens = await asyncio.to_thread(
-                                        estimate_messages_tokens,
-                                        fallback_request.messages,
-                                        provider=self._fallback_provider.provider_name,
-                                        model=fallback_request.model,
-                                    )
-                                except Exception:  # noqa: BLE001
-                                    estimated_tokens = None
-                            response = await self._fallback_provider.generate_with_tools(fallback_request)
                         else:
                             raise
 
@@ -785,7 +650,9 @@ class LLMGateway:
                     span.set_attribute("gen_ai.usage.input_tokens", response.input_tokens)
                     span.set_attribute("gen_ai.usage.output_tokens", response.output_tokens)
                     if response.finish_reason:
-                        span.set_attribute("gen_ai.response.finish_reasons", [response.finish_reason])
+                        span.set_attribute(
+                            "gen_ai.response.finish_reasons", [response.finish_reason]
+                        )
                     if response.tool_calls:
                         span.set_attribute("gen_ai.tool.call_count", len(response.tool_calls))
                     span.set_status(Status(StatusCode.OK))
@@ -794,6 +661,7 @@ class LLMGateway:
 
                 try:
                     from app.observability.metrics import get_observability_metrics
+
                     get_observability_metrics().record_llm_request(
                         provider=effective_provider.provider_name,
                         model=effective_model,
@@ -809,10 +677,13 @@ class LLMGateway:
 
                 try:
                     from app.observability.langfuse_adapter import get_langfuse_adapter
+
                     lf = get_langfuse_adapter()
                     if lf.is_active:
                         ctx = span.get_span_context()
-                        trace_id_str = format(ctx.trace_id, "032x") if ctx and ctx.is_valid else request_id
+                        trace_id_str = (
+                            format(ctx.trace_id, "032x") if ctx and ctx.is_valid else request_id
+                        )
                         lf.record_generation(
                             trace_id=trace_id_str,
                             name="llm.generate_with_tools",
@@ -825,7 +696,9 @@ class LLMGateway:
                             metadata={
                                 "request_id": request_id,
                                 "fallback": fallback_occurred,
-                                "tool_calls_count": len(response.tool_calls) if response and response.tool_calls else 0,
+                                "tool_calls_count": len(response.tool_calls)
+                                if response and response.tool_calls
+                                else 0,
                             },
                             prompt=request.messages if getattr(request, "messages", None) else None,
                             completion=response.content if response else None,
@@ -857,7 +730,9 @@ class LLMGateway:
                         timestamp=iso_ts,
                     )
                 except Exception as calib_exc:  # noqa: BLE001
-                    logger.warning("token_calibration_recording_failed", extra={"error": str(calib_exc)})
+                    logger.warning(
+                        "token_calibration_recording_failed", extra={"error": str(calib_exc)}
+                    )
 
                 logger.info(
                     "llm_tool_call",
@@ -904,23 +779,7 @@ class LLMGateway:
         elif not req_model or req_model == "default" or req_model == primary_default:
             target_model = self._fallback_provider.default_model
         else:
-            is_cross_vendor = (
-                (fb_name == "groq" and req_model.lower().startswith("gemini"))
-                or (
-                    fb_name == "gemini"
-                    and (
-                        req_model.lower().startswith("openai/")
-                        or req_model.lower().startswith("llama")
-                        or req_model.lower().startswith("qwen")
-                    )
-                )
-            )
-            if is_cross_vendor:
-                target_model = CROSS_PROVIDER_DEFAULT_MODELS.get(
-                    fb_name, self._fallback_provider.default_model
-                )
-            else:
-                target_model = req_model
+            target_model = req_model
 
         return LLMToolRequest(
             messages=request.messages,
@@ -929,12 +788,7 @@ class LLMGateway:
             model=target_model or self._fallback_provider.default_model,
             temperature=request.temperature,
             max_tokens=request.max_tokens,
-            allow_fallback=getattr(request, "allow_fallback", True),
             request_id=getattr(request, "request_id", None),
-            estimated_tokens=getattr(request, "estimated_tokens", None),
-            feature=getattr(request, "feature", None),
-            input_token_cap=getattr(request, "input_token_cap", None),
-            context_window_tokens=getattr(request, "context_window_tokens", None),
         )
 
     def _build_fallback_request(self, request: LLMRequest) -> LLMRequest:
@@ -955,28 +809,11 @@ class LLMGateway:
         # 2. Explicit model mapping table
         elif (req_model, fb_name) in EXPLICIT_MODEL_TRANSLATION_MAP:
             target_model = EXPLICIT_MODEL_TRANSLATION_MAP[(req_model, fb_name)]
-        # 3. Provider default / cross-vendor check
+        # 3. Provider default
         elif not req_model or req_model == "default" or req_model == primary_default:
             target_model = self._fallback_provider.default_model
         else:
-            # Check if requested model is cross-vendor
-            is_cross_vendor = (
-                (fb_name == "groq" and req_model.lower().startswith("gemini"))
-                or (
-                    fb_name == "gemini"
-                    and (
-                        req_model.lower().startswith("openai/")
-                        or req_model.lower().startswith("llama")
-                        or req_model.lower().startswith("qwen")
-                    )
-                )
-            )
-            if is_cross_vendor:
-                target_model = CROSS_PROVIDER_DEFAULT_MODELS.get(
-                    fb_name, self._fallback_provider.default_model
-                )
-            else:
-                target_model = req_model
+            target_model = req_model
 
         return LLMRequest(
             messages=request.messages,
@@ -993,8 +830,6 @@ class LLMGateway:
             request_id=getattr(request, "request_id", None),
             estimated_tokens=getattr(request, "estimated_tokens", None),
             feature=getattr(request, "feature", None),
-            input_token_cap=getattr(request, "input_token_cap", None),
-            context_window_tokens=getattr(request, "context_window_tokens", None),
         )
 
     async def aclose(self) -> None:

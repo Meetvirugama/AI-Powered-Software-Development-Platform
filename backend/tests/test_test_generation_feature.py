@@ -159,11 +159,11 @@ async def test_test_generation_service_satisfies_protocol():
 async def test_test_generation_service_all_scenarios_success():
     payload_dict = _make_valid_test_payload("pytest", "tests/test_calc.py")
     mock_gateway = MagicMock()
-    mock_gateway.provider.provider_name = "gemini"
+    mock_gateway.provider.provider_name = "groq"
     mock_gateway.generate = AsyncMock(
         return_value=LLMResponse(
             content=json.dumps(payload_dict),
-            model="gemini-flash-lite-latest",
+            model="openai/gpt-oss-120b",
         )
     )
 
@@ -238,11 +238,11 @@ async def test_test_generation_service_syntax_repair_loop():
     valid_payload = _make_valid_test_payload("pytest")
 
     mock_gateway = MagicMock()
-    mock_gateway.provider.provider_name = "gemini"
+    mock_gateway.provider.provider_name = "groq"
     mock_gateway.generate = AsyncMock(
         side_effect=[
-            LLMResponse(content=json.dumps(broken_payload), model="gemini-flash-lite-latest"),
-            LLMResponse(content=json.dumps(valid_payload), model="gemini-flash-lite-latest"),
+            LLMResponse(content=json.dumps(broken_payload), model="openai/gpt-oss-120b"),
+            LLMResponse(content=json.dumps(valid_payload), model="openai/gpt-oss-120b"),
         ]
     )
 
@@ -267,9 +267,9 @@ async def test_test_generation_service_json_repair_loop_on_fences():
     fenced_raw = f"```json\n{json.dumps(valid_payload)}\n```"
 
     mock_gateway = MagicMock()
-    mock_gateway.provider.provider_name = "gemini"
+    mock_gateway.provider.provider_name = "groq"
     mock_gateway.generate = AsyncMock(
-        return_value=LLMResponse(content=fenced_raw, model="gemini-flash-lite-latest")
+        return_value=LLMResponse(content=fenced_raw, model="openai/gpt-oss-120b")
     )
 
     service = TestGenerationService(llm_gateway=mock_gateway)
@@ -287,9 +287,9 @@ async def test_test_generation_service_json_repair_loop_on_fences():
 @pytest.mark.asyncio
 async def test_test_generation_service_exhaustion_raises():
     mock_gateway = MagicMock()
-    mock_gateway.provider.provider_name = "gemini"
+    mock_gateway.provider.provider_name = "groq"
     mock_gateway.generate = AsyncMock(
-        return_value=LLMResponse(content="Sorry, I cannot help with that.", model="gemini-flash-lite-latest")
+        return_value=LLMResponse(content="Sorry, I cannot help with that.", model="openai/gpt-oss-120b")
     )
 
     service = TestGenerationService(llm_gateway=mock_gateway)
@@ -328,7 +328,7 @@ async def test_test_generation_service_disallowed_provider_raises_400():
         )
 
     assert exc_info.value.status_code == 400
-    assert "Only Gemini and Groq are allowed" in str(exc_info.value)
+    assert "Only Groq is allowed" in str(exc_info.value)
 
 
 @pytest.mark.asyncio
@@ -337,9 +337,9 @@ async def test_test_generation_service_redacts_secrets_in_prompt():
     payload_dict = _make_valid_test_payload("pytest")
 
     mock_gateway = MagicMock()
-    mock_gateway.provider.provider_name = "gemini"
+    mock_gateway.provider.provider_name = "groq"
     mock_gateway.generate = AsyncMock(
-        return_value=LLMResponse(content=json.dumps(payload_dict), model="gemini-flash-lite-latest")
+        return_value=LLMResponse(content=json.dumps(payload_dict), model="openai/gpt-oss-120b")
     )
 
     service = TestGenerationService(llm_gateway=mock_gateway)
@@ -742,7 +742,7 @@ async def test_llm_test_generation_service_enforces_prompt_fencing_and_repairs_b
                         '"description": "Adds two numbers"}], '
                         '"assumptions_and_warnings": [], "syntax_valid": true, "validation_errors": [], "sources": []}'
                     ),
-                    model="gemini-flash-lite-latest",
+                    model="openai/gpt-oss-120b",
                     input_tokens=100,
                     output_tokens=80,
                     latency_ms=40.0,
@@ -755,7 +755,7 @@ async def test_llm_test_generation_service_enforces_prompt_fencing_and_repairs_b
                     '"description": "Adds two numbers"}], '
                     '"assumptions_and_warnings": [], "syntax_valid": true, "validation_errors": [], "sources": []}'
                 ),
-                model="gemini-flash-lite-latest",
+                model="openai/gpt-oss-120b",
                 input_tokens=110,
                 output_tokens=80,
                 latency_ms=42.0,
@@ -1256,7 +1256,7 @@ async def test_llm_test_generation_service_repairs_invalid_syntax_and_fences_pro
             }
             return LLMResponse(
                 content=json.dumps(bad_payload),
-                model="gemini-flash-lite-latest",
+                model="openai/gpt-oss-120b",
                 input_tokens=40,
                 output_tokens=20,
                 latency_ms=11.0,
@@ -1277,7 +1277,7 @@ async def test_llm_test_generation_service_repairs_invalid_syntax_and_fences_pro
         }
         return LLMResponse(
             content=json.dumps(valid_payload),
-            model="gemini-flash-lite-latest",
+            model="openai/gpt-oss-120b",
             input_tokens=50,
             output_tokens=45,
             latency_ms=14.0,
@@ -1324,7 +1324,7 @@ FIXTURES_DIR = Path(__file__).parent / "fixtures" / "defect_fixtures"
 def mock_gateway():
     gw = MagicMock()
     gw.generate = AsyncMock()
-    gw.provider = MagicMock(provider_name="gemini")
+    gw.provider = MagicMock(provider_name="groq")
     return gw
 
 
@@ -1476,7 +1476,7 @@ async def test_generate_tests_ai_service_with_scenarios_and_assertions(mock_gate
 
     mock_gateway.generate.return_value = LLMResponse(
         content=json.dumps(mock_result),
-        model="gemini-flash-latest",
+        model="openai/gpt-oss-120b",
     )
 
     svc = LLMTestGenerationService(mock_gateway)

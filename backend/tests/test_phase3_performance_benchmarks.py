@@ -30,7 +30,7 @@ from sqlalchemy.orm import Session
 
 from ai.agent.orchestrator import AgentOrchestrator
 from ai.embeddings.client import EmbeddingProfile, EmbeddingProvider, l2_normalize_vector
-from ai.embeddings.gemini_provider import GeminiEmbeddingProvider
+from ai.embeddings.jina_provider import JinaEmbeddingProvider
 from ai.embeddings.service import CachedEmbeddingService, EmbeddingService
 from ai.llm.schemas import LLMResponse, LLMToolCall, LLMToolResponse
 from ai.pipeline import RAGPipeline
@@ -73,15 +73,15 @@ class _TimedMockEmbeddingProvider(EmbeddingProvider):
 
     @property
     def provider_name(self) -> str:
-        return "gemini"
+        return "jina"
 
     @property
     def model_name(self) -> str:
-        return "models/gemini-embedding-001"
+        return "jina-embeddings-v2-base-code"
 
     @property
     def profile(self) -> EmbeddingProfile:
-        return EmbeddingProfile.v2_gemini(dimensions=self._dimensions)
+        return EmbeddingProfile.jina_code_v1(dimensions=self._dimensions)
 
     @property
     def metrics(self) -> dict[str, int]:
@@ -283,10 +283,10 @@ async def test_sync_worker_and_indexer_record_all_stage_timings_without_leaking_
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     user, repo = _seed_bench_repo(db_session, name="obs-repo")
-    secret_sentinel = "AIzaSyFakeSecretDoNotLog1234567890"
+    secret_sentinel = "jina_FakeSecretDoNotLog1234567890"
     monkeypatch.setattr("app.services.sync_worker.SessionLocal", lambda: nullcontext(db_session))
     monkeypatch.setattr("app.services.sync_worker.AsyncSessionLocal", db_session)
-    monkeypatch.setenv("GEMINI_API_KEY", secret_sentinel)
+    monkeypatch.setenv("JINA_API_KEY", secret_sentinel)
     from app.core.config import get_settings
     get_settings.cache_clear()
 
@@ -332,7 +332,7 @@ async def test_sync_worker_and_indexer_record_all_stage_timings_without_leaking_
         def __init__(self, *args: Any, **kwargs: Any) -> None:
             super().__init__(dimensions=768, batch_delay_s=0.001, fail_first_call_429=False)
 
-    monkeypatch.setattr("app.services.sync_worker.GeminiEmbeddingProvider", _FastProvider)
+    monkeypatch.setattr("app.services.sync_worker.JinaEmbeddingProvider", _FastProvider)
     job = SyncJob(id=uuid4(), repository_id=repo.id, user_id=user.id, status=SyncJobStatus.QUEUED)
     db_session.add(job)
     db_session.commit()
@@ -395,7 +395,7 @@ async def test_hybrid_retrieval_and_rag_pipeline_record_stage_latencies(db_sessi
     )
 
     mock_llm = AsyncMock()
-    mock_llm.provider_name = "gemini"
+    mock_llm.provider_name = "groq"
     mock_llm.generate.return_value = LLMResponse(
         content=json.dumps(
             {
@@ -404,11 +404,11 @@ async def test_hybrid_retrieval_and_rag_pipeline_record_stage_latencies(db_sessi
                 "confidence": "high",
             }
         ),
-        model="gemini-3.8-flash",
+        model="openai/gpt-oss-120b",
         input_tokens=150,
         output_tokens=20,
         latency_ms=5.0,
-        provider="gemini",
+        provider="groq",
     )
     rag = RAGPipeline(
         retriever=hybrid,
@@ -504,7 +504,7 @@ async def test_phase3_benchmark_suite_small_medium_large(
         cache=InMemoryRetrievalCache(maxsize=64, default_ttl_seconds=300.0),
     )
     mock_llm = AsyncMock()
-    mock_llm.provider_name = "gemini"
+    mock_llm.provider_name = "groq"
     rag = RAGPipeline(
         retriever=hybrid,
         llm_gateway=mock_llm,
@@ -637,7 +637,7 @@ async def test_commit2_cached_embedding_service_uses_bulk_mget_and_pipeline() ->
 
 
 @pytest.mark.asyncio
-async def test_commit2_gemini_provider_key_rotation_on_429_is_fast_and_jittered(
+async def test_commit2_jina_provider_key_rotation_on_429_is_fast_and_jittered(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import httpx
@@ -653,32 +653,39 @@ async def test_commit2_gemini_provider_key_rotation_on_429_is_fast_and_jittered(
 
     def _handler(request: httpx.Request) -> httpx.Response:
         attempts["count"] += 1
-        used_keys.append(request.headers.get("x-goog-api-key", ""))
-        if attempts["count"] == 1:
+        used_keys.append(request.headers.get("authorization", "").removeprefix("Bearer "))
+        if attempts["count"] <= 2:
             return httpx.Response(429, text="rate limited")
-        return httpx.Response(200, json={"embeddings": [{"values": [0.1] * 768}]})
+        return httpx.Response(
+            200,
+            json={
+                "model": "jina-embeddings-v2-base-code",
+                "data": [{"index": 0, "embedding": [0.1] * 768}],
+            },
+        )
 
     transport = httpx.MockTransport(_handler)
     async with httpx.AsyncClient(transport=transport) as client:
-        provider = GeminiEmbeddingProvider(
-            api_keys=["key-one-fake", "key-two-fake"],
+        provider = JinaEmbeddingProvider(
+            api_keys=["jina-one-fake", "jina-two-fake"],
             dimensions=768,
             client=client,
-            max_retries=2,
-            profile_version="v2",
+            max_retries=3,
+            profile_version="jina-code-v1",
         )
         t0 = time.perf_counter()
         vecs = await provider.embed_documents(["const x = 1;"])
         elapsed = time.perf_counter() - t0
 
     assert len(vecs) == 1
-    assert used_keys == ["key-one-fake", "key-two-fake"]
-    assert provider.metrics["requests"] == 2
-    assert provider.metrics["retries"] == 1
-    assert provider.metrics["rate_limit_hits"] == 1
-    # Bounded anti-retry-storm jittered backoff on shared project quota (>= 0.5s, <= 1.0s)
+    assert used_keys[:2] == ["jina-one-fake", "jina-two-fake"]
+    assert provider.metrics["requests"] == 3
+    assert provider.metrics["retries"] == 2
+    assert provider.metrics["rate_limit_hits"] == 2
+    # Rotates onto alternate healthy key immediately (0 sleep), then sleeps with bounded
+    # jittered backoff once all healthy keys are exhausted.
     assert len(sleep_delays) == 1
-    assert 0.5 <= sleep_delays[0] <= 1.0
+    assert 0.5 <= sleep_delays[0] <= 2.0
     # Provider overhead (excluding backoff sleep) remains fast
     assert elapsed < 0.25
 
@@ -876,7 +883,7 @@ async def test_commit4_rag_pipeline_defaults_and_output_reservation_from_setting
         )
     ]
     llm = AsyncMock()
-    llm.provider = SimpleNamespace(default_model="gemini-3.8-flash")
+    llm.provider = SimpleNamespace(default_model="openai/gpt-oss-120b")
     captured_requests: list[Any] = []
 
     async def _fake_generate(req: Any) -> LLMResponse:
@@ -889,8 +896,8 @@ async def test_commit4_rag_pipeline_defaults_and_output_reservation_from_setting
                     "confidence": "high",
                 }
             ),
-            model="gemini-3.8-flash",
-            provider="gemini",
+            model="openai/gpt-oss-120b",
+            provider="groq",
         )
 
     llm.generate.side_effect = _fake_generate
@@ -937,7 +944,7 @@ async def test_commit4_agent_orchestrator_enforces_token_limits_and_compacts_sta
         ),
         Message.tool_result("call_latest", "read_file_range", "RECENT_VERBATIM_CODE = True"),
     ]
-    AgentOrchestrator._compact_tool_history_if_needed(state, provider="gemini", model="gemini-3.8-flash")
+    AgentOrchestrator._compact_tool_history_if_needed(state, provider="groq", model="openai/gpt-oss-120b")
     assert "compacted" in (state.messages[3].content or "")
     assert state.messages[5].content == "RECENT_VERBATIM_CODE = True"
 
@@ -960,13 +967,13 @@ async def test_commit4_agent_orchestrator_enforces_token_limits_and_compacts_sta
     captured_prompt_kwargs: dict[str, Any] = {}
 
     llm = AsyncMock()
-    llm.provider = SimpleNamespace(default_model="gemini-3.8-flash")
+    llm.provider = SimpleNamespace(default_model="openai/gpt-oss-120b")
     llm.generate_with_tools.return_value = LLMToolResponse(
         content="Ready to finalize.",
         tool_calls=[],
         finish_reason="stop",
-        model="gemini-3.8-flash",
-        provider="gemini",
+        model="openai/gpt-oss-120b",
+        provider="groq",
         usage={"prompt_tokens": 50, "completion_tokens": 10},
     )
     llm.generate.return_value = LLMResponse(
@@ -977,8 +984,8 @@ async def test_commit4_agent_orchestrator_enforces_token_limits_and_compacts_sta
                 "confidence": "high",
             }
         ),
-        model="gemini-3.8-flash",
-        provider="gemini",
+        model="openai/gpt-oss-120b",
+        provider="groq",
     )
 
     retriever = AsyncMock()
@@ -1101,8 +1108,8 @@ def test_commit4_context_builder_dedups_chunks_guards_code_floor_and_flags_exhau
     builder = ContextBuilder(
         max_context_tokens=1_200,
         overhead_tokens=100,
-        provider="gemini",
-        model="gemini-3.8-flash",
+        provider="groq",
+        model="openai/gpt-oss-120b",
         reserved_output_tokens=200,
     )
     ctx = builder.build(
@@ -1123,8 +1130,8 @@ def test_commit4_context_builder_dedups_chunks_guards_code_floor_and_flags_exhau
     tiny_builder = ContextBuilder(
         max_context_tokens=220,
         overhead_tokens=100,
-        provider="gemini",
-        model="gemini-3.8-flash",
+        provider="groq",
+        model="openai/gpt-oss-120b",
         reserved_output_tokens=80,
     )
     ctx_exhausted = tiny_builder.build(chunks=[chunk_a])

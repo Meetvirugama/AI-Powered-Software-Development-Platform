@@ -116,14 +116,11 @@ class AgentContext:
     chunk_tokens: int = 0
     memory_tokens: int = 0
     history_tokens: int = 0
-    inventory_tokens: int = 0
     overhead_tokens: int = 0
     budget_tokens: int = 0
     reserved_output_tokens: int = 0
     chunks_dropped_for_budget: int = 0
     budget_exhausted: bool = False
-    total_related_files_count: int | None = None
-    total_related_lines: int | None = None
 
     @property
     def is_empty(self) -> bool:
@@ -137,7 +134,6 @@ class AgentContext:
             "chunk_tokens": self.chunk_tokens,
             "memory_tokens": self.memory_tokens,
             "history_tokens": self.history_tokens,
-            "inventory_tokens": self.inventory_tokens,
             "overhead_tokens": self.overhead_tokens,
             "budget_tokens": self.budget_tokens,
             "reserved_output_tokens": self.reserved_output_tokens,
@@ -146,11 +142,7 @@ class AgentContext:
             "code_chunks_count": len(self.code_chunks),
             "memory_chunks_count": len(self.memory_chunks),
             "recent_history_count": len(self.recent_history),
-            "related_files_count": (
-                self.total_related_files_count
-                if self.total_related_files_count is not None
-                else len(self.related_files)
-            ),
+            "related_files_count": len(self.related_files),
         }
 
     def to_dict(self) -> dict[str, Any]:
