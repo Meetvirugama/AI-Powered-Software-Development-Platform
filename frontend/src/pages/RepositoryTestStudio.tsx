@@ -35,6 +35,7 @@ export function RepositoryTestStudio() {
   const [testResult, setTestResult] = useState<TestGenerationResponse | null>(null);
   const [frameworkOverride, setFrameworkOverride] = useState<SupportedTestFramework | null>(null);
   const [generationMode, setGenerationMode] = useState<'targeted' | 'full_repository' | 'change_based'>('targeted');
+  const [changedFiles, setChangedFiles] = useState<string[]>([]);
   const [activeMobileTab, setActiveMobileTab] = useState<'source' | 'results'>('source');
 
   const {
@@ -82,16 +83,48 @@ export function RepositoryTestStudio() {
     },
   });
 
+  const testableFiles = useMemo(() => {
+    const codeExts = ['.py', '.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs'];
+    return files.filter((f) => codeExts.some((ext) => f.path.toLowerCase().endsWith(ext)));
+  }, [files]);
+
+  const effectiveChangedFiles = useMemo(() => {
+    if (changedFiles.length > 0) return changedFiles;
+    return selectedFile ? [selectedFile.path] : [];
+  }, [changedFiles, selectedFile]);
+
+  const canGenerate = useMemo(() => {
+    if (testMutation.isPending) return false;
+    if (generationMode === 'full_repository') return files.length > 0;
+    if (generationMode === 'change_based') return effectiveChangedFiles.length > 0;
+    return Boolean(selectedFile);
+  }, [testMutation.isPending, generationMode, files.length, effectiveChangedFiles.length, selectedFile]);
+
+  const handleToggleChangedFile = useCallback((filePath: string) => {
+    setChangedFiles((prev) =>
+      prev.includes(filePath) ? prev.filter((p) => p !== filePath) : [...prev, filePath]
+    );
+  }, []);
+
   const handleRunGenerate = useCallback(() => {
-    if (!selectedFile || testMutation.isPending) return;
+    if (!canGenerate) return;
     setActiveMobileTab('results');
 
+    const effectiveTarget =
+      selectedFile
+        ? activeTarget
+        : {
+            type: 'file' as const,
+            path: (testableFiles[0] ?? files[0])?.path ?? '',
+          };
+
     testMutation.mutate({
-      target: activeTarget,
+      target: effectiveTarget,
       framework: frameworkOverride ?? undefined,
       generation_mode: generationMode,
+      changed_files: generationMode === 'change_based' ? effectiveChangedFiles : undefined,
     });
-  }, [selectedFile, activeTarget, frameworkOverride, generationMode, testMutation]);
+  }, [canGenerate, selectedFile, activeTarget, testableFiles, files, frameworkOverride, generationMode, effectiveChangedFiles, testMutation]);
 
   // Compute proposed test path status
   const proposedPathStatus = useMemo(() => {
@@ -174,7 +207,7 @@ export function RepositoryTestStudio() {
           variant="cta"
           size="sm"
           onClick={handleRunGenerate}
-          disabled={!selectedFile || testMutation.isPending}
+          disabled={!canGenerate}
         >
           {testMutation.isPending ? (
             <>
@@ -253,16 +286,49 @@ export function RepositoryTestStudio() {
                 </p>
               </div>
 
+              {generationMode === 'change_based' && testableFiles.length > 0 && (
+                <div className="w-full rounded-lg border border-border bg-background/70 p-3 text-left space-y-2">
+                  <div className="text-[11px] font-semibold text-foreground">
+                    Changed Files Scope ({effectiveChangedFiles.length} selected)
+                  </div>
+                  <div className="max-h-32 overflow-y-auto space-y-1">
+                    {testableFiles.slice(0, 12).map((f) => {
+                      const checked = effectiveChangedFiles.includes(f.path);
+                      return (
+                        <label
+                          key={f.id}
+                          className="flex items-center gap-2 text-[11px] font-mono text-muted-foreground hover:text-foreground cursor-pointer"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => handleToggleChangedFile(f.path)}
+                            className="rounded border-border h-3 w-3"
+                          />
+                          <span className="truncate">{f.path}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
               <div className="w-full pt-2">
                 <Button
                   type="button"
                   variant="cta"
                   onClick={handleRunGenerate}
-                  disabled={!selectedFile}
+                  disabled={!canGenerate}
                   className="w-full"
                 >
                   <FlaskConical className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Generate Tests for Current File ({selectedFile?.path.split('/').pop() ?? 'None'})</span>
+                  <span>
+                    {generationMode === 'full_repository'
+                      ? 'Generate Tests for Full Repository'
+                      : generationMode === 'change_based'
+                      ? `Generate Tests for Changes (${effectiveChangedFiles.length} file${effectiveChangedFiles.length === 1 ? '' : 's'})`
+                      : `Generate Tests for Current File (${selectedFile?.path.split('/').pop() ?? 'None'})`}
+                  </span>
                 </Button>
               </div>
             </div>

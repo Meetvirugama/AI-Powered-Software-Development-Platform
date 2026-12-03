@@ -511,6 +511,7 @@ def resolve_target_and_build_context(
                     reverse=True,
                 )
 
+                deep_bodies_loaded = 0
                 for nsym in neighbor_syms:
                     is_caller = nsym.id in caller_ids
                     is_callee = nsym.id in callee_ids
@@ -527,7 +528,7 @@ def resolve_target_and_build_context(
                         expanded_callees.append(nsym.name)
 
                     snippet_content = nsym.signature or ""
-                    if deep_mode:
+                    if deep_mode and deep_bodies_loaded < 8:
                         # Follow call graph 1 level (F07-C3): reconstruct 1-hop caller/callee source body
                         try:
                             n_chunks: list[CodeChunk] = (
@@ -546,10 +547,11 @@ def resolve_target_and_build_context(
                                 body_text = reconstruct_file_from_chunks(
                                     n_chunks,
                                     start_line=nsym.start_line,
-                                    end_line=min(nsym.end_line, nsym.start_line + 60),
+                                    end_line=min(nsym.end_line, nsym.start_line + 40),
                                 )
                                 if body_text:
-                                    snippet_content = body_text[:1500]
+                                    snippet_content = body_text[:800]
+                                    deep_bodies_loaded += 1
                                     c_red, c_cnt, _ = detect_redacted_source_metadata(
                                         snippet_content
                                     )
@@ -750,8 +752,8 @@ def resolve_target_and_build_context(
 
     from ai.context.token_budget import resolve_constrained_context_budget
     from ai.prompts import load_prompt
+    from ai.services.explanation_service import LLMCodeExplanationOutput
     from app.core.config import get_settings
-    from app.schemas.analysis import CodeExplanation
 
     settings = get_settings()
     effective_budget = payload.options.max_context_tokens
@@ -761,7 +763,7 @@ def resolve_target_and_build_context(
     effective_budget = resolve_constrained_context_budget(
         requested_context_budget=effective_budget,
         system_prompt=load_prompt("explanation_system"),
-        response_schema=CodeExplanation,
+        response_schema=LLMCodeExplanationOutput,
         tpm_budget=getattr(settings, "groq_tpm_budget", None),
         max_output_tokens=getattr(settings, "ai_max_output_tokens", 2048),
         provider=getattr(settings, "ai_primary_provider", None),
@@ -1224,6 +1226,7 @@ async def resolve_target_and_build_context_async(
                         key=lambda s: float(getattr(s, "importance_score", 0.0) or 0.0),
                         reverse=True,
                     )
+                    deep_bodies_loaded = 0
                     for nsym in neighbor_syms:
                         is_caller = nsym.id in caller_ids
                         is_callee = nsym.id in callee_ids
@@ -1241,7 +1244,7 @@ async def resolve_target_and_build_context_async(
                             exp_callees.append(nsym.name)
 
                         snippet_content = nsym.signature or ""
-                        if deep_mode:
+                        if deep_mode and deep_bodies_loaded < 8:
                             try:
                                 n_chunks: list[CodeChunk] = (
                                     db.query(CodeChunk)
@@ -1259,10 +1262,11 @@ async def resolve_target_and_build_context_async(
                                     body_text = reconstruct_file_from_chunks(
                                         n_chunks,
                                         start_line=nsym.start_line,
-                                        end_line=min(nsym.end_line, nsym.start_line + 60),
+                                        end_line=min(nsym.end_line, nsym.start_line + 40),
                                     )
                                     if body_text:
-                                        snippet_content = body_text[:1500]
+                                        snippet_content = body_text[:800]
+                                        deep_bodies_loaded += 1
                                         c_red, c_cnt, _ = detect_redacted_source_metadata(
                                             snippet_content
                                         )
@@ -1478,8 +1482,8 @@ async def resolve_target_and_build_context_async(
 
     from ai.context.token_budget import resolve_constrained_context_budget
     from ai.prompts import load_prompt
+    from ai.services.explanation_service import LLMCodeExplanationOutput
     from app.core.config import get_settings
-    from app.schemas.analysis import CodeExplanation
 
     settings = get_settings()
     effective_budget = payload.options.max_context_tokens
@@ -1489,7 +1493,7 @@ async def resolve_target_and_build_context_async(
     effective_budget = resolve_constrained_context_budget(
         requested_context_budget=effective_budget,
         system_prompt=load_prompt("explanation_system"),
-        response_schema=CodeExplanation,
+        response_schema=LLMCodeExplanationOutput,
         tpm_budget=getattr(settings, "groq_tpm_budget", None),
         max_output_tokens=getattr(settings, "ai_max_output_tokens", 2048),
         provider=getattr(settings, "ai_primary_provider", None),

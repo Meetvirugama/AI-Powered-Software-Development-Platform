@@ -573,10 +573,20 @@ export function TestGenerationView({
                   Repository Engine
                 </span>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
                 <span className="text-xs font-semibold text-foreground font-mono">
                   {detected_framework}
                 </span>
+                {result.generation_mode && (
+                  <span className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-primary/15 text-primary border border-primary/30">
+                    Mode: {result.generation_mode === 'full_repository' ? 'Full Repo' : result.generation_mode === 'change_based' ? 'Changes' : 'Targeted'}
+                  </span>
+                )}
+                {result.analyzed_files && result.analyzed_files.length > 1 && (
+                  <span className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-muted text-muted-foreground border border-border">
+                    {result.analyzed_files.length} files analyzed
+                  </span>
+                )}
                 {hasFrameworkOverride && (
                   <span className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-muted text-foreground border border-border">
                     Active Override: {selectedFrameworkOverride}

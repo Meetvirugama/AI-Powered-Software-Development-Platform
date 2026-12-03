@@ -20,7 +20,7 @@ import re
 from typing import Any
 from uuid import UUID
 
-from pydantic import ValidationError
+from pydantic import BaseModel, Field, ValidationError
 
 from ai.context.builder import ContextBuilder, IntelligenceContext
 from ai.interfaces import CodeExplanationServiceProtocol
@@ -34,7 +34,32 @@ from ai.schemas.prompt_builder import _fence
 from ai.schemas.validator import OutputValidator
 from app.core.errors import APIError, ErrorCode
 from app.core.secret_redaction import redact
-from app.schemas.analysis import CodeExplanation, ExplainCodeRequest
+from app.schemas.analysis import (
+    AnalysisSourceReference,
+    CodeExplanation,
+    ConfidenceLevel,
+    ExplainCodeRequest,
+    SymbolSummary,
+)
+
+
+class LLMCodeExplanationOutput(BaseModel):
+    """Lean LLM output schema omitting server-computed redaction and depth metadata fields."""
+
+    purpose: str
+    logic_flow: list[str] = Field(default_factory=list)
+    key_symbols: list[SymbolSummary] = Field(default_factory=list)
+    inputs_and_outputs: str
+    dependencies: list[str] = Field(default_factory=list)
+    assumptions_and_limitations: list[str] = Field(default_factory=list)
+    sources: list[AnalysisSourceReference] = Field(default_factory=list)
+    confidence: ConfidenceLevel = "medium"
+    missing_context: list[str] = Field(default_factory=list)
+    execution_flow: list[str] = Field(default_factory=list)
+    detailed_explanation: str | None = None
+    code_output_explanation: str | None = None
+    code_issues_and_solutions: list[str] = Field(default_factory=list)
+    corrected_code: str | None = None
 
 logger = logging.getLogger(__name__)
 
@@ -100,21 +125,21 @@ _LEVEL_REQUIREMENTS: dict[str, str] = {
     "deep": (
         "REQUIREMENTS (deep):\n"
         "1. Purpose: clear overview of what the code accomplishes.\n"
-        "2. Detailed Explanation: in-depth walkthrough of mechanisms, algorithms, data transformations and architecture.\n"
+        "2. Detailed Explanation: in-depth walkthrough of mechanisms, algorithms, data transformations and architecture (concise, high-signal paragraphs).\n"
         "3. Logic Flow: sequential execution steps in chronological order.\n"
         "4. Execution Flow: cross-file runtime sequence connecting 1-hop callers, the target, and 1-hop callees.\n"
-        "5. Code Output Explanation: how every output field is derived (formulas, thresholds, branch outcomes) with example payloads per path.\n"
-        "6. Code Issues & Solutions: bugs, edge cases, missing validations, or vulnerabilities, each with a fix.\n"
-        "7. Corrected Code: refactored version of the TARGET code only (the selected symbol/range, or the "
-        "smallest set of changed functions for a whole file) solving the identified issues.\n"
-        f"8. {_COMMON_FIELDS}"
+        "5. Code Output Explanation: how key output fields are derived (formulas, thresholds, branch outcomes) with concise example payloads.\n"
+        "6. Code Issues & Solutions: concrete bugs, edge cases, missing validations, or vulnerabilities, each with a fix.\n"
+        "7. Corrected Code: focused refactored snippet of ONLY the changed/affected function(s) (at most ~35 lines), or null if no code fix is required.\n"
+        f"8. {_COMMON_FIELDS}\n"
+        "IMPORTANT: Keep total JSON output compact enough to finish cleanly without truncation."
     ),
 }
 
 _LEVEL_MAX_TOKENS: dict[str, int] = {
     "concise": 1536,
     "detailed": 2500,
-    "deep": 3200,
+    "deep": 4096,
 }
 
 
@@ -296,7 +321,7 @@ class CodeExplanationService(CodeExplanationServiceProtocol):
             max_tokens=resolve_service_max_output_tokens(
                 _LEVEL_MAX_TOKENS[level_key], llm_gateway=self._llm
             ),
-            response_schema=CodeExplanation,
+            response_schema=LLMCodeExplanationOutput,
         )
 
         for attempt in range(1, _MAX_REPAIR_ATTEMPTS + 1):
@@ -353,16 +378,37 @@ class CodeExplanationService(CodeExplanationServiceProtocol):
                         f"Invalid CodeExplanation JSON after {_MAX_REPAIR_ATTEMPTS} attempts: {err}"
                     ) from err
 
-                req.messages.append(Message(role="assistant", content=raw_text or str(err)))
-                req.messages.append(
-                    Message(
-                        role="user",
-                        content=(
-                            f"Your previous JSON output failed validation: {err}. "
-                            "Please respond with ONLY a valid JSON object strictly conforming "
-                            "to the CodeExplanation schema without markdown code fences."
-                        ),
-                    )
+                err_str = str(err)
+                is_truncated = (
+                    not raw_text
+                    or "truncated" in err_str.lower()
+                    or "unterminated" in err_str.lower()
+                    or "eof" in err_str.lower()
                 )
+                if is_truncated:
+                    req.messages.append(
+                        Message(
+                            role="user",
+                            content=(
+                                "Your previous JSON output was truncated before finishing. "
+                                "Respond with ONLY a complete, more concise valid JSON object matching "
+                                "the CodeExplanation schema (set corrected_code to null and keep "
+                                "detailed_explanation and code_output_explanation concise so the JSON finishes cleanly)."
+                            ),
+                        )
+                    )
+                else:
+                    clipped_prev = raw_text[:600] if raw_text else err_str[:300]
+                    req.messages.append(Message(role="assistant", content=clipped_prev))
+                    req.messages.append(
+                        Message(
+                            role="user",
+                            content=(
+                                f"Your previous JSON output failed validation: {err_str[:400]}. "
+                                "Please respond with ONLY a valid JSON object strictly conforming "
+                                "to the CodeExplanation schema without markdown code fences."
+                            ),
+                        )
+                    )
 
         raise LLMValidationError("Exhausted repair attempts for CodeExplanation.")

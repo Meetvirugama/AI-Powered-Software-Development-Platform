@@ -1143,6 +1143,14 @@ class TestGenerationResult(BaseModel):
         default=None,
         description="Sanitized and redacted terminal output from sandboxed test execution.",
     )
+    generation_mode: Literal["full_repository", "targeted", "change_based"] | None = Field(
+        default=None,
+        description="Test generation scope used for this run ('targeted', 'full_repository', or 'change_based').",
+    )
+    analyzed_files: list[str] = Field(
+        default_factory=list,
+        description="Repository files analyzed for test requirement discovery and generation.",
+    )
 
     @field_validator("proposed_test_path")
     @classmethod

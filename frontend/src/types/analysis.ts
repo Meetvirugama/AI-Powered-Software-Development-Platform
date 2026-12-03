@@ -407,6 +407,8 @@ export interface TestGenerationResult {
   coverage_report?: CoverageReport | null;
   iteration_report?: IterationReport | null;
   raw_execution_output?: string | null;
+  generation_mode?: 'full_repository' | 'targeted' | 'change_based' | null;
+  analyzed_files?: string[];
 }
 
 export interface TestGenerationResponse {
