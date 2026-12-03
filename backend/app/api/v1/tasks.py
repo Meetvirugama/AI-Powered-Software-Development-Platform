@@ -1471,6 +1471,12 @@ def cancel_task(
         event_type="TASK_CANCELLED",
         summary="Task cancelled by user.",
     )
+    try:
+        from ai.workflows.autonomous_task_workflow import request_workflow_cancellation
+
+        request_workflow_cancellation(str(task.id))
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("Workflow cancellation signal notice: %s", exc)
     _emit_task_status_sse(user_id=user_id, task=task, message="Task cancelled by user.")
     return _serialize_task_detail(task, task_repo)
 
