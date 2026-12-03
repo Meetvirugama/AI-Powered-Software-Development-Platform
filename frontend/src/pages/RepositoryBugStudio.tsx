@@ -34,6 +34,10 @@ export function RepositoryBugStudio() {
   const [activeMobileTab, setActiveMobileTab] = useState<'source' | 'results'>('source');
   const [issueFinding, setIssueFinding] = useState<FindingForIssue | null>(null);
   const [scanMode, setScanMode] = useState<'quick' | 'standard' | 'deep' | 'change'>('standard');
+  const clearResults = useCallback(() => {
+    setActiveSourceReference(null);
+    setBugResult(null);
+  }, []);
 
   const {
     selectedFile,
@@ -42,10 +46,7 @@ export function RepositoryBugStudio() {
     setShowFilePicker,
     handleSelectFile,
     handleTargetChange,
-  } = useStudioFile(files, () => {
-    setActiveSourceReference(null);
-    setBugResult(null);
-  });
+  } = useStudioFile(files, clearResults);
 
   // Bug detection mutation
   const bugMutation = useDetectBugs(repoId, {
@@ -68,7 +69,7 @@ export function RepositoryBugStudio() {
     });
   }, [selectedFile, activeTarget, scanMode, bugMutation]);
 
-  const handleSelectSourceReference = (source: SourceReference) => {
+  const handleSelectSourceReference = useCallback((source: SourceReference) => {
     setActiveSourceReference(source);
     setActiveMobileTab('source');
     if (source.file_path) {
@@ -85,7 +86,7 @@ export function RepositoryBugStudio() {
         });
       }
     }
-  };
+  }, [files, selectedFile, handleSelectFile, handleTargetChange]);
 
   return (
     <>

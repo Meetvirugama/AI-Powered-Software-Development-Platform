@@ -506,25 +506,27 @@ async def test_download_zipball_extracts_files_and_strips_prefix(tmp_path: Path,
     service = GitHubService(redis=fake_redis, settings=get_settings(), workspace_root=ws_root)
     monkeypatch.setattr(service._token_manager, "get_token", AsyncMock(return_value="mock_token"))
 
-    class FakeClient:
-        async def __aenter__(self):
-            return self
+    def archive_response(request):
+        assert request.extensions["timeout"]["connect"] == 10.0
+        assert request.extensions["timeout"]["read"] == 180.0
+        if request.url.host == "api.github.com":
+            assert request.headers["authorization"] == "Bearer mock_token"
+            return httpx.Response(302, headers={"location": "https://codeload.github.com/archive"})
+        assert request.url.host == "codeload.github.com"
+        assert "authorization" not in request.headers
+        return httpx.Response(200, content=zip_bytes)
 
-        async def __aexit__(self, *args):
-            pass
-
-        async def get(self, url, headers=None):
-            return httpx.Response(200, content=zip_bytes, request=httpx.Request("GET", url))
-
-    monkeypatch.setattr("httpx.AsyncClient", lambda **kwargs: FakeClient())
-
-    await service._download_zipball(
-        installation_id=1,
-        owner="octocat",
-        repo="hello-world",
-        branch="main",
-        target=target,
-    )
+    async with httpx.AsyncClient(transport=httpx.MockTransport(archive_response)) as client:
+        monkeypatch.setattr("app.integrations.github.service.get_shared_http_client", lambda: client)
+        for directory in (target, ws_root / "second_download"):
+            await service._download_zipball(
+                installation_id=1,
+                owner="octocat",
+                repo="hello-world",
+                branch="main",
+                target=directory,
+            )
+            assert not client.is_closed
 
     assert (target / "README.md").exists()
     assert (target / "README.md").read_text() == "# Hello World"

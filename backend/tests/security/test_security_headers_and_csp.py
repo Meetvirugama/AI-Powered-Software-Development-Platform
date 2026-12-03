@@ -79,8 +79,10 @@ def test_sec01_vercel_configs_harden_csp_and_add_transport_headers() -> None:
     assert csp["script-src"] == ["'self'"], "inline or remote scripts must not be allowed"
     assert csp["object-src"] == ["'none'"]
     assert csp["base-uri"] == ["'self'"]
-    assert "https://fonts.googleapis.com" in csp["style-src"]
-    assert "https://fonts.gstatic.com" in csp["font-src"]
+    # Fonts are self-hosted via @fontsource (bundled; small subsets are inlined as data: URLs),
+    # so no third-party font or stylesheet origin is allowed.
+    assert csp["font-src"] == ["'self'", "data:"]
+    assert not any("fonts.googleapis.com" in s or "fonts.gstatic.com" in s for s in csp.get("style-src", []))
     assert "'self'" in csp["connect-src"]
 
 

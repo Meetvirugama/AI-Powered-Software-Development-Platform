@@ -172,4 +172,37 @@ describe('P2.1 Multiplexed RealtimeClient & TaskPhasePanels step status', () => 
     await waitFor(() => expect(rejectCalled).toBe(true));
     expect(resolved).toEqual(['apr-1', 'apr-2']);
   });
+
+  it('useRealtimeTasks handles TASK_STATUS_UPDATED standalone without AppLayout', async () => {
+    const { renderHook } = await import('@testing-library/react');
+    const { useRealtimeTasks } = await import('../hooks/useRealtimeTasks');
+    const { realtimeClient } = await import('../realtime/index');
+    const { taskKeys } = await import('../hooks/useTasks');
+
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    });
+    const invalidateSpy = vi.spyOn(qc, 'invalidateQueries');
+    server.use(http.get('*/api/v1/tasks/:taskId/approvals', () => HttpResponse.json([])));
+
+    const { unmount } = renderHook(() => useRealtimeTasks('task-standalone-1'), {
+      wrapper: ({ children }) => <QueryClientProvider client={qc}>{children}</QueryClientProvider>,
+    });
+
+    (realtimeClient as any).dispatchMessage(
+      {
+        lastEventId: '200-0',
+        data: JSON.stringify({
+          type: TASK_STATUS_UPDATED,
+          data: { task_id: 'task-standalone-1', status: 'EXECUTING' },
+        }),
+      } as MessageEvent,
+      TASK_STATUS_UPDATED
+    );
+
+    expect(invalidateSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ queryKey: taskKeys.detail('task-standalone-1') })
+    );
+    unmount();
+  });
 });

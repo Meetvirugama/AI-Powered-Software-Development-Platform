@@ -2,10 +2,10 @@ import { lazy, Suspense } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { ErrorBoundary } from './components/shared/ErrorBoundary';
 import { ProtectedRoute } from './layouts/ProtectedRoute';
-import { AppLayout } from './layouts/AppLayout';
 import { PageShellSkeleton } from './components/shared/Skeletons';
+import { Login } from './pages/Login';
 
-const Login = lazy(() => import('./pages/Login').then((m) => ({ default: m.Login })));
+const AppLayout = lazy(() => import('./layouts/AppLayout').then((m) => ({ default: m.AppLayout })));
 const AuthCallback = lazy(() => import('./pages/AuthCallback').then((m) => ({ default: m.AuthCallback })));
 const Dashboard = lazy(() => import('./pages/Dashboard').then((m) => ({ default: m.Dashboard })));
 const Repositories = lazy(() => import('./pages/Repositories').then((m) => ({ default: m.Repositories })));

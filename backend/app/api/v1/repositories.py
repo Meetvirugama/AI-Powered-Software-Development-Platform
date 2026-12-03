@@ -10,6 +10,7 @@ from uuid import UUID
 logger = logging.getLogger(__name__)
 
 from fastapi import APIRouter, Depends, Query, Request, Response, status
+from redis.exceptions import RedisError
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
@@ -160,19 +161,10 @@ def list_repositories(
     """
     repo_repo = RepositoryRepository(db)
     user_id = _request_user_id(request)
-    try:
-        response.headers["X-Total-Count"] = str(repo_repo.count_by_user(user_id))
-    except Exception as exc:  # test doubles without count support
-        logger.debug("repository_count_unavailable: %s", exc)
-    if page is not None or page_size is not None or skip is not None or limit is not None:
-        calc_skip = skip if skip is not None else ((page - 1) * page_size if page and page_size else 0)
-        calc_limit = limit if limit is not None else (page_size if page_size else None)
-        try:
-            repositories = repo_repo.list_by_user(user_id, skip=calc_skip, limit=calc_limit)
-        except TypeError:
-            repositories = repo_repo.list_by_user(user_id)
-    else:
-        repositories = repo_repo.list_by_user(user_id)
+    response.headers["X-Total-Count"] = str(repo_repo.count_by_user(user_id))
+    calc_limit = limit or page_size or 100
+    calc_skip = skip if skip is not None else ((page or 1) - 1) * (page_size or calc_limit)
+    repositories = repo_repo.list_by_user(user_id, skip=calc_skip, limit=calc_limit)
 
     if not repositories:
         return []
@@ -679,10 +671,29 @@ def get_sync_job(
 def get_repository_metrics(
     repository_id: UUID,
     request: Request,
+    response: Response,
     top: int = Query(default=10, ge=0, le=50),
     db: Session = Depends(get_db),
-) -> RepositoryMetricsResponse:
+) -> RepositoryMetricsResponse | Response:
     repo = _owned_repository(repository_id, request, db)
+    token = repository_index_token(repo)
+    cache_key = None
+    redis = None
+    if token is not None and repo.sync_status != SyncStatus.SYNCING:
+        etag = compute_etag("metrics", repository_id, token, top)
+        if etag_matches(request, etag):
+            return not_modified(etag)
+        apply_cache_headers(response, etag)
+        cache_key = f"repo:metrics:{repository_id}:{etag}"
+        try:
+            redis = get_redis()
+            if redis is not None and hasattr(redis, "get"):
+                cached = redis.get(cache_key)
+                if cached is not None:
+                    return RepositoryMetricsResponse.model_validate_json(cached)
+        except (RedisError, RuntimeError, OSError, ValueError) as exc:
+            redis = None
+            logger.debug("repository_metrics_cache_read_failed: %s", type(exc).__name__)
 
     lang_rows = (
         db.query(
@@ -722,7 +733,7 @@ def get_repository_metrics(
             .limit(top)
             .all()
         )
-    return RepositoryMetricsResponse(
+    metrics = RepositoryMetricsResponse(
         repository_id=str(repository_id),
         file_count=sum(m.files for m in languages),
         total_lines=sum(m.lines for m in languages),
@@ -736,6 +747,12 @@ def get_repository_metrics(
         last_synced_at=getattr(repo, "last_synced_at", None),
         last_indexed_commit_sha=getattr(repo, "last_indexed_commit_sha", None),
     )
+    if redis is not None and cache_key is not None and hasattr(redis, "setex"):
+        try:
+            redis.setex(cache_key, 300, metrics.model_dump_json())
+        except (RedisError, RuntimeError, OSError, ValueError) as exc:
+            logger.debug("repository_metrics_cache_write_failed: %s", type(exc).__name__)
+    return metrics
 
 
 # ---------------------------------------------------------------------------

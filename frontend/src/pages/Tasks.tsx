@@ -1,4 +1,4 @@
-import { useState, useMemo, useTransition } from 'react';
+import { useState, useEffect, useMemo, useTransition } from 'react';
 import { Link } from 'react-router-dom';
 import {
   Plus,
@@ -15,7 +15,7 @@ import { useTasks } from '../hooks/useTasks';
 import { useRepositories } from '../hooks/useRepositories';
 import { TaskStatus } from '../types/task';
 import { TaskCard } from '../components/tasks/TaskCard';
-import { LoadingSpinner } from '../components/shared/LoadingSpinner';
+import { TaskListSkeleton } from '../components/shared/Skeletons';
 import { ErrorMessage } from '../components/shared/ErrorMessage';
 
 const ALL_STATUS_OPTIONS: TaskStatus[] = [
@@ -40,12 +40,22 @@ const ALL_STATUS_OPTIONS: TaskStatus[] = [
 
 export function Tasks() {
   const [searchInput, setSearchInput] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [selectedStatus, setSelectedStatus] = useState<string>('ALL');
   const [selectedRepo, setSelectedRepo] = useState<string>('ALL');
   const [page, setPage] = useState(1);
   const pageSize = 12;
 
   const [, startTransition] = useTransition();
+  const trimmedSearch = searchInput.trim();
+  useEffect(() => {
+    if (trimmedSearch === debouncedSearch) return;
+    const timer = setTimeout(() => {
+      setDebouncedSearch(trimmedSearch);
+      setPage(1);
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [trimmedSearch, debouncedSearch]);
 
   // Query connected repositories for the filter dropdown
   const { data: repoData } = useRepositories(1, 100);
@@ -61,7 +71,7 @@ export function Tasks() {
   } = useTasks({
     repository_id: selectedRepo !== 'ALL' ? selectedRepo : undefined,
     status: selectedStatus !== 'ALL' ? (selectedStatus as TaskStatus) : undefined,
-    search: searchInput.trim() ? searchInput.trim() : undefined,
+    search: debouncedSearch || undefined,
     page,
     page_size: pageSize,
   });
@@ -102,6 +112,7 @@ export function Tasks() {
   function handleResetFilters() {
     startTransition(() => {
       setSearchInput('');
+      setDebouncedSearch('');
       setSelectedStatus('ALL');
       setSelectedRepo('ALL');
       setPage(1);
@@ -157,19 +168,13 @@ export function Tasks() {
               role="searchbox"
               placeholder="Search tasks by title, description or ID..."
               value={searchInput}
-              onChange={(e) => {
-                setSearchInput(e.target.value);
-                setPage(1);
-              }}
+              onChange={(e) => setSearchInput(e.target.value)}
               className="w-full pl-9 pr-8 py-2 text-sm bg-background border border-border rounded-md text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             />
             {searchInput && (
               <button
                 type="button"
-                onClick={() => {
-                  setSearchInput('');
-                  setPage(1);
-                }}
+                onClick={() => setSearchInput('')}
                 className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded"
                 aria-label="Clear search"
               >
@@ -237,10 +242,7 @@ export function Tasks() {
       {/* Main Content Area */}
       <div className="flex-1 min-h-0">
         {isLoading ? (
-          <div className="flex flex-col items-center justify-center py-24">
-            <LoadingSpinner size="lg" label="Loading tasks..." />
-            <p className="mt-4 text-sm text-muted-foreground">Fetching workflow tasks...</p>
-          </div>
+          <TaskListSkeleton count={pageSize} />
         ) : isError ? (
           <div className="rounded-lg border border-destructive/30 bg-destructive/10 p-6 text-center space-y-4">
             <ErrorMessage error={error} />

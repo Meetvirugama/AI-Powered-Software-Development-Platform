@@ -37,13 +37,22 @@ from dataclasses import dataclass
 from typing import Any, Protocol, Self, runtime_checkable
 from uuid import NAMESPACE_DNS, UUID, uuid5
 
+from opentelemetry import trace
+
 from app.core.errors import APIError, ErrorCode
 from app.core.secret_redaction import redact
 from app.core.stage_metrics import PipelinePerformanceTracker
 
 from ai.context.builder import AgentContext, ChatMessage, ContextBuilder, MemoryEntry
+from ai.context.token_budget import (
+    estimate_request_tokens,
+    estimate_schema_tokens,
+    estimate_tokens,
+    resolve_constrained_context_budget,
+)
 from ai.llm.schemas import (
     LLMError,
+    LLMPayloadTooLargeError,
     LLMRateLimitError,
     LLMRequest,
     LLMResponse,
@@ -85,6 +94,12 @@ class _PreparedChat:
     chunks_input: int = 0
     token_budget: int = 0
     token_utilization: float = 0.0
+    chunks: tuple[Any, ...] = ()
+    memory: tuple[Any, ...] = ()
+    history: tuple[Any, ...] = ()
+    related_files: tuple[Any, ...] = ()
+    system_instruction: str | None = None
+    prompt_overhead_tokens: int = 0
 
 
 _JSON_ESCAPES = {
@@ -305,10 +320,23 @@ class RAGPipeline:
             resolved_max_out = 2048
 
         self._max_output_tokens = resolved_max_out
+        resolved_tpm_budget = (
+            getattr(settings_obj, "groq_tpm_budget", None)
+            if settings_obj is not None and resolved_provider == "groq"
+            else None
+        )
+        self._tpm_budget = int(resolved_tpm_budget) if resolved_tpm_budget is not None else None
+        if self._tpm_budget is not None:
+            tpm_input_ceiling = max(512, self._tpm_budget - resolved_max_out)
+            resolved_max_ctx = min(resolved_max_ctx, tpm_input_ceiling)
+
         if context_builder is not None:
             self.context_builder = context_builder
         else:
-            safe_out_reserve = resolved_max_out if resolved_max_ctx > resolved_max_out + 512 else 0
+            if self._tpm_budget is not None:
+                safe_out_reserve = 0
+            else:
+                safe_out_reserve = resolved_max_out if resolved_max_ctx > resolved_max_out + 512 else 0
             self.context_builder = ContextBuilder(
                 max_context_tokens=resolved_max_ctx,
                 provider=resolved_provider,
@@ -425,6 +453,7 @@ class RAGPipeline:
             messages=prepared.messages,
             original_question=prepared.question,
             model=prepared.model,
+            prepared=prepared,
         )
         llm_latency_ms = (time.perf_counter() - llm_start) * 1000.0
 
@@ -483,6 +512,7 @@ class RAGPipeline:
                 req = LLMRequest(
                     model=prepared.model,
                     messages=list(prepared.messages),
+                    max_tokens=self._max_output_tokens,
                     response_schema=RepositoryAnswer,
                 )
                 async for chunk in stream_fn(req):
@@ -507,6 +537,29 @@ class RAGPipeline:
                         "rag_stream_json_invalid_falling_back",
                         extra={"error_type": type(parse_err).__name__},
                     )
+            except LLMPayloadTooLargeError as exc:
+                if buffer:
+                    raise APIError(
+                        413,
+                        ErrorCode.PAYLOAD_TOO_LARGE,
+                        "The prompt and repository context exceed the AI model token limit.",
+                        retryable=False,
+                    ) from exc
+                trimmed = self._rebuild_prepared_for_413(prepared, exc)
+                if trimmed is None:
+                    raise APIError(
+                        413,
+                        ErrorCode.PAYLOAD_TOO_LARGE,
+                        "The prompt and repository context exceed the AI model token limit. Please ask a shorter question or narrow the context.",
+                        retryable=False,
+                    ) from exc
+                prepared, retry_max_out = trimmed
+                raw_answer = await self._generate_with_repair(
+                    messages=prepared.messages,
+                    original_question=prepared.question,
+                    model=prepared.model,
+                    max_tokens=retry_max_out,
+                )
             except (LLMTimeoutError, LLMUnavailableError, LLMRateLimitError) as exc:
                 logger.warning("rag_stream_provider_error_falling_back", extra={"error": str(exc)})
             except LLMError as exc:
@@ -528,6 +581,152 @@ class RAGPipeline:
     # ------------------------------------------------------------------
     # Shared chat steps (used by chat and chat_stream)
     # ------------------------------------------------------------------
+
+    def _estimate_chat_prompt_overhead(
+        self,
+        *,
+        question: str,
+        system_instruction: str | None = None,
+        provider: str | None = None,
+        model: str | None = None,
+    ) -> int:
+        """Estimate fixed chat prompt tokens: system prompt, user question wrapper, and JSON schema."""
+        eff_provider = provider if provider is not None else self._provider
+        eff_model = model if model is not None else self._model
+        sys_text = system_instruction or ""
+        if not sys_text:
+            try:
+                from ai.prompts import load_prompt
+
+                sys_text = load_prompt("chat_system")
+            except Exception:  # noqa: BLE001
+                sys_text = ""
+        return (
+            estimate_tokens(sys_text, provider=eff_provider, model=eff_model)
+            + estimate_tokens(question, provider=eff_provider, model=eff_model)
+            + estimate_schema_tokens(RepositoryAnswer, provider=eff_provider, model=eff_model)
+            + 48
+        )
+
+    def _build_messages_for_context(
+        self,
+        *,
+        ctx: AgentContext,
+        question: str,
+        system_instruction: str | None = None,
+        builder: Any = None,
+    ) -> list[Message]:
+        """Serialize assembled AgentContext into grounded prompt messages."""
+        active_builder = builder or self.context_builder
+        rendered_data = redact(active_builder.render_repository_data(ctx))
+        prompt_kwargs: dict[str, Any] = {"context": rendered_data, "question": question}
+        rendered_history = (
+            active_builder.render_history_section(ctx)
+            if getattr(ctx, "recent_history", None) and hasattr(active_builder, "render_history_section")
+            else ""
+        )
+        if isinstance(rendered_history, str) and rendered_history.strip():
+            prompt_kwargs["history"] = redact(rendered_history)
+        if system_instruction is not None:
+            prompt_kwargs["system_instruction"] = system_instruction
+        return self.prompt_builder.build_chat_prompt(**prompt_kwargs)
+
+    def _is_real_context_builder(self, builder: Any) -> bool:
+        """Return True for genuine ContextBuilder instances (skip test MagicMock doubles)."""
+        return (
+            isinstance(builder, ContextBuilder)
+            and isinstance(getattr(builder, "overhead_tokens", None), int)
+            and isinstance(getattr(builder, "_max_tokens", None), int)
+        )
+
+    def _rebuild_prepared_for_413(
+        self,
+        prepared: _PreparedChat,
+        exc: LLMPayloadTooLargeError,
+    ) -> tuple[_PreparedChat, int] | None:
+        """Trim input context and/or output budget once after HTTP 413 if doing so can fit."""
+        if not self._is_real_context_builder(self.context_builder):
+            return None
+
+        fixed_floor = prepared.prompt_overhead_tokens or self._estimate_chat_prompt_overhead(
+            question=prepared.question,
+            system_instruction=prepared.system_instruction,
+            model=prepared.model,
+        )
+        has_trimmable_context = bool(
+            prepared.chunks or prepared.history or prepared.memory or prepared.related_files
+        )
+        limit_tok = getattr(exc, "limit_tokens", None)
+        requested_tok = getattr(exc, "requested_tokens", None)
+
+        if limit_tok is not None:
+            # If the system prompt + user question + schema alone cannot fit with 256 output tokens,
+            # trimming chunks cannot rescue the request.
+            if fixed_floor + 256 > limit_tok:
+                return None
+            new_max_output = min(self._max_output_tokens, max(256, min(1024, limit_tok - fixed_floor - 128)))
+            target_total_input = max(fixed_floor, limit_tok - new_max_output - 128)
+            if requested_tok is not None and requested_tok <= limit_tok:
+                return None
+        else:
+            curr_est = max(
+                fixed_floor + 256,
+                int(getattr(prepared.ctx, "total_tokens", 0) or self.context_builder.max_context_tokens),
+            )
+            new_max_output = min(self._max_output_tokens, 1024)
+            target_total_input = max(fixed_floor + 128, int(curr_est * 0.6))
+
+        if not has_trimmable_context and new_max_output >= self._max_output_tokens:
+            return None
+
+        trimmed_ctx = self.context_builder.build(
+            chunks=prepared.chunks,
+            memory=prepared.memory,
+            history=prepared.history,
+            related_files=prepared.related_files,
+            prompt_overhead_tokens=fixed_floor,
+            max_tokens_override=target_total_input,
+        )
+        trimmed_messages = self._build_messages_for_context(
+            ctx=trimmed_ctx,
+            question=prepared.question,
+            system_instruction=prepared.system_instruction,
+        )
+        updated = _PreparedChat(
+            repo_uuid=prepared.repo_uuid,
+            question=prepared.question,
+            model=prepared.model,
+            ctx=trimmed_ctx,
+            messages=trimmed_messages,
+            retrieval_latency_ms=prepared.retrieval_latency_ms,
+            context_build_ms=prepared.context_build_ms,
+            prompt_build_ms=prepared.prompt_build_ms,
+            prep_latency_ms=prepared.prep_latency_ms,
+            chunks_input=prepared.chunks_input,
+            token_budget=trimmed_ctx.budget_tokens,
+            token_utilization=(
+                round(trimmed_ctx.total_tokens / trimmed_ctx.budget_tokens, 4)
+                if trimmed_ctx.budget_tokens > 0
+                else 0.0
+            ),
+            chunks=prepared.chunks,
+            memory=prepared.memory,
+            history=prepared.history,
+            related_files=prepared.related_files,
+            system_instruction=prepared.system_instruction,
+            prompt_overhead_tokens=fixed_floor,
+        )
+        logger.warning(
+            "rag_pipeline_413_retrying_with_trimmed_context",
+            extra={
+                "old_total_tokens": getattr(prepared.ctx, "total_tokens", 0),
+                "new_total_tokens": trimmed_ctx.total_tokens,
+                "new_max_output_tokens": new_max_output,
+                "limit_tokens": limit_tok,
+                "requested_tokens": requested_tok,
+            },
+        )
+        return updated, new_max_output
 
     async def _prepare_chat(
         self,
@@ -689,12 +888,34 @@ class RAGPipeline:
 
         # ---- Step 3: Context assembly ------------------------------------
         t_ctx0 = time.perf_counter()
-        ctx: AgentContext = self.context_builder.build(
-            chunks=chunks,
-            memory=memory,
-            history=chat_history,
-            related_files=related_files,
+        prompt_overhead = self._estimate_chat_prompt_overhead(
+            question=cleaned_question,
+            system_instruction=system_instruction,
+            model=selected_model,
         )
+        if self._is_real_context_builder(self.context_builder):
+            eff_overhead = max(self.context_builder.overhead_tokens, prompt_overhead)
+            tpm_ceiling = (
+                max(256, self._tpm_budget - self._max_output_tokens)
+                if self._tpm_budget is not None
+                else None
+            )
+            ctx: AgentContext = self.context_builder.build(
+                chunks=chunks,
+                memory=memory,
+                history=chat_history,
+                related_files=related_files,
+                prompt_overhead_tokens=eff_overhead,
+                max_tokens_override=tpm_ceiling,
+            )
+        else:
+            eff_overhead = prompt_overhead
+            ctx = self.context_builder.build(
+                chunks=chunks,
+                memory=memory,
+                history=chat_history,
+                related_files=related_files,
+            )
         context_build_ms = (time.perf_counter() - t_ctx0) * 1000.0
         if isinstance(chunks, (list, tuple)) and len(chunks) > 0 and not ctx.code_chunks:
             return await self._build_no_evidence_answer(
@@ -705,16 +926,11 @@ class RAGPipeline:
 
         # ---- Step 4: Prompt construction ---------------------------------
         t_prompt0 = time.perf_counter()
-        rendered_data = redact(self.context_builder.render_repository_data(ctx))
-        prompt_kwargs: dict[str, Any] = {"context": rendered_data, "question": cleaned_question}
-        rendered_history = (
-            self.context_builder.render_history_section(ctx) if ctx.recent_history else ""
+        messages = self._build_messages_for_context(
+            ctx=ctx,
+            question=cleaned_question,
+            system_instruction=system_instruction,
         )
-        if isinstance(rendered_history, str) and rendered_history.strip():
-            prompt_kwargs["history"] = redact(rendered_history)
-        if system_instruction is not None:
-            prompt_kwargs["system_instruction"] = system_instruction
-        messages = self.prompt_builder.build_chat_prompt(**prompt_kwargs)
         prompt_build_ms = (time.perf_counter() - t_prompt0) * 1000.0
         prep_latency_ms = retrieval_latency_ms + context_build_ms + prompt_build_ms
         prep_metrics = self._build_context_metrics(
@@ -740,6 +956,12 @@ class RAGPipeline:
             chunks_input=len(chunks),
             token_budget=prep_metrics["token_budget"],
             token_utilization=prep_metrics["token_utilization"],
+            chunks=tuple(chunks),
+            memory=tuple(memory),
+            history=tuple(chat_history),
+            related_files=tuple(related_files),
+            system_instruction=system_instruction,
+            prompt_overhead_tokens=eff_overhead,
         )
 
     def _build_context_metrics(
@@ -983,10 +1205,16 @@ class RAGPipeline:
             if isinstance(max_output_tokens, int) and max_output_tokens > 0
             else self._max_output_tokens
         )
-        if isinstance(self.context_builder, ContextBuilder) and (
+        agent_prompt_overhead = self._estimate_chat_prompt_overhead(
+            question=cleaned_question,
+            provider=selected_provider,
+            model=selected_model,
+        )
+        if self._is_real_context_builder(self.context_builder) and (
             max_input_tokens is not None
             or max_output_tokens is not None
             or selected_provider != self._provider
+            or (self._tpm_budget is not None and selected_provider == "groq")
         ):
             base_budget = int(self.context_builder.max_context_tokens)
             capped_budget = (
@@ -994,12 +1222,16 @@ class RAGPipeline:
                 if isinstance(max_input_tokens, int) and max_input_tokens > 0
                 else base_budget
             )
-            safe_out_reserve = (
-                resolved_out_tokens if capped_budget > resolved_out_tokens + 512 else 0
-            )
+            if self._tpm_budget is not None and selected_provider == "groq":
+                capped_budget = min(capped_budget, max(256, self._tpm_budget - resolved_out_tokens))
+                safe_out_reserve = 0
+            else:
+                safe_out_reserve = (
+                    resolved_out_tokens if capped_budget > resolved_out_tokens + 512 else 0
+                )
             active_builder = ContextBuilder(
                 max_context_tokens=capped_budget,
-                overhead_tokens=self.context_builder.overhead_tokens,
+                overhead_tokens=max(self.context_builder.overhead_tokens, agent_prompt_overhead),
                 provider=selected_provider,
                 model=selected_model,
                 safety_factor=self.context_builder._safety_factor,
@@ -1008,12 +1240,21 @@ class RAGPipeline:
 
         # Context assembly
         t_ctx0 = time.perf_counter()
-        ctx: AgentContext = active_builder.build(
-            chunks=normalized_evidence,
-            memory=memory,
-            history=chat_history,
-            related_files=related_files,
-        )
+        if self._is_real_context_builder(active_builder):
+            ctx: AgentContext = active_builder.build(
+                chunks=normalized_evidence,
+                memory=memory,
+                history=chat_history,
+                related_files=related_files,
+                prompt_overhead_tokens=max(active_builder.overhead_tokens, agent_prompt_overhead),
+            )
+        else:
+            ctx = active_builder.build(
+                chunks=normalized_evidence,
+                memory=memory,
+                history=chat_history,
+                related_files=related_files,
+            )
         context_build_ms = (time.perf_counter() - t_ctx0) * 1000.0
         if len(normalized_evidence) > 0 and not ctx.code_chunks:
             return await self._build_no_evidence_answer(
@@ -1156,11 +1397,15 @@ class RAGPipeline:
             return []
 
         try:
-            return await self.retriever.retrieve(
-                query=query,
-                repository_id=repo_uuid,
-                top_k=top_k,
-            )
+            with trace.get_tracer(__name__).start_as_current_span(
+                "rag.retrieve", attributes={"retrieval.top_k": top_k},
+                record_exception=False, set_status_on_exception=False,
+            ):
+                return await self.retriever.retrieve(
+                    query=query,
+                    repository_id=repo_uuid,
+                    top_k=top_k,
+                )
         except (RetrievalUnavailableError, APIError):
             raise
         except Exception as exc:
@@ -1778,6 +2023,7 @@ class RAGPipeline:
         original_question: str,
         model: str | None = None,
         max_tokens: int | None = None,
+        prepared: _PreparedChat | None = None,
     ) -> RepositoryAnswer:
         """
         Call the LLM and apply a self-healing JSON repair loop if output is malformed.
@@ -1786,6 +2032,7 @@ class RAGPipeline:
         APIError(500) so the caller can return a structured error to the API consumer.
 
         Raises:
+            APIError(413) — on unrecoverable payload-too-large errors.
             APIError(503) — on LLM timeout, rate limit, or unavailability (retryable).
             APIError(500) — on unrecoverable LLM errors.
         """
@@ -1804,12 +2051,30 @@ class RAGPipeline:
             max_tokens=max_tokens or self._max_output_tokens,
             response_schema=RepositoryAnswer,
         )
+        trimmed_413_attempted = False
 
         for attempt in range(self._max_repair_attempts):
             try:
                 try:
                     response = await self.llm.generate(req)
                     raw_content = getattr(response, "content", "")
+                except LLMPayloadTooLargeError as payload_err:
+                    if not trimmed_413_attempted and prepared is not None:
+                        trimmed = self._rebuild_prepared_for_413(prepared, payload_err)
+                        if trimmed is not None:
+                            trimmed_413_attempted = True
+                            prepared, retry_max_out = trimmed
+                            req.messages = list(prepared.messages)
+                            req.max_tokens = retry_max_out
+                            try:
+                                response = await self.llm.generate(req)
+                                raw_content = getattr(response, "content", "")
+                            except LLMValidationError as val_err:
+                                raw_content = getattr(val_err, "raw_response", None) or str(val_err)
+                        else:
+                            raise
+                    else:
+                        raise
                 except LLMValidationError as val_err:
                     raw_content = getattr(val_err, "raw_response", None) or str(val_err)
 
@@ -1862,6 +2127,14 @@ class RAGPipeline:
                     ErrorCode.SERVICE_UNAVAILABLE,
                     "LLM provider timed out while generating the response. Please try again.",
                     retryable=True,
+                ) from exc
+
+            except LLMPayloadTooLargeError as exc:
+                raise APIError(
+                    413,
+                    ErrorCode.PAYLOAD_TOO_LARGE,
+                    "The prompt and repository context exceed the AI model token limit. Please ask a shorter question or narrow the context.",
+                    retryable=False,
                 ) from exc
 
             except (LLMUnavailableError, LLMRateLimitError) as exc:

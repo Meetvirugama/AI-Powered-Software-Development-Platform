@@ -6,7 +6,7 @@
  * - PROJECT.md (§ React Query Keys & Hooks)
  */
 
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useQuery, useMutation, useQueryClient, useIsMutating } from '@tanstack/react-query';
 import {
   listTasks,
   getTask,
@@ -38,6 +38,7 @@ import {
 } from '../services/tasks';
 import {
   isExecutionActive,
+  TaskStatus,
   type TaskApproval,
   type TaskCreateRequest,
   type TaskDetailResponse,
@@ -66,6 +67,7 @@ import {
   type TriggerVerificationRequest,
 } from '../types/task';
 import type { ApiError } from '../types/api';
+import { useSseConnectionStatus } from './useSseConnectionStatus';
 
 // ============================================================================
 // Query Key Factory
@@ -110,6 +112,7 @@ export function useTasks(
     refetchInterval?: number | false | ((query: { state: { data?: TaskListResponse } }) => number | false);
   }
 ) {
+  const { isConnected } = useSseConnectionStatus();
   return useQuery<TaskListResponse, ApiError>({
     queryKey: taskKeys.list(filters),
     queryFn: () => listTasks(filters),
@@ -121,11 +124,11 @@ export function useTasks(
       }
       const items = query.state.data?.items;
       if (items && items.some((t) => isExecutionActive(t.status))) {
-        return 3000;
+        return isConnected ? 15000 : 3000;
       }
       return false;
     },
-    ...options,
+    enabled: options?.enabled,
   });
 }
 
@@ -139,6 +142,7 @@ export function useTask(
     refetchInterval?: number | false | ((query: { state: { data?: TaskDetailResponse } }) => number | false);
   }
 ) {
+  const { isConnected } = useSseConnectionStatus();
   return useQuery<TaskDetailResponse, ApiError>({
     queryKey: taskKeys.detail(taskId || ''),
     queryFn: () => getTask(taskId!),
@@ -151,7 +155,7 @@ export function useTask(
       }
       const status = query.state.data?.status;
       if (status && isExecutionActive(status)) {
-        return 3000;
+        return isConnected ? 15000 : 3000;
       }
       return false;
     },
@@ -367,16 +371,74 @@ export function useGeneratePlan(taskId: string) {
  * Verifies exact plan_version and invalidates task detail, plan, events, and task list.
  */
 export function useApprovePlan(taskId: string) {
-  const queryClient = useQueryClient();
+  return useTaskStatusMutation(taskId, TaskStatus.APPROVED, (payload: PlanApprovalRequest) =>
+    approveTaskPlan(taskId, payload)
+  );
+}
 
-  return useMutation<TaskDetailResponse, ApiError, PlanApprovalRequest>({
-    mutationFn: (payload: PlanApprovalRequest) => approveTaskPlan(taskId, payload),
-    onSuccess: (updatedTask) => {
-      queryClient.invalidateQueries({ queryKey: taskKeys.detail(taskId) });
-      queryClient.invalidateQueries({ queryKey: taskKeys.plan(taskId) });
-      queryClient.invalidateQueries({ queryKey: taskKeys.events(taskId) });
-      queryClient.invalidateQueries({ queryKey: taskKeys.lists() });
-      queryClient.setQueryData(taskKeys.detail(taskId), updatedTask);
+const taskStatusMutationKey = (taskId: string) => ['task-status', taskId] as const;
+
+export function useIsUpdatingTaskStatus(taskId: string) {
+  return useIsMutating({ mutationKey: taskStatusMutationKey(taskId) }) > 0;
+}
+
+function useTaskStatusMutation<Payload>(
+  taskId: string,
+  status: TaskStatus,
+  mutationFn: (payload: Payload) => Promise<TaskDetailResponse>,
+) {
+  const queryClient = useQueryClient();
+  const detailKey = taskKeys.detail(taskId);
+  const lists = { queryKey: taskKeys.lists() };
+
+  function updateStatus(task: TaskDetailResponse, next: TaskStatus) {
+    return { ...task, status: next };
+  }
+
+  return useMutation({
+    mutationKey: taskStatusMutationKey(taskId),
+    mutationFn,
+    onMutate: async () => {
+      await Promise.all([
+        queryClient.cancelQueries({ queryKey: detailKey, exact: true }),
+        queryClient.cancelQueries(lists),
+      ]);
+      const detail = queryClient.getQueryData<TaskDetailResponse>(detailKey);
+      const statusByList = queryClient.getQueriesData<TaskListResponse>(lists).map(([key, result]) =>
+        [key, result?.items.find((task) => task.task_id === taskId)?.status] as const
+      );
+      queryClient.setQueryData<TaskDetailResponse>(detailKey, (task) => task && updateStatus(task, status));
+      queryClient.setQueriesData<TaskListResponse>(lists, (result) => result && ({
+        ...result,
+        items: result.items.map((task) => task.task_id === taskId ? updateStatus(task, status) : task),
+      }));
+      return { detail, statusByList };
+    },
+    onError: (_error: ApiError, _payload, snapshot) => {
+      if (!snapshot) return;
+      const previous = snapshot.detail;
+      if (previous) {
+        queryClient.setQueryData<TaskDetailResponse>(detailKey, (task) =>
+          task?.status === status ? updateStatus(task, previous.status) : task
+        );
+      }
+      for (const [key, previousStatus] of snapshot.statusByList) {
+        if (!previousStatus) continue;
+        queryClient.setQueryData<TaskListResponse>(key, (result) => result && ({
+          ...result,
+          items: result.items.map((task) => task.task_id === taskId && task.status === status
+            ? updateStatus(task, previousStatus) : task),
+        }));
+      }
+    },
+    onSuccess: (task) => {
+      queryClient.setQueryData(detailKey, task);
+    },
+    onSettled: () => {
+      return Promise.all([
+        queryClient.invalidateQueries({ queryKey: detailKey }),
+        queryClient.invalidateQueries(lists),
+      ]);
     },
   });
 }
@@ -386,18 +448,9 @@ export function useApprovePlan(taskId: string) {
  * Verifies exact plan_version and invalidates task detail, plan, events, and task list.
  */
 export function useRejectPlan(taskId: string) {
-  const queryClient = useQueryClient();
-
-  return useMutation<TaskDetailResponse, ApiError, PlanRejectionRequest>({
-    mutationFn: (payload: PlanRejectionRequest) => rejectTaskPlan(taskId, payload),
-    onSuccess: (updatedTask) => {
-      queryClient.invalidateQueries({ queryKey: taskKeys.detail(taskId) });
-      queryClient.invalidateQueries({ queryKey: taskKeys.plan(taskId) });
-      queryClient.invalidateQueries({ queryKey: taskKeys.events(taskId) });
-      queryClient.invalidateQueries({ queryKey: taskKeys.lists() });
-      queryClient.setQueryData(taskKeys.detail(taskId), updatedTask);
-    },
-  });
+  return useTaskStatusMutation(taskId, TaskStatus.REJECTED, (payload: PlanRejectionRequest) =>
+    rejectTaskPlan(taskId, payload)
+  );
 }
 
 /**
@@ -428,21 +481,7 @@ export function useExecuteTask(taskId: string) {
  * Invalidates task detail, events, workspace, and list queries upon success.
  */
 export function useCancelTask(taskId: string) {
-  const queryClient = useQueryClient();
-
-  return useMutation<TaskDetailResponse, ApiError, void>({
-    mutationFn: () => cancelTask(taskId),
-    onSuccess: (updatedTask) => {
-      queryClient.invalidateQueries({ queryKey: taskKeys.detail(taskId) });
-      queryClient.invalidateQueries({ queryKey: taskKeys.events(taskId) });
-      queryClient.invalidateQueries({ queryKey: taskKeys.lists() });
-      queryClient.invalidateQueries({ queryKey: taskKeys.workspace(taskId) });
-      queryClient.invalidateQueries({ queryKey: taskKeys.diff(taskId) });
-      queryClient.invalidateQueries({ queryKey: taskKeys.tests(taskId) });
-      queryClient.invalidateQueries({ queryKey: taskKeys.repairBudget(taskId) });
-      queryClient.setQueryData(taskKeys.detail(taskId), updatedTask);
-    },
-  });
+  return useTaskStatusMutation<void>(taskId, TaskStatus.CANCELLED, () => cancelTask(taskId));
 }
 
 /**

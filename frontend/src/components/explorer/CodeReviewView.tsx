@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect, useRef } from 'react';
+import { memo, useCallback, useState, useMemo, useEffect, useRef } from 'react';
 import {
   FileCheck,
   ShieldAlert,
@@ -34,6 +34,7 @@ import {
 import { cn } from '../../lib/utils';
 import { ReviewPublicationSettings } from './ReviewPublicationSettings';
 import { FindingsExportButtons } from './FindingsExportButtons';
+import { WindowedRow } from '../shared/WindowedRow';
 import {
   getCodeReviewHistory,
   reopenCodeReview,
@@ -235,13 +236,15 @@ const LIFECYCLE_CONFIG: Record<
   },
 };
 
+const EMPTY_FILE_TREE: string[] = [];
+
 export function CodeReviewView({
   result,
   onSelectSourceReference,
   activeSourceReference,
   onRunReview: _onRunReview,
   isRunning: _isRunning = false,
-  activeFileTreePaths = [],
+  activeFileTreePaths = EMPTY_FILE_TREE,
   repositoryId,
   onReopenReview,
   className,
@@ -295,7 +298,7 @@ export function CodeReviewView({
     error?: string | null;
   }>({});
 
-  async function handleFeedback(findingId: string, feedbackType: ReviewFeedbackType) {
+  const handleFeedback = useCallback(async (findingId: string, feedbackType: ReviewFeedbackType) => {
     setFeedbackMap((prev) => ({
       ...prev,
       [findingId]: { ...prev[findingId], type: feedbackType, submitting: true },
@@ -322,7 +325,7 @@ export function CodeReviewView({
         },
       }));
     }
-  }
+  }, [result.run_id]);
 
   async function handleManualPublish() {
     if (!repositoryId || target.type !== 'pr' || !target.pr_number) return;
@@ -386,12 +389,12 @@ export function CodeReviewView({
     });
   }, [findings, selectedSeverity, selectedCategory, searchQuery]);
 
-  function toggleFinding(id: string) {
+  const toggleFinding = useCallback((id: string) => {
     setExpandedFindings((prev) => ({
       ...prev,
       [id]: !prev[id],
     }));
-  }
+  }, []);
 
   function expandAll() {
     const all: Record<string, boolean> = {};
@@ -405,7 +408,7 @@ export function CodeReviewView({
     setExpandedFindings({});
   }
 
-  async function handleCopyFix(findingId: string, fixText: string) {
+  const handleCopyFix = useCallback(async (findingId: string, fixText: string) => {
     if (!navigator?.clipboard?.writeText) return;
     if (copyTimeoutRef.current) clearTimeout(copyTimeoutRef.current);
     try {
@@ -415,9 +418,9 @@ export function CodeReviewView({
     } catch {
       // Ignore clipboard write failure honestly without setting copiedId
     }
-  }
+  }, []);
 
-  function handleSourceClick(source: SourceReference) {
+  const handleSourceClick = useCallback((source: SourceReference) => {
     setNavWarning(null);
     if (!source.file_path) return;
 
@@ -435,7 +438,7 @@ export function CodeReviewView({
     }
 
     onSelectSourceReference?.(source);
-  }
+  }, [activeFileTreePaths, onSelectSourceReference]);
 
   const riskMeta = RISK_LEVEL_CONFIG[report.risk_level] || RISK_LEVEL_CONFIG.LOW;
 
@@ -859,340 +862,34 @@ export function CodeReviewView({
             </div>
           ) : (
             <div className="space-y-3">
-              {filteredFindings.map((finding) => {
-                const isExpanded = expandedFindings[finding.id] ?? false;
-                const sevMeta = SEVERITY_CONFIG[finding.severity] || SEVERITY_CONFIG.MEDIUM;
-                const sourceMeta =
-                  SOURCE_TYPE_CONFIG[finding.source_type] || SOURCE_TYPE_CONFIG.AI;
-                const isCited =
+              {filteredFindings.map((finding, index) => {
+                const isCited = Boolean(
                   activeSourceReference &&
                   activeSourceReference.file_path === finding.source_reference?.file_path &&
-                  activeSourceReference.start_line === finding.source_reference?.start_line;
-
-                const hasLineRange =
-                  finding.source_reference &&
-                  typeof finding.source_reference.start_line === 'number';
-
-                const lifecycleStatus: FindingLifecycleStatus =
-                  (feedbackMap[finding.id]?.lifecycle ||
-                    finding.lifecycle?.status ||
-                    (finding.finding_metadata as any)?.lifecycle?.status ||
-                    'NEW') as FindingLifecycleStatus;
-                const lifeMeta = LIFECYCLE_CONFIG[lifecycleStatus] || LIFECYCLE_CONFIG.NEW;
-
-                const isChangedLine =
-                  finding.is_changed_line ??
-                  (finding.finding_metadata as any)?.is_changed_line ??
-                  finding.is_new_in_change;
-
-                const evidenceLevel =
-                  finding.evidence_level ||
-                  (finding.finding_metadata as any)?.evidence_level;
-
+                  activeSourceReference.start_line === finding.source_reference?.start_line
+                );
                 return (
-                  <div
+                  <WindowedRow
                     key={finding.id}
-                    className={cn(
-                      'rounded-xl border bg-card/60 transition-all overflow-hidden border-l-4',
-                      sevMeta.borderClass,
-                      isCited
-                        ? 'border-cyan-500/60 ring-2 ring-cyan-500/20 shadow-md'
-                        : 'border-border/80 hover:border-border'
-                    )}
+                    enabled={filteredFindings.length > 50}
+                    estimatedHeight={148}
+                    initiallyVisible={index < 8}
+                    keepMounted={Boolean(expandedFindings[finding.id] || isCited)}
                   >
-                    {/* Finding Header (Click to expand/collapse) */}
-                    <div
-                      role="button"
-                      tabIndex={0}
-                      onClick={() => toggleFinding(finding.id)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault();
-                          toggleFinding(finding.id);
-                        }
-                      }}
-                      className="p-3 cursor-pointer select-none space-y-2 hover:bg-muted/10 transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                          {/* Severity Badge */}
-                          <span
-                            className={cn(
-                              'px-2 py-0.5 rounded text-[10px] font-bold uppercase border tracking-wider flex items-center gap-1',
-                              sevMeta.badgeClass
-                            )}
-                          >
-                            <sevMeta.icon className="h-3 w-3" />
-                            <span>{sevMeta.label}</span>
-                          </span>
-
-                          {/* Category Badge */}
-                          <span
-                            className={cn(
-                              'px-2 py-0.5 rounded text-[10px] font-mono border capitalize',
-                              CATEGORY_COLORS[finding.category] ||
-                                'bg-muted/40 border-border text-foreground'
-                            )}
-                          >
-                            {CATEGORY_NAMES[finding.category] || finding.category}
-                          </span>
-
-                          {/* Source Type Badge */}
-                          <span
-                            className={cn(
-                              'px-1.5 py-0.5 rounded text-[10px] font-mono border flex items-center gap-1',
-                              sourceMeta.className
-                            )}
-                            title={sourceMeta.description}
-                          >
-                            <sourceMeta.icon className="h-3 w-3" />
-                            <span>{sourceMeta.label}</span>
-                          </span>
-
-                          {/* Lifecycle Status Badge */}
-                          <span
-                            className={cn(
-                              'px-1.5 py-0.5 rounded text-[9px] font-mono border',
-                              lifeMeta.badgeClass
-                            )}
-                          >
-                            {lifeMeta.label}
-                          </span>
-
-                          {/* Changed Line vs Platform Only Badge */}
-                          {isChangedLine ? (
-                            <span className="px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/30 text-[9px] font-mono font-medium">
-                              Changed Line
-                            </span>
-                          ) : (
-                            <span className="px-1.5 py-0.5 rounded bg-muted/40 text-muted-foreground border border-border/50 text-[9px] font-mono">
-                              Platform Only
-                            </span>
-                          )}
-
-                          {/* Evidence Level Badge */}
-                          {evidenceLevel && (
-                            <span className="px-1.5 py-0.5 rounded bg-cyan-500/10 text-cyan-300 border border-cyan-500/30 text-[9px] font-mono font-medium">
-                              {evidenceLevel}
-                            </span>
-                          )}
-
-                          {/* Uncertainty indicator */}
-                          {finding.is_uncertain && (
-                            <span className="px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-300 border border-amber-500/30 text-[9px] font-mono flex items-center gap-0.5">
-                              <HelpCircle className="h-2.5 w-2.5" />
-                              <span>Uncertain</span>
-                            </span>
-                          )}
-                        </div>
-
-                        <div className="flex items-center gap-1 shrink-0 text-muted-foreground">
-                          {isExpanded ? (
-                            <ChevronUp className="h-4 w-4" />
-                          ) : (
-                            <ChevronDown className="h-4 w-4" />
-                          )}
-                        </div>
-                      </div>
-
-                      <h4 className="text-xs font-semibold text-foreground leading-snug">
-                        {finding.title}
-                      </h4>
-
-                      {/* Source Reference Quick Button */}
-                      {finding.source_reference && (
-                        <div className="flex items-center gap-1 text-[11px] font-mono text-muted-foreground pt-0.5">
-                          <Code2 className="h-3 w-3 text-primary shrink-0" />
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleSourceClick(finding.source_reference);
-                            }}
-                            className="text-primary hover:underline font-medium truncate max-w-[280px] text-left inline-flex items-center gap-1"
-                            title={`Navigate to ${finding.source_reference.file_path}`}
-                          >
-                            <span>{finding.source_reference.file_path}</span>
-                            {hasLineRange && (
-                              <span className="text-foreground">
-                                :L{finding.source_reference.start_line}
-                                {finding.source_reference.end_line &&
-                                finding.source_reference.end_line !==
-                                  finding.source_reference.start_line
-                                  ? `–L${finding.source_reference.end_line}`
-                                  : ''}
-                              </span>
-                            )}
-                            <ExternalLink className="h-2.5 w-2.5 opacity-60 ml-0.5" />
-                          </button>
-                        </div>
-                      )}
-                    </div>
-
-                    {/* Finding Body (Collapsible) */}
-                    {isExpanded && (
-                      <div className="p-3 pt-0 border-t border-border/50 space-y-3 bg-muted/5 text-xs">
-                        {/* Description */}
-                        <div className="space-y-1 pt-2">
-                          <span className="text-[10px] uppercase font-bold text-muted-foreground tracking-wider font-mono">
-                            Description:
-                          </span>
-                          <p className="text-foreground/90 leading-relaxed font-sans text-xs">
-                            {finding.description}
-                          </p>
-                        </div>
-
-                        {/* Evidence Snippet */}
-                        {finding.evidence && (
-                          <div className="space-y-1">
-                            <span className="text-[10px] uppercase font-bold text-muted-foreground tracking-wider font-mono">
-                              Supporting Evidence:
-                            </span>
-                            <pre className="p-2.5 rounded-lg bg-background/90 border border-border/70 font-mono text-[11px] text-foreground overflow-x-auto whitespace-pre leading-relaxed">
-                              {finding.evidence}
-                            </pre>
-                          </div>
-                        )}
-
-                        {/* Suggested Fix / Remediation */}
-                        {finding.suggested_fix && (
-                          <div className="space-y-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/5 p-2.5">
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="text-[10px] uppercase font-bold text-emerald-400 tracking-wider font-mono flex items-center gap-1">
-                                <Sparkles className="h-3 w-3" />
-                                Suggested Remediation:
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() => handleCopyFix(finding.id, finding.suggested_fix!)}
-                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono border border-emerald-500/40 text-emerald-400 hover:bg-emerald-500/20 transition-colors shadow-2xs"
-                              >
-                                {copiedId === finding.id ? (
-                                  <>
-                                    <Check className="h-3 w-3" />
-                                    <span>Copied</span>
-                                  </>
-                                ) : (
-                                  <>
-                                    <Copy className="h-3 w-3" />
-                                    <span>Copy Fix</span>
-                                  </>
-                                )}
-                              </button>
-                            </div>
-                            <pre className="p-2 rounded bg-background/80 border border-emerald-500/20 font-mono text-[11px] text-foreground overflow-x-auto whitespace-pre leading-relaxed">
-                              {finding.suggested_fix}
-                            </pre>
-                          </div>
-                        )}
-
-                        {/* Developer Feedback Action Toolbar */}
-                        <div className="flex items-center gap-2 pt-2 border-t border-border/40 flex-wrap">
-                          <span className="text-[10px] uppercase font-bold text-muted-foreground tracking-wider font-mono">
-                            Feedback:
-                          </span>
-                          <div className="flex items-center gap-1">
-                            <button
-                              type="button"
-                              onClick={() => handleFeedback(finding.id, 'useful')}
-                              disabled={feedbackMap[finding.id]?.submitting}
-                              className={cn(
-                                'inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-mono border transition-colors',
-                                feedbackMap[finding.id]?.type === 'useful'
-                                  ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/50 font-bold'
-                                  : 'border-border/60 text-muted-foreground hover:bg-emerald-500/10 hover:text-emerald-400'
-                              )}
-                              title="Mark finding as useful"
-                            >
-                              <ThumbsUp className="h-2.5 w-2.5" />
-                              <span>Useful</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleFeedback(finding.id, 'not_useful')}
-                              disabled={feedbackMap[finding.id]?.submitting}
-                              className={cn(
-                                'inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-mono border transition-colors',
-                                feedbackMap[finding.id]?.type === 'not_useful'
-                                  ? 'bg-amber-500/20 text-amber-300 border-amber-500/50 font-bold'
-                                  : 'border-border/60 text-muted-foreground hover:bg-amber-500/10 hover:text-amber-400'
-                              )}
-                              title="Mark finding as not useful"
-                            >
-                              <ThumbsDown className="h-2.5 w-2.5" />
-                              <span>Not Useful</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleFeedback(finding.id, 'false_positive')}
-                              disabled={feedbackMap[finding.id]?.submitting}
-                              className={cn(
-                                'inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-mono border transition-colors',
-                                feedbackMap[finding.id]?.type === 'false_positive'
-                                  ? 'bg-rose-500/20 text-rose-300 border-rose-500/50 font-bold'
-                                  : 'border-border/60 text-muted-foreground hover:bg-rose-500/10 hover:text-rose-400'
-                              )}
-                              title="Flag finding as false positive"
-                            >
-                              <Flag className="h-2.5 w-2.5" />
-                              <span>False Positive</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleFeedback(finding.id, 'already_fixed')}
-                              disabled={feedbackMap[finding.id]?.submitting}
-                              className={cn(
-                                'inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-mono border transition-colors',
-                                feedbackMap[finding.id]?.type === 'already_fixed'
-                                  ? 'bg-sky-500/20 text-sky-300 border-sky-500/50 font-bold'
-                                  : 'border-border/60 text-muted-foreground hover:bg-sky-500/10 hover:text-sky-400'
-                              )}
-                              title="Mark finding as already fixed"
-                            >
-                              <CheckCircle2 className="h-2.5 w-2.5" />
-                              <span>Fixed</span>
-                            </button>
-                            {feedbackMap[finding.id]?.submitting && (
-                              <Loader2 className="h-3 w-3 animate-spin text-muted-foreground ml-1" />
-                            )}
-                            {feedbackMap[finding.id]?.error && !feedbackMap[finding.id]?.submitting && (
-                              <span className="text-[10px] text-rose-400 ml-1" role="alert">
-                                {feedbackMap[finding.id]?.error}
-                              </span>
-                            )}
-                          </div>
-                        </div>
-
-                        {/* Meta footer: Confidence, Rule ID, Location Action */}
-                        <div className="pt-1 flex items-center justify-between text-[10px] font-mono text-muted-foreground flex-wrap gap-2">
-                          <div className="flex items-center gap-2">
-                            <span>
-                              Confidence:{' '}
-                              <strong className="text-foreground capitalize">
-                                {finding.confidence || 'Medium'}
-                              </strong>
-                            </span>
-                            {finding.rule_id && (
-                              <span>
-                                Rule: <code className="text-foreground">{finding.rule_id}</code>
-                              </span>
-                            )}
-                          </div>
-
-                          {finding.source_reference && (
-                            <button
-                              type="button"
-                              onClick={() => handleSourceClick(finding.source_reference)}
-                              className="text-primary hover:underline inline-flex items-center gap-1 font-medium"
-                            >
-                              <span>Navigate to source</span>
-                              <ExternalLink className="h-2.5 w-2.5" />
-                            </button>
-                          )}
-                        </div>
-                      </div>
+                    {() => (
+                      <ReviewFindingCard
+                        finding={finding}
+                        isExpanded={expandedFindings[finding.id] ?? false}
+                        isCited={isCited}
+                        copied={copiedId === finding.id}
+                        feedback={feedbackMap[finding.id]}
+                        toggleFinding={toggleFinding}
+                        handleSourceClick={handleSourceClick}
+                        handleCopyFix={handleCopyFix}
+                        handleFeedback={handleFeedback}
+                      />
                     )}
-                  </div>
+                  </WindowedRow>
                 );
               })}
             </div>
@@ -1420,3 +1117,356 @@ export function ReviewHistoryDrawer({
     </div>
   );
 }
+
+
+const ReviewFindingCard = memo(function ReviewFindingCard({
+  finding,
+  isExpanded,
+  isCited,
+  copied,
+  feedback,
+  toggleFinding,
+  handleSourceClick,
+  handleCopyFix,
+  handleFeedback,
+}: {
+  finding: ReviewFinding;
+  isExpanded: boolean;
+  isCited: boolean;
+  copied: boolean;
+  feedback?: { type: ReviewFeedbackType; submitting?: boolean; lifecycle?: FindingLifecycleStatus; error?: string };
+  toggleFinding: (id: string) => void;
+  handleSourceClick: (source: SourceReference) => void;
+  handleCopyFix: (id: string, text: string) => void;
+  handleFeedback: (id: string, feedback: ReviewFeedbackType) => void;
+}) {
+                  const sevMeta = SEVERITY_CONFIG[finding.severity] || SEVERITY_CONFIG.MEDIUM;
+  const sourceMeta =
+    SOURCE_TYPE_CONFIG[finding.source_type] || SOURCE_TYPE_CONFIG.AI;
+
+  const hasLineRange =
+    finding.source_reference &&
+    typeof finding.source_reference.start_line === 'number';
+
+  const lifecycleStatus: FindingLifecycleStatus =
+    (feedback?.lifecycle ||
+      finding.lifecycle?.status ||
+      (finding.finding_metadata as any)?.lifecycle?.status ||
+      'NEW') as FindingLifecycleStatus;
+  const lifeMeta = LIFECYCLE_CONFIG[lifecycleStatus] || LIFECYCLE_CONFIG.NEW;
+
+  const isChangedLine =
+    finding.is_changed_line ??
+    (finding.finding_metadata as any)?.is_changed_line ??
+    finding.is_new_in_change;
+
+  const evidenceLevel =
+    finding.evidence_level ||
+    (finding.finding_metadata as any)?.evidence_level;
+
+  return (
+    <div
+      key={finding.id}
+      className={cn(
+        'rounded-xl border bg-card/60 transition-all overflow-hidden border-l-4',
+        sevMeta.borderClass,
+        isCited
+          ? 'border-cyan-500/60 ring-2 ring-cyan-500/20 shadow-md'
+          : 'border-border/80 hover:border-border'
+      )}
+    >
+      {/* Finding Header (Click to expand/collapse) */}
+      <div
+        role="button"
+        tabIndex={0}
+        onClick={() => toggleFinding(finding.id)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            toggleFinding(finding.id);
+          }
+        }}
+        className="p-3 cursor-pointer select-none space-y-2 hover:bg-muted/10 transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+      >
+        <div className="flex items-start justify-between gap-2">
+          <div className="flex items-center gap-1.5 flex-wrap">
+            {/* Severity Badge */}
+            <span
+              className={cn(
+                'px-2 py-0.5 rounded text-[10px] font-bold uppercase border tracking-wider flex items-center gap-1',
+                sevMeta.badgeClass
+              )}
+            >
+              <sevMeta.icon className="h-3 w-3" />
+              <span>{sevMeta.label}</span>
+            </span>
+
+            {/* Category Badge */}
+            <span
+              className={cn(
+                'px-2 py-0.5 rounded text-[10px] font-mono border capitalize',
+                CATEGORY_COLORS[finding.category] ||
+                  'bg-muted/40 border-border text-foreground'
+              )}
+            >
+              {CATEGORY_NAMES[finding.category] || finding.category}
+            </span>
+
+            {/* Source Type Badge */}
+            <span
+              className={cn(
+                'px-1.5 py-0.5 rounded text-[10px] font-mono border flex items-center gap-1',
+                sourceMeta.className
+              )}
+              title={sourceMeta.description}
+            >
+              <sourceMeta.icon className="h-3 w-3" />
+              <span>{sourceMeta.label}</span>
+            </span>
+
+            {/* Lifecycle Status Badge */}
+            <span
+              className={cn(
+                'px-1.5 py-0.5 rounded text-[9px] font-mono border',
+                lifeMeta.badgeClass
+              )}
+            >
+              {lifeMeta.label}
+            </span>
+
+            {/* Changed Line vs Platform Only Badge */}
+            {isChangedLine ? (
+              <span className="px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/30 text-[9px] font-mono font-medium">
+                Changed Line
+              </span>
+            ) : (
+              <span className="px-1.5 py-0.5 rounded bg-muted/40 text-muted-foreground border border-border/50 text-[9px] font-mono">
+                Platform Only
+              </span>
+            )}
+
+            {/* Evidence Level Badge */}
+            {evidenceLevel && (
+              <span className="px-1.5 py-0.5 rounded bg-cyan-500/10 text-cyan-300 border border-cyan-500/30 text-[9px] font-mono font-medium">
+                {evidenceLevel}
+              </span>
+            )}
+
+            {/* Uncertainty indicator */}
+            {finding.is_uncertain && (
+              <span className="px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-300 border border-amber-500/30 text-[9px] font-mono flex items-center gap-0.5">
+                <HelpCircle className="h-2.5 w-2.5" />
+                <span>Uncertain</span>
+              </span>
+            )}
+          </div>
+
+          <div className="flex items-center gap-1 shrink-0 text-muted-foreground">
+            {isExpanded ? (
+              <ChevronUp className="h-4 w-4" />
+            ) : (
+              <ChevronDown className="h-4 w-4" />
+            )}
+          </div>
+        </div>
+
+        <h4 className="text-xs font-semibold text-foreground leading-snug">
+          {finding.title}
+        </h4>
+
+        {/* Source Reference Quick Button */}
+        {finding.source_reference && (
+          <div className="flex items-center gap-1 text-[11px] font-mono text-muted-foreground pt-0.5">
+            <Code2 className="h-3 w-3 text-primary shrink-0" />
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                handleSourceClick(finding.source_reference);
+              }}
+              className="text-primary hover:underline font-medium truncate max-w-[280px] text-left inline-flex items-center gap-1"
+              title={`Navigate to ${finding.source_reference.file_path}`}
+            >
+              <span>{finding.source_reference.file_path}</span>
+              {hasLineRange && (
+                <span className="text-foreground">
+                  :L{finding.source_reference.start_line}
+                  {finding.source_reference.end_line &&
+                  finding.source_reference.end_line !==
+                    finding.source_reference.start_line
+                    ? `–L${finding.source_reference.end_line}`
+                    : ''}
+                </span>
+              )}
+              <ExternalLink className="h-2.5 w-2.5 opacity-60 ml-0.5" />
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Finding Body (Collapsible) */}
+      {isExpanded && (
+        <div className="p-3 pt-0 border-t border-border/50 space-y-3 bg-muted/5 text-xs">
+          {/* Description */}
+          <div className="space-y-1 pt-2">
+            <span className="text-[10px] uppercase font-bold text-muted-foreground tracking-wider font-mono">
+              Description:
+            </span>
+            <p className="text-foreground/90 leading-relaxed font-sans text-xs">
+              {finding.description}
+            </p>
+          </div>
+
+          {/* Evidence Snippet */}
+          {finding.evidence && (
+            <div className="space-y-1">
+              <span className="text-[10px] uppercase font-bold text-muted-foreground tracking-wider font-mono">
+                Supporting Evidence:
+              </span>
+              <pre className="p-2.5 rounded-lg bg-background/90 border border-border/70 font-mono text-[11px] text-foreground overflow-x-auto whitespace-pre leading-relaxed">
+                {finding.evidence}
+              </pre>
+            </div>
+          )}
+
+          {/* Suggested Fix / Remediation */}
+          {finding.suggested_fix && (
+            <div className="space-y-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/5 p-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10px] uppercase font-bold text-emerald-400 tracking-wider font-mono flex items-center gap-1">
+                  <Sparkles className="h-3 w-3" />
+                  Suggested Remediation:
+                </span>
+                <button
+                  type="button"
+                  onClick={() => handleCopyFix(finding.id, finding.suggested_fix!)}
+                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono border border-emerald-500/40 text-emerald-400 hover:bg-emerald-500/20 transition-colors shadow-2xs"
+                >
+                  {copied ? (
+                    <>
+                      <Check className="h-3 w-3" />
+                      <span>Copied</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-3 w-3" />
+                      <span>Copy Fix</span>
+                    </>
+                  )}
+                </button>
+              </div>
+              <pre className="p-2 rounded bg-background/80 border border-emerald-500/20 font-mono text-[11px] text-foreground overflow-x-auto whitespace-pre leading-relaxed">
+                {finding.suggested_fix}
+              </pre>
+            </div>
+          )}
+
+          {/* Developer Feedback Action Toolbar */}
+          <div className="flex items-center gap-2 pt-2 border-t border-border/40 flex-wrap">
+            <span className="text-[10px] uppercase font-bold text-muted-foreground tracking-wider font-mono">
+              Feedback:
+            </span>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => handleFeedback(finding.id, 'useful')}
+                disabled={feedback?.submitting}
+                className={cn(
+                  'inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-mono border transition-colors',
+                  feedback?.type === 'useful'
+                    ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/50 font-bold'
+                    : 'border-border/60 text-muted-foreground hover:bg-emerald-500/10 hover:text-emerald-400'
+                )}
+                title="Mark finding as useful"
+              >
+                <ThumbsUp className="h-2.5 w-2.5" />
+                <span>Useful</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleFeedback(finding.id, 'not_useful')}
+                disabled={feedback?.submitting}
+                className={cn(
+                  'inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-mono border transition-colors',
+                  feedback?.type === 'not_useful'
+                    ? 'bg-amber-500/20 text-amber-300 border-amber-500/50 font-bold'
+                    : 'border-border/60 text-muted-foreground hover:bg-amber-500/10 hover:text-amber-400'
+                )}
+                title="Mark finding as not useful"
+              >
+                <ThumbsDown className="h-2.5 w-2.5" />
+                <span>Not Useful</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleFeedback(finding.id, 'false_positive')}
+                disabled={feedback?.submitting}
+                className={cn(
+                  'inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-mono border transition-colors',
+                  feedback?.type === 'false_positive'
+                    ? 'bg-rose-500/20 text-rose-300 border-rose-500/50 font-bold'
+                    : 'border-border/60 text-muted-foreground hover:bg-rose-500/10 hover:text-rose-400'
+                )}
+                title="Flag finding as false positive"
+              >
+                <Flag className="h-2.5 w-2.5" />
+                <span>False Positive</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleFeedback(finding.id, 'already_fixed')}
+                disabled={feedback?.submitting}
+                className={cn(
+                  'inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-mono border transition-colors',
+                  feedback?.type === 'already_fixed'
+                    ? 'bg-sky-500/20 text-sky-300 border-sky-500/50 font-bold'
+                    : 'border-border/60 text-muted-foreground hover:bg-sky-500/10 hover:text-sky-400'
+                )}
+                title="Mark finding as already fixed"
+              >
+                <CheckCircle2 className="h-2.5 w-2.5" />
+                <span>Fixed</span>
+              </button>
+              {feedback?.submitting && (
+                <Loader2 className="h-3 w-3 animate-spin text-muted-foreground ml-1" />
+              )}
+              {feedback?.error && !feedback?.submitting && (
+                <span className="text-[10px] text-rose-400 ml-1" role="alert">
+                  {feedback?.error}
+                </span>
+              )}
+            </div>
+          </div>
+
+          {/* Meta footer: Confidence, Rule ID, Location Action */}
+          <div className="pt-1 flex items-center justify-between text-[10px] font-mono text-muted-foreground flex-wrap gap-2">
+            <div className="flex items-center gap-2">
+              <span>
+                Confidence:{' '}
+                <strong className="text-foreground capitalize">
+                  {finding.confidence || 'Medium'}
+                </strong>
+              </span>
+              {finding.rule_id && (
+                <span>
+                  Rule: <code className="text-foreground">{finding.rule_id}</code>
+                </span>
+              )}
+            </div>
+
+            {finding.source_reference && (
+              <button
+                type="button"
+                onClick={() => handleSourceClick(finding.source_reference)}
+                className="text-primary hover:underline inline-flex items-center gap-1 font-medium"
+              >
+                <span>Navigate to source</span>
+                <ExternalLink className="h-2.5 w-2.5" />
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+});

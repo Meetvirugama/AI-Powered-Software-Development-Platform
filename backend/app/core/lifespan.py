@@ -633,7 +633,31 @@ async def lifespan(app: FastAPI):
     if settings.is_production:
         validate_runtime_credentials(settings)
 
-    # Initialize components independently
+    # Initialize OpenTelemetry & Observability (F31 - Issue #212)
+    try:
+        from app.observability import (
+            setup_telemetry,
+            instrument_httpx,
+            instrument_sqlalchemy,
+            instrument_redis,
+            get_langfuse_adapter,
+        )
+
+        telemetry_mgr = setup_telemetry(settings)
+        if telemetry_mgr.is_initialized:
+            instrument_httpx()
+            from app.core.database import engine
+
+            instrument_sqlalchemy(engine)
+            try:
+                instrument_redis()
+            except Exception as exc:
+                logger.debug("Redis instrumentation skipped: %s", exc)
+        get_langfuse_adapter(settings)
+    except Exception as obs_exc:
+        logger.warning("observability_startup_warning", extra={"error": str(obs_exc)})
+
+    # Construct outbound clients after HTTPX instrumentation is installed.
     init_llm_gateway(app)
     init_rag_pipeline(app)
     init_intelligence_services(app)
@@ -655,32 +679,6 @@ async def lifespan(app: FastAPI):
         configure_sse_broker(redis_client=sse_redis, loop=asyncio.get_running_loop())
     except Exception as sse_exc:
         logger.debug("sse_broker_init_skipped: %s", sse_exc)
-
-    # Initialize OpenTelemetry & Observability (F31 - Issue #212)
-    try:
-        from app.observability import (
-            setup_telemetry,
-            instrument_fastapi,
-            instrument_httpx,
-            instrument_sqlalchemy,
-            instrument_redis,
-            get_langfuse_adapter,
-        )
-
-        telemetry_mgr = setup_telemetry(settings)
-        if telemetry_mgr.is_initialized:
-            instrument_fastapi(app)
-            instrument_httpx()
-            from app.core.database import engine
-
-            instrument_sqlalchemy(engine)
-            try:
-                instrument_redis()
-            except Exception as exc:
-                logger.debug("Redis instrumentation skipped: %s", exc)
-        get_langfuse_adapter(settings)
-    except Exception as obs_exc:
-        logger.warning("observability_startup_warning", extra={"error": str(obs_exc)})
 
     # ── Reconcile Stale Sync Jobs & Interrupted Week 3 Tasks in Background ───
     reconciliation_task = None

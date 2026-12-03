@@ -1,4 +1,4 @@
-import { useState, useMemo } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ShieldAlert,
   AlertTriangle,
@@ -23,8 +23,10 @@ import {
 } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import { FindingsExportButtons } from './FindingsExportButtons';
+import { WindowedRow } from '../shared/WindowedRow';
 import type {
   BugDetectionResponse,
+  BugFinding,
   FindingSeverity,
   FindingSourceType,
   SourceReference,
@@ -236,8 +238,10 @@ export function BugScannerView({
   const [selectedFile, setSelectedFile] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [copiedFindingId, setCopiedFindingId] = useState<string | null>(null);
+  const copyTimeoutRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(copyTimeoutRef.current), []);
 
-  const handleCopyIssueMarkdown = (f: any) => {
+  const handleCopyIssueMarkdown = useCallback((f: BugFinding) => {
     const lines = [
       `## Bug: ${f.title}`,
       `**Severity:** ${f.severity} | **Priority Score:** ${f.priority_score ?? 'N/A'}/100`,
@@ -260,8 +264,9 @@ export function BugScannerView({
     }
     navigator.clipboard.writeText(lines.join('\n'));
     setCopiedFindingId(f.id);
-    setTimeout(() => setCopiedFindingId(null), 2500);
-  };
+    clearTimeout(copyTimeoutRef.current);
+    copyTimeoutRef.current = setTimeout(() => setCopiedFindingId(null), 2500);
+  }, []);
   const [expandedFindings, setExpandedFindings] = useState<Record<string, boolean>>(() => {
     // Default open first 3 findings
     const initial: Record<string, boolean> = {};
@@ -336,12 +341,12 @@ export function BugScannerView({
     });
   }, [findings, selectedSeverity, selectedCategory, selectedFile, searchQuery]);
 
-  function toggleExpand(id: string) {
+  const toggleExpand = useCallback((id: string) => {
     setExpandedFindings((prev) => ({
       ...prev,
       [id]: !prev[id],
     }));
-  }
+  }, []);
 
   function handleResetFilters() {
     setSelectedSeverity('ALL');
@@ -749,309 +754,32 @@ export function BugScannerView({
               </button>
             </div>
           ) : (
-            filteredFindings.map((finding) => {
-              const sevCfg = SEVERITY_CONFIG[finding.severity] || SEVERITY_CONFIG.LOW;
-              const originCfg = SOURCE_TYPE_CONFIG[finding.source_type] || SOURCE_TYPE_CONFIG.AI;
-              const isExpanded = Boolean(expandedFindings[finding.id]);
-              const SevIcon = sevCfg.icon;
-              const OriginIcon = originCfg.icon;
-
-              const hasLines =
-                typeof finding.source_reference?.start_line === 'number' &&
-                typeof finding.source_reference?.end_line === 'number';
-
-              const isCitedActive =
-                Boolean(activeSourceReference) &&
-                activeSourceReference?.file_path === finding.source_reference?.file_path &&
-                activeSourceReference?.start_line === finding.source_reference?.start_line;
-
+            filteredFindings.map((finding, index) => {
+              const isCitedActive = Boolean(
+                activeSourceReference &&
+                activeSourceReference.file_path === finding.source_reference?.file_path &&
+                activeSourceReference.start_line === finding.source_reference?.start_line
+              );
               return (
-                <div
+                <WindowedRow
                   key={finding.id}
-                  className={cn(
-                    'rounded-xl border bg-card/60 backdrop-blur-xs transition-all overflow-hidden shadow-xs border-l-4',
-                    sevCfg.borderClass,
-                    isCitedActive
-                      ? 'border-cyan-400 ring-2 ring-cyan-500/30'
-                      : 'border-border/80 hover:border-border'
-                  )}
+                  enabled={filteredFindings.length > 50}
+                  estimatedHeight={148}
+                  initiallyVisible={index < 8}
+                  keepMounted={Boolean(expandedFindings[finding.id] || isCitedActive)}
                 >
-                  {/* Card Header (Clickable to toggle expand) */}
-                  <div
-                    onClick={() => toggleExpand(finding.id)}
-                    className="p-3 cursor-pointer hover:bg-muted/15 transition-colors space-y-2"
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="flex items-center gap-1.5 flex-wrap min-w-0">
-                        {/* Severity Badge */}
-                        <span
-                          className={cn(
-                            'inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-bold font-mono uppercase tracking-wider',
-                            sevCfg.badgeClass
-                          )}
-                        >
-                          <SevIcon className="h-3 w-3" />
-                          <span>{finding.severity}</span>
-                        </span>
-
-                        {/* Origin Badge */}
-                        <span
-                          className={cn(
-                            'inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-mono',
-                            originCfg.className
-                          )}
-                          title={originCfg.description}
-                        >
-                          <OriginIcon className="h-3 w-3" />
-                          <span>
-                            {originCfg.label}
-                            {engineLabel(finding.provenance) ? ` · ${engineLabel(finding.provenance)}` : ''}
-                          </span>
-                        </span>
-
-                        {/* Rule ID Tag (if available) */}
-                        {finding.rule_id && (
-                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-muted/40 border border-border/50 text-[10px] font-mono text-muted-foreground">
-                            <span>#{finding.rule_id}</span>
-                          </span>
-                        )}
-
-                        {/* Priority Score Badge */}
-                        {typeof finding.priority_score === 'number' && (
-                          <span
-                            className={cn(
-                              'inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border text-[10px] font-bold font-mono tracking-tight',
-                              finding.priority_score >= 80
-                                ? 'bg-rose-500/15 text-rose-300 border-rose-500/30'
-                                : finding.priority_score >= 60
-                                ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
-                                : 'bg-blue-500/15 text-blue-300 border-blue-500/30'
-                            )}
-                            title={`Calculated Priority Score: ${finding.priority_score}/100 (Formula: 0.35S + 0.25R + 0.20E + 0.10B + 0.10C)`}
-                          >
-                            <span>P:{finding.priority_score}</span>
-                          </span>
-                        )}
-
-                        {/* Evidence Level Badge */}
-                        {finding.evidence_level && EVIDENCE_LEVEL_CONFIG[finding.evidence_level] && (
-                          <span
-                            className={cn(
-                              'inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border text-[10px] font-mono font-medium',
-                              EVIDENCE_LEVEL_CONFIG[finding.evidence_level].className
-                            )}
-                            title={EVIDENCE_LEVEL_CONFIG[finding.evidence_level].description}
-                          >
-                            {(() => {
-                              const EvIcon = EVIDENCE_LEVEL_CONFIG[finding.evidence_level].icon;
-                              return <EvIcon className="h-3 w-3" />;
-                            })()}
-                            <span>{EVIDENCE_LEVEL_CONFIG[finding.evidence_level].label}</span>
-                          </span>
-                        )}
-
-                        {/* Category */}
-                        <span className="text-[10px] text-muted-foreground font-mono bg-muted/20 px-1.5 py-0.5 rounded border border-border/40">
-                          {formatCategory(finding.category)}
-                        </span>
-
-                        {/* Uncertainty Badge */}
-                        {finding.is_uncertain && (
-                          <span
-                            className="inline-flex items-center gap-0.5 text-[9px] font-mono px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-400 border border-amber-500/25"
-                            title="Conclusion is uncertain; runtime verification recommended."
-                          >
-                            <HelpCircle className="h-2.5 w-2.5" />
-                            <span>Uncertain</span>
-                          </span>
-                        )}
-                      </div>
-
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          toggleExpand(finding.id);
-                        }}
-                        className="text-muted-foreground hover:text-foreground p-0.5 shrink-0"
-                        aria-label={isExpanded ? 'Collapse finding' : 'Expand finding'}
-                      >
-                        {isExpanded ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
-                      </button>
-                    </div>
-
-                    {/* Title */}
-                    <h4 className="text-xs font-semibold text-foreground tracking-tight leading-snug">
-                      {finding.title}
-                    </h4>
-
-                    {/* Source Reference & Line Range Navigation */}
-                    {finding.source_reference?.file_path && (
-                      <div className="flex items-center justify-between gap-2 pt-1 border-t border-border/40 text-[11px] font-mono">
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            if (finding.source_reference && onSelectSourceReference) {
-                              onSelectSourceReference(finding.source_reference);
-                            }
-                          }}
-                          className={cn(
-                            'inline-flex items-center gap-1.5 text-left text-[11px] font-mono transition-colors rounded hover:underline cursor-pointer truncate max-w-full',
-                            hasLines ? 'text-primary hover:text-primary/90' : 'text-muted-foreground'
-                          )}
-                          title={
-                            hasLines
-                              ? `Navigate to ${finding.source_reference.file_path}: Lines ${finding.source_reference.start_line}-${finding.source_reference.end_line}`
-                              : `Source file: ${finding.source_reference.file_path}`
-                          }
-                        >
-                          <FileCode className="h-3 w-3 shrink-0" />
-                          <span className="truncate">{finding.source_reference.file_path}</span>
-                          {hasLines && (
-                            <span className="text-[10px] px-1 py-0.2 rounded bg-primary/10 border border-primary/20 shrink-0">
-                              L{finding.source_reference.start_line}–{finding.source_reference.end_line}
-                            </span>
-                          )}
-                        </button>
-
-                        {finding.confidence && (
-                          <span className="text-[10px] text-muted-foreground font-mono shrink-0 hidden sm:inline">
-                            Confidence:{' '}
-                            <span className="text-foreground capitalize">{finding.confidence}</span>
-                          </span>
-                        )}
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Card Body (Expanded Details) */}
-                  {isExpanded && (
-                    <div className="px-3.5 pb-3.5 pt-1 space-y-3 text-xs border-t border-border/50 bg-background/40">
-                      {/* Description */}
-                      <div className="space-y-1">
-                        <span className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider font-mono">
-                          Description & Impact:
-                        </span>
-                        <p className="text-xs text-foreground/90 leading-relaxed font-sans">
-                          {finding.description}
-                        </p>
-                      </div>
-
-                      {/* Code Evidence */}
-                      {finding.evidence && (
-                        <div className="space-y-1">
-                          <span className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider font-mono">
-                            Supporting Evidence:
-                          </span>
-                          <div className="rounded-lg bg-black/40 border border-border/70 p-2.5 font-mono text-[11px] overflow-x-auto text-amber-300 whitespace-pre leading-relaxed select-text">
-                            {finding.evidence}
-                          </div>
-                        </div>
-                      )}
-
-                      {/* Suggested Fix / Remediation */}
-                      {finding.suggested_fix ? (
-                        <div className="space-y-1">
-                          <div className="flex items-center justify-between">
-                            <span className="text-[10px] font-semibold text-emerald-400 uppercase tracking-wider font-mono flex items-center gap-1">
-                              <CheckCircle2 className="h-3 w-3" />
-                              Suggested Remediation:
-                            </span>
-                            <span className="text-[9px] text-muted-foreground font-mono italic">
-                              Review before applying
-                            </span>
-                          </div>
-                          <div className="rounded-lg bg-emerald-950/25 border border-emerald-500/30 p-2.5 font-mono text-[11px] overflow-x-auto text-emerald-300 whitespace-pre leading-relaxed select-text">
-                            {finding.suggested_fix}
-                          </div>
-                        </div>
-                      ) : (
-                        <p className="text-[10px] text-muted-foreground/80 italic font-mono">
-                          Remediation: No automated fix suggested. Manual code refactoring recommended.
-                        </p>
-                      )}
-
-                      {/* Uncertainty Note */}
-                      {finding.is_uncertain && (
-                        <div className="rounded-lg bg-amber-500/10 border border-amber-500/25 p-2 text-[11px] text-amber-300 flex items-start gap-1.5">
-                          <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5 text-amber-400" />
-                          <span>
-                            This finding was identified based on pattern heuristics. Confirm whether surrounding runtime preconditions or framework guards mitigate this defect.
-                          </span>
-                        </div>
-                      )}
-
-                      {/* Cross-File Dependency & Data Flow Trace */}
-                      {finding.dependency_trace && finding.dependency_trace.length > 0 && (
-                        <div className="space-y-1.5">
-                          <span className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider font-mono flex items-center gap-1">
-                            <GitBranch className="h-3 w-3 text-cyan-400" />
-                            Cross-File Dependency & Data Flow Trace:
-                          </span>
-                          <div className="flex flex-wrap items-center gap-1.5 p-2 rounded-lg bg-black/30 border border-border/60 text-[11px] font-mono">
-                            {finding.dependency_trace.map((step, idx) => (
-                              <span key={idx} className="inline-flex items-center gap-1.5">
-                                <span className="px-2 py-0.5 rounded bg-cyan-950/40 text-cyan-300 border border-cyan-500/30">
-                                  {step}
-                                </span>
-                                {idx < (finding.dependency_trace?.length ?? 0) - 1 && (
-                                  <ArrowRight className="h-3 w-3 text-muted-foreground/60 shrink-0" />
-                                )}
-                              </span>
-                            ))}
-                          </div>
-                        </div>
-                      )}
-
-                      {/* Counterevidence & Protective Guards Inspected */}
-                      {finding.counterevidence && finding.counterevidence.length > 0 && (
-                        <div className="space-y-1">
-                          <span className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider font-mono flex items-center gap-1">
-                            <ShieldCheck className="h-3 w-3 text-emerald-400" />
-                            Counterevidence & Protective Guards Inspected:
-                          </span>
-                          <div className="rounded-lg bg-muted/20 border border-border/60 p-2 space-y-1 text-[11px] font-mono">
-                            {finding.counterevidence.map((ce, idx) => (
-                              <div key={idx} className="flex items-start gap-1.5 text-muted-foreground">
-                                <Check className="h-3 w-3 text-emerald-400 shrink-0 mt-0.5" />
-                                <span>{ce}</span>
-                              </div>
-                            ))}
-                          </div>
-                        </div>
-                      )}
-
-                      {/* Footer Action: Copy GitHub Issue Markdown */}
-                      <div className="flex items-center justify-between pt-2 border-t border-border/40">
-                        <span className="text-[10px] text-muted-foreground font-mono">
-                          Reproduction: <span className="text-foreground">{finding.reproduction_status || 'NOT_TESTED'}</span>
-                        </span>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleCopyIssueMarkdown(finding);
-                          }}
-                          className="inline-flex items-center gap-1 px-2 py-1 rounded bg-muted/40 hover:bg-muted text-[11px] font-mono text-foreground/80 hover:text-foreground transition-colors border border-border/50"
-                          title="Copy formatted markdown for GitHub Issue"
-                        >
-                          {copiedFindingId === finding.id ? (
-                            <>
-                              <Check className="h-3 w-3 text-emerald-400" />
-                              <span className="text-emerald-400">Copied to clipboard</span>
-                            </>
-                          ) : (
-                            <>
-                              <Copy className="h-3 w-3 text-muted-foreground" />
-                              <span>Copy as GitHub Issue</span>
-                            </>
-                          )}
-                        </button>
-                      </div>
-                    </div>
+                  {() => (
+                    <BugFindingCard
+                      finding={finding}
+                      isExpanded={Boolean(expandedFindings[finding.id])}
+                      isCitedActive={isCitedActive}
+                      copied={copiedFindingId === finding.id}
+                      toggleExpand={toggleExpand}
+                      handleCopyIssueMarkdown={handleCopyIssueMarkdown}
+                      onSelectSourceReference={onSelectSourceReference}
+                    />
                   )}
-                </div>
+                </WindowedRow>
               );
             })
           )}
@@ -1060,3 +788,321 @@ export function BugScannerView({
     </div>
   );
 }
+
+
+const BugFindingCard = memo(function BugFindingCard({
+  finding,
+  isExpanded,
+  isCitedActive,
+  copied,
+  toggleExpand,
+  handleCopyIssueMarkdown,
+  onSelectSourceReference,
+}: {
+  finding: BugFinding;
+  isExpanded: boolean;
+  isCitedActive: boolean;
+  copied: boolean;
+  toggleExpand: (id: string) => void;
+  handleCopyIssueMarkdown: (finding: BugFinding) => void;
+  onSelectSourceReference?: (source: SourceReference) => void;
+}) {
+  const sevCfg = SEVERITY_CONFIG[finding.severity] || SEVERITY_CONFIG.LOW;
+  const originCfg = SOURCE_TYPE_CONFIG[finding.source_type] || SOURCE_TYPE_CONFIG.AI;
+                const SevIcon = sevCfg.icon;
+  const OriginIcon = originCfg.icon;
+
+  const hasLines =
+    typeof finding.source_reference?.start_line === 'number' &&
+    typeof finding.source_reference?.end_line === 'number';
+
+
+  return (
+    <div
+      key={finding.id}
+      className={cn(
+        'rounded-xl border bg-card/60 backdrop-blur-xs transition-all overflow-hidden shadow-xs border-l-4',
+        sevCfg.borderClass,
+        isCitedActive
+          ? 'border-cyan-400 ring-2 ring-cyan-500/30'
+          : 'border-border/80 hover:border-border'
+      )}
+    >
+      {/* Card Header (Clickable to toggle expand) */}
+      <div
+        onClick={() => toggleExpand(finding.id)}
+        className="p-3 cursor-pointer hover:bg-muted/15 transition-colors space-y-2"
+      >
+        <div className="flex items-start justify-between gap-2">
+          <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+            {/* Severity Badge */}
+            <span
+              className={cn(
+                'inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-bold font-mono uppercase tracking-wider',
+                sevCfg.badgeClass
+              )}
+            >
+              <SevIcon className="h-3 w-3" />
+              <span>{finding.severity}</span>
+            </span>
+
+            {/* Origin Badge */}
+            <span
+              className={cn(
+                'inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-mono',
+                originCfg.className
+              )}
+              title={originCfg.description}
+            >
+              <OriginIcon className="h-3 w-3" />
+              <span>
+                {originCfg.label}
+                {engineLabel(finding.provenance) ? ` · ${engineLabel(finding.provenance)}` : ''}
+              </span>
+            </span>
+
+            {/* Rule ID Tag (if available) */}
+            {finding.rule_id && (
+              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-muted/40 border border-border/50 text-[10px] font-mono text-muted-foreground">
+                <span>#{finding.rule_id}</span>
+              </span>
+            )}
+
+            {/* Priority Score Badge */}
+            {typeof finding.priority_score === 'number' && (
+              <span
+                className={cn(
+                  'inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border text-[10px] font-bold font-mono tracking-tight',
+                  finding.priority_score >= 80
+                    ? 'bg-rose-500/15 text-rose-300 border-rose-500/30'
+                    : finding.priority_score >= 60
+                    ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                    : 'bg-blue-500/15 text-blue-300 border-blue-500/30'
+                )}
+                title={`Calculated Priority Score: ${finding.priority_score}/100 (Formula: 0.35S + 0.25R + 0.20E + 0.10B + 0.10C)`}
+              >
+                <span>P:{finding.priority_score}</span>
+              </span>
+            )}
+
+            {/* Evidence Level Badge */}
+            {finding.evidence_level && EVIDENCE_LEVEL_CONFIG[finding.evidence_level] && (
+              <span
+                className={cn(
+                  'inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border text-[10px] font-mono font-medium',
+                  EVIDENCE_LEVEL_CONFIG[finding.evidence_level].className
+                )}
+                title={EVIDENCE_LEVEL_CONFIG[finding.evidence_level].description}
+              >
+                {(() => {
+                  const EvIcon = EVIDENCE_LEVEL_CONFIG[finding.evidence_level].icon;
+                  return <EvIcon className="h-3 w-3" />;
+                })()}
+                <span>{EVIDENCE_LEVEL_CONFIG[finding.evidence_level].label}</span>
+              </span>
+            )}
+
+            {/* Category */}
+            <span className="text-[10px] text-muted-foreground font-mono bg-muted/20 px-1.5 py-0.5 rounded border border-border/40">
+              {formatCategory(finding.category)}
+            </span>
+
+            {/* Uncertainty Badge */}
+            {finding.is_uncertain && (
+              <span
+                className="inline-flex items-center gap-0.5 text-[9px] font-mono px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-400 border border-amber-500/25"
+                title="Conclusion is uncertain; runtime verification recommended."
+              >
+                <HelpCircle className="h-2.5 w-2.5" />
+                <span>Uncertain</span>
+              </span>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              toggleExpand(finding.id);
+            }}
+            className="text-muted-foreground hover:text-foreground p-0.5 shrink-0"
+            aria-label={isExpanded ? 'Collapse finding' : 'Expand finding'}
+          >
+            {isExpanded ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
+          </button>
+        </div>
+
+        {/* Title */}
+        <h4 className="text-xs font-semibold text-foreground tracking-tight leading-snug">
+          {finding.title}
+        </h4>
+
+        {/* Source Reference & Line Range Navigation */}
+        {finding.source_reference?.file_path && (
+          <div className="flex items-center justify-between gap-2 pt-1 border-t border-border/40 text-[11px] font-mono">
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                if (finding.source_reference && onSelectSourceReference) {
+                  onSelectSourceReference(finding.source_reference);
+                }
+              }}
+              className={cn(
+                'inline-flex items-center gap-1.5 text-left text-[11px] font-mono transition-colors rounded hover:underline cursor-pointer truncate max-w-full',
+                hasLines ? 'text-primary hover:text-primary/90' : 'text-muted-foreground'
+              )}
+              title={
+                hasLines
+                  ? `Navigate to ${finding.source_reference.file_path}: Lines ${finding.source_reference.start_line}-${finding.source_reference.end_line}`
+                  : `Source file: ${finding.source_reference.file_path}`
+              }
+            >
+              <FileCode className="h-3 w-3 shrink-0" />
+              <span className="truncate">{finding.source_reference.file_path}</span>
+              {hasLines && (
+                <span className="text-[10px] px-1 py-0.2 rounded bg-primary/10 border border-primary/20 shrink-0">
+                  L{finding.source_reference.start_line}–{finding.source_reference.end_line}
+                </span>
+              )}
+            </button>
+
+            {finding.confidence && (
+              <span className="text-[10px] text-muted-foreground font-mono shrink-0 hidden sm:inline">
+                Confidence:{' '}
+                <span className="text-foreground capitalize">{finding.confidence}</span>
+              </span>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Card Body (Expanded Details) */}
+      {isExpanded && (
+        <div className="px-3.5 pb-3.5 pt-1 space-y-3 text-xs border-t border-border/50 bg-background/40">
+          {/* Description */}
+          <div className="space-y-1">
+            <span className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider font-mono">
+              Description & Impact:
+            </span>
+            <p className="text-xs text-foreground/90 leading-relaxed font-sans">
+              {finding.description}
+            </p>
+          </div>
+
+          {/* Code Evidence */}
+          {finding.evidence && (
+            <div className="space-y-1">
+              <span className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider font-mono">
+                Supporting Evidence:
+              </span>
+              <div className="rounded-lg bg-black/40 border border-border/70 p-2.5 font-mono text-[11px] overflow-x-auto text-amber-300 whitespace-pre leading-relaxed select-text">
+                {finding.evidence}
+              </div>
+            </div>
+          )}
+
+          {/* Suggested Fix / Remediation */}
+          {finding.suggested_fix ? (
+            <div className="space-y-1">
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] font-semibold text-emerald-400 uppercase tracking-wider font-mono flex items-center gap-1">
+                  <CheckCircle2 className="h-3 w-3" />
+                  Suggested Remediation:
+                </span>
+                <span className="text-[9px] text-muted-foreground font-mono italic">
+                  Review before applying
+                </span>
+              </div>
+              <div className="rounded-lg bg-emerald-950/25 border border-emerald-500/30 p-2.5 font-mono text-[11px] overflow-x-auto text-emerald-300 whitespace-pre leading-relaxed select-text">
+                {finding.suggested_fix}
+              </div>
+            </div>
+          ) : (
+            <p className="text-[10px] text-muted-foreground/80 italic font-mono">
+              Remediation: No automated fix suggested. Manual code refactoring recommended.
+            </p>
+          )}
+
+          {/* Uncertainty Note */}
+          {finding.is_uncertain && (
+            <div className="rounded-lg bg-amber-500/10 border border-amber-500/25 p-2 text-[11px] text-amber-300 flex items-start gap-1.5">
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5 text-amber-400" />
+              <span>
+                This finding was identified based on pattern heuristics. Confirm whether surrounding runtime preconditions or framework guards mitigate this defect.
+              </span>
+            </div>
+          )}
+
+          {/* Cross-File Dependency & Data Flow Trace */}
+          {finding.dependency_trace && finding.dependency_trace.length > 0 && (
+            <div className="space-y-1.5">
+              <span className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider font-mono flex items-center gap-1">
+                <GitBranch className="h-3 w-3 text-cyan-400" />
+                Cross-File Dependency & Data Flow Trace:
+              </span>
+              <div className="flex flex-wrap items-center gap-1.5 p-2 rounded-lg bg-black/30 border border-border/60 text-[11px] font-mono">
+                {finding.dependency_trace.map((step, idx) => (
+                  <span key={idx} className="inline-flex items-center gap-1.5">
+                    <span className="px-2 py-0.5 rounded bg-cyan-950/40 text-cyan-300 border border-cyan-500/30">
+                      {step}
+                    </span>
+                    {idx < (finding.dependency_trace?.length ?? 0) - 1 && (
+                      <ArrowRight className="h-3 w-3 text-muted-foreground/60 shrink-0" />
+                    )}
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Counterevidence & Protective Guards Inspected */}
+          {finding.counterevidence && finding.counterevidence.length > 0 && (
+            <div className="space-y-1">
+              <span className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider font-mono flex items-center gap-1">
+                <ShieldCheck className="h-3 w-3 text-emerald-400" />
+                Counterevidence & Protective Guards Inspected:
+              </span>
+              <div className="rounded-lg bg-muted/20 border border-border/60 p-2 space-y-1 text-[11px] font-mono">
+                {finding.counterevidence.map((ce, idx) => (
+                  <div key={idx} className="flex items-start gap-1.5 text-muted-foreground">
+                    <Check className="h-3 w-3 text-emerald-400 shrink-0 mt-0.5" />
+                    <span>{ce}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Footer Action: Copy GitHub Issue Markdown */}
+          <div className="flex items-center justify-between pt-2 border-t border-border/40">
+            <span className="text-[10px] text-muted-foreground font-mono">
+              Reproduction: <span className="text-foreground">{finding.reproduction_status || 'NOT_TESTED'}</span>
+            </span>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                handleCopyIssueMarkdown(finding);
+              }}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-muted/40 hover:bg-muted text-[11px] font-mono text-foreground/80 hover:text-foreground transition-colors border border-border/50"
+              title="Copy formatted markdown for GitHub Issue"
+            >
+              {copied ? (
+                <>
+                  <Check className="h-3 w-3 text-emerald-400" />
+                  <span className="text-emerald-400">Copied to clipboard</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="h-3 w-3 text-muted-foreground" />
+                  <span>Copy as GitHub Issue</span>
+                </>
+              )}
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+});

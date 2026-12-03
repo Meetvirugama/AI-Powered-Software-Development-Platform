@@ -10,6 +10,7 @@ from .provider import LLMProvider
 from .schemas import (
     LLMAuthenticationError,
     LLMError,
+    LLMPayloadTooLargeError,
     LLMRateLimitError,
     LLMRequest,
     LLMResponse,
@@ -33,6 +34,7 @@ __all__ = [
     "LLMAuthenticationError",
     "LLMError",
     "LLMGateway",
+    "LLMPayloadTooLargeError",
     "LLMProvider",
     "LLMRateLimitError",
     "LLMRequest",

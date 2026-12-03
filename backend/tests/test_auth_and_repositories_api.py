@@ -143,8 +143,13 @@ def test_list_repositories_is_scoped_to_authenticated_user(monkeypatch) -> None:
         def __init__(self, session: object) -> None:
             self.session = session
 
-        def list_by_user(self, user_id: object) -> list[object]:
+        def count_by_user(self, user_id: object) -> int:
             assert str(user_id) == "0e969876-16d2-4c9f-8fe1-a849f32fa605"
+            return 0
+
+        def list_by_user(self, user_id: object, *, skip: int, limit: int) -> list[object]:
+            assert str(user_id) == "0e969876-16d2-4c9f-8fe1-a849f32fa605"
+            assert (skip, limit) == (0, 100)
             return []
 
     monkeypatch.setattr("app.api.v1.repositories.RepositoryRepository", FakeRepositoryRepository)

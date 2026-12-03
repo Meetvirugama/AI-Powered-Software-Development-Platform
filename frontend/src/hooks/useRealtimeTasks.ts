@@ -64,19 +64,6 @@ export function useRealtimeTasks(taskId?: string) {
   const [dismissedIds, setDismissedIds] = useState<Set<string>>(() => new Set());
   const { data: fetchedPendingApprovals } = useTaskApprovals(taskId || '', undefined, 'pending');
 
-  const invalidateTaskQueries = useCallback(
-    (targetTaskId: string) => {
-      if (!targetTaskId) return;
-      queryClient.invalidateQueries({ queryKey: taskKeys.detail(targetTaskId) });
-      queryClient.invalidateQueries({ queryKey: taskKeys.events(targetTaskId) });
-      queryClient.invalidateQueries({ queryKey: [...taskKeys.detail(targetTaskId), 'workflow'] });
-      queryClient.invalidateQueries({ queryKey: taskKeys.workspace(targetTaskId) });
-      queryClient.invalidateQueries({ queryKey: taskKeys.verification(targetTaskId) });
-      queryClient.invalidateQueries({ queryKey: taskKeys.lists() });
-    },
-    [queryClient]
-  );
-
   useEffect(() => {
     const unsubStatus = realtimeClient.onStatusChange((status) => {
       setConnectionStatus(status);
@@ -86,12 +73,13 @@ export function useRealtimeTasks(taskId?: string) {
       [TASK_STATUS_UPDATED]: (payload: TaskStatusUpdatedPayload) => {
         if (!payload?.task_id) return;
         if (taskId && payload.task_id !== taskId) return;
-        invalidateTaskQueries(payload.task_id);
+        queryClient.invalidateQueries({ queryKey: taskKeys.detail(payload.task_id) });
+        queryClient.invalidateQueries({ queryKey: taskKeys.lists() });
       },
       [TASK_STEP_UPDATED]: (payload: TaskStepUpdatedPayload) => {
         if (!payload?.task_id) return;
         if (taskId && payload.task_id !== taskId) return;
-        invalidateTaskQueries(payload.task_id);
+        queryClient.invalidateQueries({ queryKey: taskKeys.detail(payload.task_id) });
       },
       [TOOL_APPROVAL_REQUESTED]: (payload: ToolApprovalPayload) => {
         if (!payload?.task_id || !payload?.approval_id) return;
@@ -149,7 +137,7 @@ export function useRealtimeTasks(taskId?: string) {
       unsubEvents();
       unsubStatus();
     };
-  }, [taskId, invalidateTaskQueries, queryClient]);
+  }, [taskId, queryClient]);
 
   const dismissApproval = useCallback((approvalId: string) => {
     setLiveApprovals((prev) => prev.filter((a) => a.approval_id !== approvalId));

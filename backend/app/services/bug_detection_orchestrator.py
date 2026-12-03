@@ -523,19 +523,24 @@ def resolve_bug_target_and_build_context(
         revision=revision,
     )
 
+    from ai.context.token_budget import resolve_constrained_context_budget
+    from ai.prompts import load_prompt
+    from ai.services.bug_detection_engine import _LLMBugFindingsEnvelope
     from app.core.config import get_settings
 
-    has_tpm_cap = getattr(get_settings(), "groq_tpm_budget", None) is not None
-
+    settings = get_settings()
     effective_budget = payload.options.max_context_tokens or 6_000
     if scan_mode == "quick":
         effective_budget = min(effective_budget, 2_000)
-    elif scan_mode in ("standard", "change"):
-        if has_tpm_cap and effective_budget > 3_000:
-            effective_budget = 3_000
-    elif scan_mode == "deep":
-        if has_tpm_cap and effective_budget > 3_200:
-            effective_budget = 3_200
+    effective_budget = resolve_constrained_context_budget(
+        requested_context_budget=effective_budget,
+        system_prompt=load_prompt("bug_detection_system"),
+        response_schema=_LLMBugFindingsEnvelope,
+        tpm_budget=getattr(settings, "groq_tpm_budget", None),
+        max_output_tokens=getattr(settings, "ai_max_output_tokens", 2048),
+        provider=getattr(settings, "ai_primary_provider", None),
+        model=getattr(settings, "groq_chat_model", None),
+    )
 
     # Invoke specialized bug context extraction
     intelligence_context = extract_bug_context(
@@ -999,18 +1004,24 @@ async def resolve_bug_target_and_build_context_async(
         revision=resolved_revision,
     )
 
+    from ai.context.token_budget import resolve_constrained_context_budget
+    from ai.prompts import load_prompt
+    from ai.services.bug_detection_engine import _LLMBugFindingsEnvelope
     from app.core.config import get_settings
 
-    has_tpm_cap = getattr(get_settings(), "groq_tpm_budget", None) is not None
+    settings = get_settings()
     effective_budget = payload.options.max_context_tokens or 6_000
     if scan_mode == "quick":
         effective_budget = min(effective_budget, 2_000)
-    elif scan_mode in ("standard", "change"):
-        if has_tpm_cap and effective_budget > 3_000:
-            effective_budget = 3_000
-    elif scan_mode == "deep":
-        if has_tpm_cap and effective_budget > 3_200:
-            effective_budget = 3_200
+    effective_budget = resolve_constrained_context_budget(
+        requested_context_budget=effective_budget,
+        system_prompt=load_prompt("bug_detection_system"),
+        response_schema=_LLMBugFindingsEnvelope,
+        tpm_budget=getattr(settings, "groq_tpm_budget", None),
+        max_output_tokens=getattr(settings, "ai_max_output_tokens", 2048),
+        provider=getattr(settings, "ai_primary_provider", None),
+        model=getattr(settings, "groq_chat_model", None),
+    )
 
     intelligence_context = extract_bug_context(
         target=target_snippet,

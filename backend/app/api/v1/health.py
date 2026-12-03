@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+from app.core.http_client import get_shared_http_client
 from fastapi import APIRouter, Request, Response, status
 from sqlalchemy import func, select, text
 
@@ -129,17 +130,17 @@ async def _sandbox_backend_ready(settings: Settings) -> bool:
         ):
             return False
         try:
-            async with httpx.AsyncClient(timeout=2.0) as client:
-                result = await client.get(f"{settings.runner_base_url.rstrip('/')}/health")
-                result.raise_for_status()
-                data = result.json()
-            gvisor_ok = data.get("gvisor_verified") is True if settings.is_production else True
+            result = await get_shared_http_client().get(
+                f"{settings.runner_base_url.rstrip('/')}/health", timeout=2.0,
+            )
+            result.raise_for_status()
+            data = result.json()
             return (
                 isinstance(data, dict)
                 and data.get("status") == "healthy"
                 and data.get("backend") == "container"
                 and data.get("shared_workspace_ready") is True
-                and gvisor_ok
+                and (not settings.is_production or data.get("gvisor_verified") is True)
             )
         except (httpx.HTTPError, httpx.InvalidURL, ValueError):
             logger.debug("readiness_check_runner_failed")
@@ -464,8 +465,9 @@ async def health_readiness(request: Request, response: Response) -> ReadinessRes
         except Exception as wf_exc:
             logger.debug("workflow_metrics_readiness_error: %s", wf_exc)
 
-    scanner_availability = await asyncio.to_thread(_collect_scanner_availability)
-    sandbox_backend_ok = await _sandbox_backend_ready(settings)
+    scanner_availability, sandbox_backend_ok = await asyncio.gather(
+        asyncio.to_thread(_collect_scanner_availability), _sandbox_backend_ready(settings),
+    )
     gvisor_verified: bool | None = None
     if settings.sandbox_backend.strip().lower() == "container":
         gvisor_verified = await asyncio.to_thread(gvisor_runtime_registered)

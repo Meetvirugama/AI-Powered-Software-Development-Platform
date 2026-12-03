@@ -570,6 +570,28 @@ class LLMUnavailableError(LLMError):
         super().__init__(msg, retryable=True, provider=provider, status_code=status_code)
 
 
+class LLMPayloadTooLargeError(LLMError):
+    """Raised when a prompt/schema/max_tokens payload exceeds provider limits (HTTP 413)."""
+
+    def __init__(
+        self,
+        detail: str = "",
+        *,
+        status_code: int = 413,
+        provider: str | None = None,
+        requested_tokens: int | None = None,
+        limit_tokens: int | None = None,
+    ) -> None:
+        self.requested_tokens = requested_tokens
+        self.limit_tokens = limit_tokens
+        msg = (
+            f"LLM request payload too large. {detail}".strip()
+            if detail
+            else "LLM request payload exceeds provider token limit."
+        )
+        super().__init__(msg, retryable=False, provider=provider, status_code=status_code)
+
+
 class LLMAuthenticationError(LLMError):
     """Raised when provider authentication fails (HTTP 401/403)."""
 

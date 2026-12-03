@@ -393,12 +393,6 @@ export function RepositoryTaskStudio() {
     error: taskDetailError,
   } = useTask(activeTaskId ?? undefined, {
     enabled: isTaskActive,
-    refetchInterval: (query) =>
-      isExecutionActive(query.state.data?.status ?? 'CREATED')
-        ? isRealtimeConnected
-          ? 15000
-          : 3000
-        : false,
   });
   const taskDetail = (isTaskActive ? taskDetailData : null) as TaskDetail | null;
   const { data: workflow } = useQuery({

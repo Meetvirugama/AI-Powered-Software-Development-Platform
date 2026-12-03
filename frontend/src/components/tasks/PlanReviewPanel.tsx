@@ -18,6 +18,7 @@ import {
   useTaskPlan,
   useApprovePlan,
   useRejectPlan,
+  useIsUpdatingTaskStatus,
   useGeneratePlan,
   taskKeys,
 } from '../../hooks/useTasks';
@@ -48,6 +49,7 @@ export function PlanReviewPanel({ task, className }: PlanReviewPanelProps) {
   // Approval & Rejection mutations
   const approveMutation = useApprovePlan(task.task_id);
   const rejectMutation = useRejectPlan(task.task_id);
+  const isUpdatingTaskStatus = useIsUpdatingTaskStatus(task.task_id);
   const generatePlanMutation = useGeneratePlan(task.task_id);
 
   // Approval/Rejection input state
@@ -62,6 +64,7 @@ export function PlanReviewPanel({ task, className }: PlanReviewPanelProps) {
 
   // Check if current task state allows approval/rejection
   const canApproveOrReject = task.status === TaskStatus.PENDING_APPROVAL;
+  const showRejectControls = canApproveOrReject || rejectMutation.isPending;
 
   // Handle plan approval
   async function handleApprove() {
@@ -508,12 +511,13 @@ export function PlanReviewPanel({ task, className }: PlanReviewPanelProps) {
               {isReviseOpen ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
             </button>
 
-            {/* Reject Plan Toggle (shown when pending) */}
-            {canApproveOrReject && (
+            {/* Reject Plan Toggle (shown when pending or rejecting) */}
+            {showRejectControls && (
               <button
                 type="button"
+                disabled={isUpdatingTaskStatus}
                 onClick={() => setIsRejectOpen(!isRejectOpen)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border border-rose-500/30 text-rose-700 dark:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border border-rose-500/30 text-rose-700 dark:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
                 <XCircle className="h-3.5 w-3.5" />
                 <span>Reject Plan</span>
@@ -526,7 +530,7 @@ export function PlanReviewPanel({ task, className }: PlanReviewPanelProps) {
             <button
               type="button"
               data-testid="approve-button"
-              disabled={!canApproveOrReject || approveMutation.isPending}
+              disabled={!canApproveOrReject || isUpdatingTaskStatus}
               onClick={handleApprove}
               className={cn(
                 'inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-md shadow-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
@@ -551,7 +555,7 @@ export function PlanReviewPanel({ task, className }: PlanReviewPanelProps) {
         </div>
 
         {/* Rejection Form Dropdown */}
-        {isRejectOpen && canApproveOrReject && (
+        {isRejectOpen && showRejectControls && (
           <div className="rounded-md border border-rose-500/30 bg-rose-500/5 p-4 space-y-3">
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-semibold text-rose-700 dark:text-rose-400">Specify Rejection Reason</span>
@@ -574,7 +578,7 @@ export function PlanReviewPanel({ task, className }: PlanReviewPanelProps) {
               <button
                 type="button"
                 data-testid="reject-button"
-                disabled={rejectMutation.isPending}
+                disabled={isUpdatingTaskStatus}
                 onClick={handleReject}
                 className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold rounded-md bg-rose-700 text-white hover:bg-rose-600 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >

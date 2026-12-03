@@ -36,6 +36,7 @@ from .provider import LLMProvider
 from .schemas import (
     LLMAuthenticationError,
     LLMError,
+    LLMPayloadTooLargeError,
     LLMRateLimitError,
     LLMRequest,
     LLMResponse,
@@ -162,32 +163,77 @@ def _has_freeform_object(node: Any) -> bool:
     return False
 
 
-_STRICT_UNSUPPORTED_KEYWORDS: frozenset[str] = frozenset(
+_UNSUPPORTED_STRICT_SCHEMA_KEYS = frozenset(
     {
         "minLength",
         "maxLength",
+        "pattern",
+        "format",
         "minimum",
         "maximum",
         "exclusiveMinimum",
         "exclusiveMaximum",
         "multipleOf",
-        "pattern",
-        "format",
+        "minItems",
+        "maxItems",
+        "uniqueItems",
         "default",
     }
 )
+_MIN_VIABLE_RETRY_OUTPUT_TOKENS = 256
+
+
+def _parse_413_token_bounds(body: str) -> tuple[int | None, int | None]:
+    """Extract (limit_tokens, requested_tokens) from a Groq HTTP 413 message if present."""
+    match = re.search(r"Limit\s+(\d+)\s*,\s*Requested\s+(\d+)", body or "", re.IGNORECASE)
+    if not match:
+        return None, None
+    return int(match.group(1)), int(match.group(2))
 
 
 def _enforce_strict_json_schema_node(node: Any) -> Any:
-    """Recursively enforce `additionalProperties: False`, complete `required`, and strip strict-unsupported keywords."""
+    """Recursively enforce Groq strict json_schema rules and strip unsupported constraint keywords."""
     if isinstance(node, dict):
         if "$ref" in node:
             return {"$ref": node["$ref"]}
         out = {
             k: _enforce_strict_json_schema_node(v)
             for k, v in node.items()
-            if k not in _STRICT_UNSUPPORTED_KEYWORDS
+            if k not in _UNSUPPORTED_STRICT_SCHEMA_KEYS
         }
+        if isinstance(out.get("anyOf"), list):
+            variants: list[Any] = []
+            for variant in out["anyOf"]:
+                if variant not in variants:
+                    variants.append(variant)
+            string_variants = [v for v in variants if isinstance(v, dict) and v.get("type") == "string"]
+            null_variants = [v for v in variants if isinstance(v, dict) and v.get("type") == "null"]
+            has_plain_string = any(v == {"type": "string"} for v in string_variants)
+            if has_plain_string and len(string_variants) + len(null_variants) == len(variants):
+                enum_hints = [
+                    str(item)
+                    for v in string_variants
+                    for item in (v.get("enum") or [])
+                ]
+                if enum_hints:
+                    existing_desc = str(out.get("description") or "").strip()
+                    hint_suffix = f"Suggested values: {', '.join(enum_hints)}."
+                    if hint_suffix not in existing_desc:
+                        out["description"] = (
+                            f"{existing_desc} {hint_suffix}".strip() if existing_desc else hint_suffix
+                        )
+                if null_variants:
+                    out["anyOf"] = [{"type": "string"}, {"type": "null"}]
+                else:
+                    out.pop("anyOf", None)
+                    out["type"] = "string"
+            elif len(variants) == 1 and isinstance(variants[0], dict):
+                only_variant = variants[0]
+                out.pop("anyOf", None)
+                for vk, vv in only_variant.items():
+                    out.setdefault(vk, vv)
+            else:
+                out["anyOf"] = variants
         if out.get("type") == "object" or "properties" in out:
             out["type"] = "object"
             props = out.get("properties")
@@ -309,30 +355,58 @@ class GroqProvider(LLMProvider):
     # Public API
     # ------------------------------------------------------------------
 
+    def _apply_tpm_budget_clamp(self, payload: dict[str, Any], resolved_model: str) -> None:
+        """Clamp max_tokens before sending when optional tpm_budget is configured."""
+        if self._tpm_budget is None:
+            return
+        from ai.context.token_budget import (
+            estimate_schema_tokens,
+            estimate_tools_tokens,
+            estimate_tokens,
+        )
+
+        msg_tokens = sum(
+            estimate_tokens(
+                str(m.get("content", "") or ""),
+                provider="groq",
+                model=resolved_model,
+            )
+            for m in payload.get("messages", [])
+        )
+        schema_tokens = estimate_schema_tokens(
+            payload.get("response_format"),
+            provider="groq",
+            model=resolved_model,
+        )
+        tools_tokens = estimate_tools_tokens(
+            payload.get("tools"),
+            provider="groq",
+            model=resolved_model,
+        )
+        estimated_prompt_tokens = msg_tokens + schema_tokens + tools_tokens
+        current_max = payload.get("max_tokens", 3200)
+        if estimated_prompt_tokens + current_max > self._tpm_budget:
+            min_floor = 1800 if current_max > 1800 else _MIN_VIABLE_RETRY_OUTPUT_TOKENS
+            safe_max = max(min_floor, self._tpm_budget - estimated_prompt_tokens)
+            if safe_max < current_max:
+                logger.info(
+                    "groq_calibrating_max_tokens_for_tpm",
+                    extra={
+                        "old_max": current_max,
+                        "new_max": safe_max,
+                        "prompt_est": estimated_prompt_tokens,
+                        "tpm_budget": self._tpm_budget,
+                    },
+                )
+                payload["max_tokens"] = safe_max
+
     async def generate(self, request: LLMRequest) -> LLMResponse:
         """Execute chat completion on Groq with key rotation, strict json_schema, and backoff."""
         resolved_model = self._resolve_model(request.model)
         payload = self._build_payload(request, resolved_model, is_stream=False)
 
         # Optional TPM clamping for constrained free-tier deployments (opt-in via tpm_budget).
-        if self._tpm_budget is not None:
-            estimated_prompt_tokens = (
-                sum(len(str(m.get("content", "") or "")) for m in payload.get("messages", [])) // 4
-            )
-            current_max = payload.get("max_tokens", 3200)
-            if estimated_prompt_tokens + current_max > self._tpm_budget:
-                safe_max = max(1800, self._tpm_budget - estimated_prompt_tokens)
-                if safe_max < current_max:
-                    logger.info(
-                        "groq_calibrating_max_tokens_for_tpm",
-                        extra={
-                            "old_max": current_max,
-                            "new_max": safe_max,
-                            "prompt_est": estimated_prompt_tokens,
-                            "tpm_budget": self._tpm_budget,
-                        },
-                    )
-                    payload["max_tokens"] = safe_max
+        self._apply_tpm_budget_clamp(payload, resolved_model)
 
         last_error: LLMError | None = None
         max_attempts = self._key_pool.max_attempts(self._max_retries)
@@ -421,16 +495,23 @@ class GroqProvider(LLMProvider):
                         )
 
                     if resp.status_code == 413:
-                        if payload_adjustments < 4 and self._compact_payload_for_413(payload):
+                        raw_413 = resp.text
+                        limit_tok, requested_tok = _parse_413_token_bounds(raw_413)
+                        if payload_adjustments < 4 and self._compact_payload_for_413(
+                            payload,
+                            limit_tokens=limit_tok,
+                            requested_tokens=requested_tok,
+                        ):
                             payload_adjustments += 1
                             attempt = max(0, attempt - 1)
                             tried_keys.discard(api_key)
                             continue
-                        safe_413 = _redact_key(resp.text[:200], self._api_keys, api_key)
-                        raise LLMUnavailableError(
+                        safe_413 = _redact_key(raw_413[:250], self._api_keys, api_key)
+                        raise LLMPayloadTooLargeError(
                             f"Groq payload too large (HTTP 413): {safe_413}",
-                            status_code=413,
                             provider=self.provider_name,
+                            requested_tokens=requested_tok,
+                            limit_tokens=limit_tok,
                         )
 
                     if resp.status_code == 404:
@@ -536,26 +617,51 @@ class GroqProvider(LLMProvider):
         return self._key_pool.acquire_sync()
 
     @staticmethod
-    def _compact_payload_for_413(payload: dict[str, Any]) -> bool:
-        """Progressively shrink payload size / max_tokens after HTTP 413 from Groq."""
+    def _compact_payload_for_413(
+        payload: dict[str, Any],
+        *,
+        limit_tokens: int | None = None,
+        requested_tokens: int | None = None,
+    ) -> bool:
+        """Intelligently shrink payload size / max_tokens after HTTP 413 when doing so can fit."""
         curr_max = int(payload.get("max_tokens") or 3200)
-        if curr_max > 1800:
-            logger.warning(
-                "groq_413_payload_too_large_reducing_max_tokens",
-                extra={"old_max_tokens": curr_max, "new_max_tokens": 1800},
-            )
-            payload["max_tokens"] = 1800
-            return True
+
+        # When Groq provides exact (Limit, Requested) bounds, avoid futile retries if input alone
+        # already meets/exceeds the TPM limit unless a schema downgrade or prompt compaction applies.
+        if limit_tokens is not None and requested_tokens is not None:
+            estimated_input = max(0, requested_tokens - curr_max)
+            candidate = limit_tokens - estimated_input - 32
+            if _MIN_VIABLE_RETRY_OUTPUT_TOKENS <= candidate < curr_max:
+                new_max = min(1800, candidate)
+                logger.warning(
+                    "groq_413_payload_too_large_reducing_max_tokens",
+                    extra={
+                        "old_max_tokens": curr_max,
+                        "new_max_tokens": new_max,
+                        "limit_tokens": limit_tokens,
+                        "requested_tokens": requested_tokens,
+                    },
+                )
+                payload["max_tokens"] = new_max
+                return True
+        else:
+            if curr_max > 1800:
+                logger.warning(
+                    "groq_413_payload_too_large_reducing_max_tokens",
+                    extra={"old_max_tokens": curr_max, "new_max_tokens": 1800},
+                )
+                payload["max_tokens"] = 1800
+                return True
 
         cur_rf = payload.get("response_format")
         if isinstance(cur_rf, dict) and cur_rf.get("type") == "json_schema":
             logger.warning("groq_413_downgrading_json_schema_to_json_object")
             payload["response_format"] = {"type": "json_object"}
-            if curr_max > 1200:
+            if curr_max > 1200 and requested_tokens is None:
                 payload["max_tokens"] = 1200
             return True
 
-        if curr_max > 1024:
+        if requested_tokens is None and curr_max > 1024:
             logger.warning(
                 "groq_413_payload_too_large_reducing_max_tokens",
                 extra={"old_max_tokens": curr_max, "new_max_tokens": 1024},
@@ -752,6 +858,7 @@ class GroqProvider(LLMProvider):
         resolved_model = self._resolve_model(request.model)
         payload = self._build_payload(request, resolved_model, is_stream=True)
         payload["stream"] = True
+        self._apply_tpm_budget_clamp(payload, resolved_model)
 
         max_attempts = self._key_pool.max_attempts(self._max_retries)
         tried_keys: set[str] = set()
@@ -828,11 +935,20 @@ class GroqProvider(LLMProvider):
 
                         if resp.status_code != 200:
                             body = await resp.aread()
+                            raw_body = body.decode("utf-8", errors="replace")
                             safe_body = _redact_key(
-                                body.decode("utf-8", errors="replace")[:200],
+                                raw_body[:250],
                                 self._api_keys,
                                 api_key,
                             )
+                            if resp.status_code == 413:
+                                limit_tok, requested_tok = _parse_413_token_bounds(raw_body)
+                                raise LLMPayloadTooLargeError(
+                                    f"Groq payload too large (HTTP 413): {safe_body}",
+                                    provider=self.provider_name,
+                                    requested_tokens=requested_tok,
+                                    limit_tokens=limit_tok,
+                                )
                             raise LLMUnavailableError(
                                 f"Groq stream error (HTTP {resp.status_code}): {safe_body}",
                                 status_code=resp.status_code,
