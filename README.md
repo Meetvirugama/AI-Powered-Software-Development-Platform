@@ -72,7 +72,7 @@ CI runs ruff, bandit, pytest with coverage, oxlint, `tsc -b`, Vitest, a producti
 ### Mobile performance audit
 
 From `frontend`, build with `npm run build` and run `npm run preview -- --host 127.0.0.1 --strictPort`.
-In a second terminal in `frontend`, run `npm run --silent perf:mobile` with Chrome installed.
+In a second terminal in `frontend`, run `npm run --silent perf:mobile` (uses `npx` + Chrome).
 The command audits `/login` using mobile emulation and 400 ms RTT / 400 Kbps simulated
 throttling and prints a Lighthouse JSON report.
 

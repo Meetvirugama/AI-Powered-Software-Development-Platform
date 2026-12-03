@@ -4,9 +4,13 @@ import { realtimeClient, type SseConnectionStatus } from '../realtime/index';
 import {
   MCP_ELICITATION_REQUESTED,
   MCP_ELICITATION_RESOLVED,
+  TASK_STATUS_UPDATED,
+  TASK_STEP_UPDATED,
   TOOL_APPROVAL_REQUESTED,
   TOOL_APPROVAL_RESOLVED,
   type McpNotificationPayload,
+  type TaskStatusUpdatedPayload,
+  type TaskStepUpdatedPayload,
   type ToolApprovalPayload,
 } from '../realtime/events';
 import { taskKeys, useTaskApprovals } from './useTasks';
@@ -66,6 +70,17 @@ export function useRealtimeTasks(taskId?: string) {
     });
 
     const unsubEvents = realtimeClient.subscribe({
+      [TASK_STATUS_UPDATED]: (payload: TaskStatusUpdatedPayload) => {
+        if (!payload?.task_id) return;
+        if (taskId && payload.task_id !== taskId) return;
+        queryClient.invalidateQueries({ queryKey: taskKeys.detail(payload.task_id) });
+        queryClient.invalidateQueries({ queryKey: taskKeys.lists() });
+      },
+      [TASK_STEP_UPDATED]: (payload: TaskStepUpdatedPayload) => {
+        if (!payload?.task_id) return;
+        if (taskId && payload.task_id !== taskId) return;
+        queryClient.invalidateQueries({ queryKey: taskKeys.detail(payload.task_id) });
+      },
       [TOOL_APPROVAL_REQUESTED]: (payload: ToolApprovalPayload) => {
         if (!payload?.task_id || !payload?.approval_id) return;
         if (taskId && payload.task_id !== taskId) return;

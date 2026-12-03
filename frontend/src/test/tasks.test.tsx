@@ -772,4 +772,38 @@ describe('TaskDetail Page', () => {
     expect(screen.queryByText(/execute task/i)).toBeNull();
     expect(screen.queryByText(/run in sandbox/i)).toBeNull();
   });
+
+  it('keeps PlanReviewPanel rejection indicator visible while optimistic reject is in flight', async () => {
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => { finish = resolve; });
+    server.use(
+      http.post('*/api/v1/tasks/:taskId/reject', async () => {
+        await pending;
+        return HttpResponse.json({
+          ...mockSampleTask,
+          task_id: 'task-seed-1',
+          status: TaskStatus.REJECTED,
+        });
+      })
+    );
+
+    renderWithProviders(<TaskDetail />, '/app/tasks/task-seed-1');
+    const rejectToggle = await screen.findByRole('button', { name: /Reject Plan/i });
+    fireEvent.click(rejectToggle);
+    fireEvent.change(screen.getByPlaceholderText(/Plan steps target/i), {
+      target: { value: 'Needs changes' },
+    });
+    fireEvent.click(screen.getByTestId('reject-button'));
+    try {
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      });
+
+      expect(screen.getByTestId('reject-button')).toBeInTheDocument();
+      expect(screen.getByTestId('reject-button')).toHaveTextContent(/Rejecting/i);
+      expect(screen.getByTestId('reject-button')).toBeDisabled();
+    } finally {
+      finish();
+    }
+  });
 });

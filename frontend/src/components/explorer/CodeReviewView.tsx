@@ -862,31 +862,36 @@ export function CodeReviewView({
             </div>
           ) : (
             <div className="space-y-3">
-              {filteredFindings.map((finding, index) => (
-                <WindowedRow
-                  key={finding.id}
-                  enabled={filteredFindings.length > 50}
-                  estimatedHeight={148}
-                  initiallyVisible={index < 8}
-                  keepMounted={expandedFindings[finding.id]}
-                >
-                  {() => (
-                    <ReviewFindingCard
-                      finding={finding}
-                      isExpanded={expandedFindings[finding.id] ?? false}
-                      isCited={Boolean(activeSourceReference &&
-                        activeSourceReference.file_path === finding.source_reference?.file_path &&
-                        activeSourceReference.start_line === finding.source_reference?.start_line)}
-                      copied={copiedId === finding.id}
-                      feedback={feedbackMap[finding.id]}
-                      toggleFinding={toggleFinding}
-                      handleSourceClick={handleSourceClick}
-                      handleCopyFix={handleCopyFix}
-                      handleFeedback={handleFeedback}
-                    />
-                  )}
-                </WindowedRow>
-              ))}
+              {filteredFindings.map((finding, index) => {
+                const isCited = Boolean(
+                  activeSourceReference &&
+                  activeSourceReference.file_path === finding.source_reference?.file_path &&
+                  activeSourceReference.start_line === finding.source_reference?.start_line
+                );
+                return (
+                  <WindowedRow
+                    key={finding.id}
+                    enabled={filteredFindings.length > 50}
+                    estimatedHeight={148}
+                    initiallyVisible={index < 8}
+                    keepMounted={Boolean(expandedFindings[finding.id] || isCited)}
+                  >
+                    {() => (
+                      <ReviewFindingCard
+                        finding={finding}
+                        isExpanded={expandedFindings[finding.id] ?? false}
+                        isCited={isCited}
+                        copied={copiedId === finding.id}
+                        feedback={feedbackMap[finding.id]}
+                        toggleFinding={toggleFinding}
+                        handleSourceClick={handleSourceClick}
+                        handleCopyFix={handleCopyFix}
+                        handleFeedback={handleFeedback}
+                      />
+                    )}
+                  </WindowedRow>
+                );
+              })}
             </div>
           )}
         </>

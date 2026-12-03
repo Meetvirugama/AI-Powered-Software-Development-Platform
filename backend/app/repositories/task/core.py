@@ -443,7 +443,8 @@ class TaskCoreMixin(TaskRepositoryBase):
             filters.append(Task.status == status_val)
         if search and (term := search.strip()):
             task_id = cast(Task.id, String)
-            if self.session.get_bind().dialect.name == "sqlite":
+            bind = self.session.get_bind() if hasattr(self.session, "get_bind") else None
+            if bind is not None and getattr(getattr(bind, "dialect", None), "name", None) == "sqlite":
                 # SQLite stores UUIDs as 32 hex digits. Search their public form.
                 task_id = (
                     func.substr(task_id, 1, 8, type_=String)

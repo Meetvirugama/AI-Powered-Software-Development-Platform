@@ -754,29 +754,34 @@ export function BugScannerView({
               </button>
             </div>
           ) : (
-            filteredFindings.map((finding, index) => (
-              <WindowedRow
-                key={finding.id}
-                enabled={filteredFindings.length > 50}
-                estimatedHeight={148}
-                initiallyVisible={index < 8}
-                keepMounted={expandedFindings[finding.id]}
-              >
-                {() => (
-                  <BugFindingCard
-                    finding={finding}
-                    isExpanded={Boolean(expandedFindings[finding.id])}
-                    isCitedActive={Boolean(activeSourceReference &&
-                      activeSourceReference.file_path === finding.source_reference?.file_path &&
-                      activeSourceReference.start_line === finding.source_reference?.start_line)}
-                    copied={copiedFindingId === finding.id}
-                    toggleExpand={toggleExpand}
-                    handleCopyIssueMarkdown={handleCopyIssueMarkdown}
-                    onSelectSourceReference={onSelectSourceReference}
-                  />
-                )}
-              </WindowedRow>
-            ))
+            filteredFindings.map((finding, index) => {
+              const isCitedActive = Boolean(
+                activeSourceReference &&
+                activeSourceReference.file_path === finding.source_reference?.file_path &&
+                activeSourceReference.start_line === finding.source_reference?.start_line
+              );
+              return (
+                <WindowedRow
+                  key={finding.id}
+                  enabled={filteredFindings.length > 50}
+                  estimatedHeight={148}
+                  initiallyVisible={index < 8}
+                  keepMounted={Boolean(expandedFindings[finding.id] || isCitedActive)}
+                >
+                  {() => (
+                    <BugFindingCard
+                      finding={finding}
+                      isExpanded={Boolean(expandedFindings[finding.id])}
+                      isCitedActive={isCitedActive}
+                      copied={copiedFindingId === finding.id}
+                      toggleExpand={toggleExpand}
+                      handleCopyIssueMarkdown={handleCopyIssueMarkdown}
+                      onSelectSourceReference={onSelectSourceReference}
+                    />
+                  )}
+                </WindowedRow>
+              );
+            })
           )}
         </div>
       )}

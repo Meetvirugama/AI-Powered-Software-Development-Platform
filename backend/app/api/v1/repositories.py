@@ -687,10 +687,12 @@ def get_repository_metrics(
         cache_key = f"repo:metrics:{repository_id}:{etag}"
         try:
             redis = get_redis()
-            cached = redis.get(cache_key)
-            if cached is not None:
-                return RepositoryMetricsResponse.model_validate_json(cached)
-        except (RedisError, ValueError) as exc:
+            if redis is not None and hasattr(redis, "get"):
+                cached = redis.get(cache_key)
+                if cached is not None:
+                    return RepositoryMetricsResponse.model_validate_json(cached)
+        except (RedisError, RuntimeError, OSError, ValueError) as exc:
+            redis = None
             logger.debug("repository_metrics_cache_read_failed: %s", type(exc).__name__)
 
     lang_rows = (
@@ -745,10 +747,10 @@ def get_repository_metrics(
         last_synced_at=getattr(repo, "last_synced_at", None),
         last_indexed_commit_sha=getattr(repo, "last_indexed_commit_sha", None),
     )
-    if redis is not None and cache_key is not None:
+    if redis is not None and cache_key is not None and hasattr(redis, "setex"):
         try:
             redis.setex(cache_key, 300, metrics.model_dump_json())
-        except RedisError as exc:
+        except (RedisError, RuntimeError, OSError, ValueError) as exc:
             logger.debug("repository_metrics_cache_write_failed: %s", type(exc).__name__)
     return metrics
 

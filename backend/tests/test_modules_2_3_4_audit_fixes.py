@@ -370,3 +370,47 @@ def test_walker_sets_language_and_category(tmp_path) -> None:
     assert by_path["README.md"].category == "docs"
     assert by_path["pyproject.toml"].category == "build"
     assert classify_file(".github/workflows/ci.yml", "unknown") == "build"
+
+
+def test_metrics_endpoint_handles_redis_pool_exhaustion_and_missing_client(
+    client: TestClient,
+    db_session,
+    monkeypatch,
+) -> None:
+    from app.core.redis import RedisPoolExhaustedError
+
+    _, (repo,), headers = _seed_user_with_repos(db_session)
+    repo.last_indexed_commit_sha = "c" * 40
+    db_session.commit()
+    url = f"/api/v1/repositories/{repo.id}/metrics"
+
+    def _exhausted():
+        raise RedisPoolExhaustedError("pool exhausted")
+
+    monkeypatch.setattr("app.api.v1.repositories.get_redis", _exhausted)
+    resp_exhausted = client.get(url, headers=headers)
+    assert resp_exhausted.status_code == 200
+    assert resp_exhausted.json()["last_indexed_commit_sha"] == "c" * 40
+
+    monkeypatch.setattr("app.api.v1.repositories.get_redis", lambda: None)
+    resp_none = client.get(url, headers=headers)
+    assert resp_none.status_code == 200
+    assert resp_none.json()["last_indexed_commit_sha"] == "c" * 40
+
+
+def test_task_search_with_unbound_session_get_bind_returns_none() -> None:
+    from types import SimpleNamespace
+
+    class _NoBindSession:
+        def get_bind(self, *_args, **_kwargs):
+            return None
+
+        def scalar(self, *_args, **_kwargs):
+            return 0
+
+        def scalars(self, *_args, **_kwargs):
+            return SimpleNamespace(all=lambda: [])
+
+    task_repo = TaskRepository(_NoBindSession())
+    items, total = task_repo.list_tasks_for_user(uuid.uuid4(), search="deploy")
+    assert items == [] and total == 0

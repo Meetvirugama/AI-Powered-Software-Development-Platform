@@ -1,11 +1,13 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, render, renderHook, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
+import { BugScannerView } from '../components/explorer/BugScannerView';
 import { WindowedRow } from '../components/shared/WindowedRow';
 import { useTasks } from '../hooks/useTasks';
 import { useSseConnectionStatus } from '../hooks/useSseConnectionStatus';
 import { listTasks } from '../services/tasks';
 import { TaskStatus } from '../types/task';
+import type { BugDetectionResponse } from '../types/analysis';
 
 vi.mock('../hooks/useSseConnectionStatus');
 vi.mock('../services/tasks', async (importOriginal) => ({
@@ -80,4 +82,45 @@ it('mounts only visible row content and preserves the measured scroll footprint'
   expect(focused).toHaveFocus();
   act(() => focused.blur());
   expect(screen.queryByRole('button', { name: 'Row 58' })).toBeNull();
+});
+
+it('keeps an offscreen cited finding mounted inside WindowedRow when activeSourceReference targets it', () => {
+  class TestObserver {
+    observe() {}
+    unobserve() {}
+  }
+  vi.stubGlobal('IntersectionObserver', TestObserver);
+
+  const findings = Array.from({ length: 55 }, (_, i) => ({
+    id: `bug-${i}`,
+    title: `Bug Finding #${i}`,
+    severity: 'MEDIUM' as const,
+    category: 'logic_error' as const,
+    source_type: 'AI' as const,
+    description: `Desc ${i}`,
+    confidence: 'medium' as const,
+    reproduction_status: 'NOT_TESTED' as const,
+    source_reference: { file_path: 'src/app.py', start_line: i + 1, end_line: i + 1 },
+  }));
+
+  const result = {
+    run_id: 'run-1',
+    repository_id: 'repo-1',
+    target: { type: 'file', path: 'src/app.py' },
+    scan_mode: 'standard',
+    summary: '55 findings',
+    findings,
+    total_findings: findings.length,
+    severity_breakdown: { critical: 0, high: 0, medium: findings.length, low: 0 },
+    metadata: {},
+  } as unknown as BugDetectionResponse;
+
+  render(
+    <BugScannerView
+      result={result}
+      activeSourceReference={{ file_path: 'src/app.py', start_line: 53, end_line: 53 }}
+    />
+  );
+
+  expect(screen.getByText('Bug Finding #52')).toBeInTheDocument();
 });

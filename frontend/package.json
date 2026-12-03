@@ -8,7 +8,7 @@
     "build": "tsc -b && vite build",
     "lint": "oxlint",
     "preview": "vite preview",
-    "perf:mobile": "lighthouse http://127.0.0.1:4173/login --only-categories=performance --form-factor=mobile --throttling-method=simulate --throttling.rttMs=400 --throttling.throughputKbps=400 --chrome-flags=--headless --output=json --output-path=stdout --quiet",
+    "perf:mobile": "npx --yes lighthouse@12.8.2 http://127.0.0.1:4173/login --only-categories=performance --form-factor=mobile --throttling-method=simulate --throttling.rttMs=400 --throttling.throughputKbps=400 --chrome-flags=--headless --output=json --output-path=stdout --quiet",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:ci": "vitest run"
@@ -38,7 +38,6 @@
     "@vitejs/plugin-react": "^6.1.1",
     "autoprefixer": "^10.6.1",
     "jsdom": "^29.1.1",
-    "lighthouse": "12.8.2",
     "msw": "^2.15.0",
     "oxlint": "^1.81.0",
     "postcss": "^8.5.28",
