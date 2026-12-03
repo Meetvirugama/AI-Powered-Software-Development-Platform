@@ -1546,8 +1546,9 @@ _VULNERABILITY_TITLES = {
 
 def _candidate_title(data: dict[str, Any], meta: dict[str, Any]) -> str:
     """Human-readable title for detector candidates that only carry a rule id."""
-    if data.get("message"):
-        return str(data["message"])[:300]
+    msg = data.get("message") or meta.get("message")
+    if msg:
+        return str(msg)[:300]
     vuln = meta.get("vulnerability_type")
     if vuln in _VULNERABILITY_TITLES:
         return _VULNERABILITY_TITLES[vuln]
@@ -1628,6 +1629,7 @@ def normalize_and_ground_findings(
             if "description" not in data:
                 data["description"] = (
                     data.get("message")
+                    or meta.get("message")
                     or data.get("explanation")
                     or data.get("evidence")
                     or data["title"]
@@ -1975,31 +1977,38 @@ def filter_and_rank_findings(
             continue
 
         # Ensure priority_score and evidence_level are calibrated
+        has_trace = bool(f.dependency_trace)
+        is_reproduced = (getattr(f, "reproduction_status", None) or "").upper() == "REPRODUCED"
+        resolved_ev_lvl = getattr(f, "evidence_level", None)
+        if not resolved_ev_lvl:
+            if is_reproduced:
+                resolved_ev_lvl = "PROVEN"
+            elif f.source_type == "COMBINED" or (
+                f.source_type == "STATIC" and (has_trace or str(f.category).lower() in ("secret", "secrets", "supply_chain", "configuration"))
+            ):
+                resolved_ev_lvl = "STRONG"
+            else:
+                resolved_ev_lvl = "SUSPECTED"
+            f = f.model_copy(update={"evidence_level": resolved_ev_lvl})
+
         if f.priority_score is None:
-            has_trace = bool(f.dependency_trace)
-            is_sec = str(f.category).lower() == "security"
-            has_counter = bool(f.counterevidence)
+            is_sec = str(f.category).lower() in ("security", "secrets", "secret")
+            # Only treat actual sanitizer/guard counterevidence as sanitization; never associated tests (D6).
+            has_sanitizer_counter = any(
+                tok in c.lower()
+                for c in (f.counterevidence or [])
+                for tok in ("sanitizer", "typecast", "defensive guard", "try/except")
+            )
             p_res = priority_svc.calculate_priority(
                 severity=str(f.severity),
-                evidence_level=f.evidence_level
-                or ("PROVEN" if f.source_type == "STATIC" else "SUSPECTED"),
+                evidence_level=resolved_ev_lvl,
                 confidence=str(f.confidence),
                 has_callers=has_trace,
                 is_security=is_sec,
-                is_sanitized=has_counter,
+                is_sanitized=has_sanitizer_counter,
                 caller_count=len(f.dependency_trace),
             )
             f = f.model_copy(update={"priority_score": p_res.priority_score})
-
-        if not getattr(f, "evidence_level", None):
-            ev_lvl = (
-                "PROVEN"
-                if f.source_type == "STATIC"
-                else (
-                    "STRONG" if f.source_type == "COMBINED" or f.dependency_trace else "SUSPECTED"
-                )
-            )
-            f = f.model_copy(update={"evidence_level": ev_lvl})
 
         filtered.append(f)
 

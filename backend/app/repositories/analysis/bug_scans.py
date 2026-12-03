@@ -412,12 +412,14 @@ class BugScanRunMixin:
         ai_count = sum(1 for f in run.findings if f.source_type in ("AI", "COMBINED"))
 
         missing_context: list[str] = []
+        refuted: list[dict[str, Any]] = []
         source_analyzed: bool = run.status != AnalysisRunStatus.INSUFFICIENT_CONTEXT.value
         source_provenance: str | None = None
         analyzers_run: list[str] = []
         scanner_notes: list[str] = []
         if run.result_payload and isinstance(run.result_payload, dict):
             missing_context = list(run.result_payload.get("missing_context") or [])
+            refuted = list(run.result_payload.get("refuted") or [])
             if "source_analyzed" in run.result_payload:
                 source_analyzed = bool(run.result_payload.get("source_analyzed"))
             source_provenance = run.result_payload.get("source_provenance")
@@ -431,6 +433,7 @@ class BugScanRunMixin:
             "target": target_dict,
             "revision": run.source_revision,
             "findings": findings_list,
+            "refuted": refuted,
             "total_findings": len(findings_list),
             "static_findings_count": static_count,
             "ai_findings_count": ai_count,

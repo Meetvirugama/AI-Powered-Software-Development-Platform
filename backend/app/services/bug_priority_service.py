@@ -70,6 +70,7 @@ class BugPriorityService:
         "medium": 50.0,
         "NEEDS_CONTEXT": 30.0,
         "low": 25.0,
+        "REFUTED": 0.0,
     }
 
     def calculate_priority(

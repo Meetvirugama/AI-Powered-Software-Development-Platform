@@ -143,6 +143,7 @@ async def _execute_detect_bugs_pipeline(
                 findings=[],
                 findings_count=0,
                 error_message="; ".join(missing_ctx),
+                prompt_id="bug_detection_system",
             )
         return insufficient_response
 
@@ -196,6 +197,7 @@ async def _execute_detect_bugs_pipeline(
                 target=resolved.target,
                 revision=resolved.revision,
                 error_message=exc.message,
+                prompt_id="bug_detection_system",
             )
         raise
     except Exception as exc:
@@ -214,6 +216,7 @@ async def _execute_detect_bugs_pipeline(
                 target=resolved.target,
                 revision=resolved.revision,
                 error_message=safe_err,
+                prompt_id="bug_detection_system",
             )
         raise APIError(
             500,
@@ -258,8 +261,11 @@ async def _execute_detect_bugs_pipeline(
                             extra_static_raw.extend(ext_res)
                         analyzers_run.append(type(ext_scanner).__name__)
                     except Exception as exc:
-                        logger.warning("external_static_scanner_error", extra={"error": str(exc)})
+                        safe_err = redact(str(exc))[:200] or type(exc).__name__
+                        logger.warning("external_static_scanner_error", extra={"error": safe_err})
+                        err_note = f"External static scanner failed: {safe_err}"
                         parser_warnings.append("External static scanner encountered an error.")
+                        scanner_notes.append(err_note)
 
             if scan_source:
                 scanner = BuiltinStaticBugScanner()
@@ -325,8 +331,11 @@ async def _execute_detect_bugs_pipeline(
                             else "OSVBuiltinAdvisory"
                         )
                     scanner_notes.extend(discovery_svc.scanner_availability_notes(resolved.target.path))
+                    scanner_notes.extend(getattr(discovery_svc, "last_discovery_failures", []) or [])
                 except Exception as cand_exc:
-                    logger.warning("candidate_discovery_error", extra={"error": str(cand_exc)})
+                    safe_cand_err = redact(str(cand_exc))[:200] or type(cand_exc).__name__
+                    logger.warning("candidate_discovery_error", extra={"error": safe_cand_err})
+                    scanner_notes.append(f"Candidate discovery failed: {safe_cand_err}")
 
     status_val = "COMPLETED"
     revision = resolved.revision
@@ -371,6 +380,7 @@ async def _execute_detect_bugs_pipeline(
                     target=resolved.target,
                     revision=revision,
                     error_message="Bug detection scan failed.",
+                    prompt_id="bug_detection_system",
                 )
             raise APIError(
                 500,
@@ -418,6 +428,7 @@ async def _execute_detect_bugs_pipeline(
             slice_tests = prog_slice.associated_tests if prog_slice else []
 
             enriched_findings: list[BugFinding] = []
+            refuted_findings: list[BugFinding] = []
             for f in merged_findings:
                 val_res = val_svc.validate_candidate(
                     title=f.title,
@@ -428,6 +439,7 @@ async def _execute_detect_bugs_pipeline(
                     associated_tests=slice_tests,
                     missing_context=resolved.missing_context,
                     has_dependency_trace=bool(slice_trace),
+                    reproduction_status=getattr(f, "reproduction_status", "NOT_TESTED") or "NOT_TESTED",
                 )
                 enriched = f.model_copy(
                     update={
@@ -436,10 +448,19 @@ async def _execute_detect_bugs_pipeline(
                         "evidence_level": val_res.evidence_level,
                     }
                 )
-                enriched_findings.append(enriched)
+                if val_res.is_refuted:
+                    refuted_findings.append(enriched)
+                else:
+                    enriched_findings.append(enriched)
 
             ranked_findings = filter_and_rank_findings(
                 enriched_findings,
+                min_severity=payload.min_severity,
+                include_static=payload.include_static,
+                include_ai=payload.include_ai,
+            )
+            ranked_refuted = filter_and_rank_findings(
+                refuted_findings,
                 min_severity=payload.min_severity,
                 include_static=payload.include_static,
                 include_ai=payload.include_ai,
@@ -462,6 +483,7 @@ async def _execute_detect_bugs_pipeline(
                 target=resolved.target,
                 revision=revision,
                 error_message="Bug detection service returned an invalid output schema.",
+                prompt_id="bug_detection_system",
             )
         raise APIError(
             500,
@@ -471,6 +493,7 @@ async def _execute_detect_bugs_pipeline(
         ) from exc
 
     ranked_findings = assign_persistent_finding_ids(ranked_findings, run_id)
+    ranked_refuted = assign_persistent_finding_ids(ranked_refuted, run_id)
     static_count = sum(
         1 for f in ranked_findings if f.source_type in ("STATIC", "COMBINED")
     )
@@ -494,6 +517,7 @@ async def _execute_detect_bugs_pipeline(
         target=resolved.target,
         revision=revision,
         findings=ranked_findings,
+        refuted=ranked_refuted,
         total_findings=len(ranked_findings),
         static_findings_count=static_count,
         ai_findings_count=ai_count,
@@ -510,7 +534,7 @@ async def _execute_detect_bugs_pipeline(
     response = BugDetectionResponse.model_validate(redact_obj(response.model_dump(mode="json")))
 
     if payload.options.persist_run:
-        await run_db(
+        persistence = await run_db(
             db,
             record_analysis_run,
             request.app.state,
@@ -525,7 +549,21 @@ async def _execute_detect_bugs_pipeline(
             result_payload=response.model_dump(mode="json"),
             findings=[f.model_dump(mode="json") for f in response.findings],
             findings_count=len(response.findings),
+            prompt_id="bug_detection_system",
         )
+        if persistence is not None and getattr(persistence, "fell_back_to_memory", False):
+            response = response.model_copy(
+                update={
+                    "scanner_notes": list(
+                        dict.fromkeys(
+                            [
+                                *response.scanner_notes,
+                                "Run history fell back to in-memory storage; database persistence failed.",
+                            ]
+                        )
+                    )
+                }
+            )
 
     return response
 

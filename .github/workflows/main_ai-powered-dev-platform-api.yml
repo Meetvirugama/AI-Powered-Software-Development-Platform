@@ -515,7 +515,7 @@ jobs:
               "APP_ENV": "production",
               "APP_COMMIT_SHA": os.environ["GITHUB_SHA"],
               "DISABLE_EMBEDDED_SYNC_WORKER": "false",
-              "SANDBOX_BACKEND": "container",
+              "SANDBOX_BACKEND": "runner",
               "RUN_MIGRATIONS_ON_STARTUP": os.environ["RUN_MIGRATIONS_SETTING"],
               "WEBSITES_PORT": "8000",
               "PORT": "8000",
@@ -557,7 +557,7 @@ jobs:
                 APP_ENV=production \
                 APP_COMMIT_SHA="$GITHUB_SHA" \
                 DISABLE_EMBEDDED_SYNC_WORKER=false \
-                SANDBOX_BACKEND=container \
+                SANDBOX_BACKEND=runner \
                 RUN_MIGRATIONS_ON_STARTUP="$RUN_MIGRATIONS_SETTING" \
                 WEBSITES_PORT=8000 \
                 PORT=8000 \

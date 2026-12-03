@@ -795,7 +795,7 @@ class BugFinding(BaseModel):
     )
     evidence_level: str = Field(
         default="SUSPECTED",
-        description="Validation evidence level: PROVEN, STRONG, SUSPECTED, or NEEDS_CONTEXT.",
+        description="Validation evidence level: PROVEN (reproduced/verified), STRONG, SUSPECTED, NEEDS_CONTEXT, or REFUTED.",
     )
     dependency_trace: list[str] = Field(
         default_factory=list,
@@ -820,6 +820,10 @@ class BugDetectionResponse(BaseModel):
     target: AnalysisTarget
     revision: str | None = None
     findings: list[BugFinding] = Field(default_factory=list)
+    refuted: list[BugFinding] = Field(
+        default_factory=list,
+        description="Candidates refuted by deterministic guard or sanitizer counterevidence.",
+    )
     total_findings: int = Field(default=0, ge=0)
     static_findings_count: int = Field(default=0, ge=0)
     ai_findings_count: int = Field(default=0, ge=0)

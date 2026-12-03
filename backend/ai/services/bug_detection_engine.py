@@ -254,6 +254,20 @@ class BugDetectionEngine(BugDetectionServiceProtocol):
                         for idx, item in enumerate(parsed["findings"]):
                             if not isinstance(item, dict):
                                 continue
+                            raw_evidence = (
+                                item.get("evidence")
+                                or item.get("quoted_code")
+                                or item.get("code")
+                                or item.get("snippet")
+                            )
+                            if not isinstance(raw_evidence, str) or not raw_evidence.strip():
+                                logger.warning(
+                                    "bug_detection_dropping_finding_without_evidence",
+                                    extra={"index": idx, "title": item.get("title")},
+                                )
+                                continue
+                            item["evidence"] = raw_evidence.strip()
+
                             if not item.get("id"):
                                 item["id"] = f"ai-bug-{idx + 1}"
                             if not item.get("category"):
@@ -268,13 +282,7 @@ class BugDetectionEngine(BugDetectionServiceProtocol):
                                 item["description"] = (
                                     item.get("message")
                                     or item.get("title")
-                                    or "Potential defect identified by AI defect reasoning."
-                                )
-                            if not item.get("evidence"):
-                                item["evidence"] = (
-                                    item.get("code")
-                                    or item.get("snippet")
-                                    or "Identified during AST and pattern inspection."
+                                    or item["evidence"]
                                 )
                             src = item.get("source_reference")
                             if not isinstance(src, dict) or not src.get("file_path"):

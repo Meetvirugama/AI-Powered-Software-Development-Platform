@@ -2,10 +2,11 @@
 
 Part of Phase 4: AI Investigation, Counterevidence Validation & Priority Scoring (task.md).
 Implements independent counterevidence validation and assigns calibrated evidence levels:
-- PROVEN: Deterministic static rule confirmation or reproducible test.
-- STRONG: Multiple code relationships support defect; no protective guard found.
-- SUSPECTED: Plausible logic defect hypothesized without multi-point corroboration.
+- PROVEN: Confirmed by sandboxed execution / reproduction test (never static-only).
+- STRONG: Deterministic rule or taint flow corroborated by reachability/trace with no decisive guard.
+- SUSPECTED: Pattern hit or AI hypothesis without execution-path corroboration yet.
 - NEEDS_CONTEXT: Missing imports, external framework, or unindexed callers.
+- REFUTED: Mitigated by an enclosing defensive guard or sanitizer.
 """
 
 from __future__ import annotations
@@ -16,11 +17,13 @@ from typing import Any, Sequence
 
 logger = logging.getLogger(__name__)
 
+_REACHABILITY_INDEPENDENT_CATEGORIES = frozenset({"secret", "secrets", "supply_chain", "configuration"})
+
 
 @dataclass
 class ValidationResult:
     """Outcome of counterevidence and guard validation."""
-    evidence_level: str  # "PROVEN", "STRONG", "SUSPECTED", "NEEDS_CONTEXT"
+    evidence_level: str  # "PROVEN", "STRONG", "SUSPECTED", "NEEDS_CONTEXT", "REFUTED"
     is_refuted: bool
     counterevidence: list[str] = field(default_factory=list)
     confidence: str = "medium"  # "high", "medium", "low"
@@ -56,6 +59,7 @@ class BugValidationService:
         associated_tests: Sequence[Any] | None = None,
         missing_context: Sequence[str] | None = None,
         has_dependency_trace: bool = False,
+        reproduction_status: str = "NOT_TESTED",
     ) -> ValidationResult:
         """Evaluate candidate against counterevidence and assign evidence level."""
         guards = guards or []
@@ -81,12 +85,10 @@ class BugValidationService:
         for s in sanitizers:
             counterevidence.append(f"Sanitizer or typecast applied before sink: `{s}`")
 
-        # 3. Check for associated tests covering this behavior
+        # 3. Associated tests provide context, never counterevidence (D6 fix: tests do not sanitize bugs)
+        test_note = ""
         if associated_tests:
-            test_count = len(associated_tests)
-            first_test = associated_tests[0]
-            test_name = getattr(first_test, "test_symbol_name", "") or getattr(first_test, "test_file_path", "")
-            counterevidence.append(f"Associated test suite detected ({test_count} tests, e.g. `{test_name}`)")
+            test_note = f" ({len(associated_tests)} related test(s) observed; not treated as mitigation)."
 
         # 4. Check for external/missing context dependency
         has_unindexed = len(missing_context) > 0
@@ -99,24 +101,35 @@ class BugValidationService:
         elif ("sql" in cat_lower or "injection" in title_lower) and sanitizers:
             is_refuted = True
 
-        # Evidence level determination
+        # Evidence level determination (§11.6 mapping: PROVEN strictly requires execution)
+        is_reproduced = (reproduction_status or "").upper() == "REPRODUCED"
+        reachability_independent = cat_lower in _REACHABILITY_INDEPENDENT_CATEGORIES
         if is_refuted:
-            evidence_level = "SUSPECTED"
+            evidence_level = "REFUTED"
             confidence = "low"
             notes = "Counterevidence indicates existing guard or sanitizer protects against this defect."
+        elif is_reproduced:
+            evidence_level = "PROVEN"
+            confidence = "high"
+            notes = "Confirmed by reproducible execution evidence."
         elif has_unindexed and source_type == "AI":
             evidence_level = "NEEDS_CONTEXT"
             confidence = "low"
             notes = "External library or unindexed symbols prevent deterministic defect confirmation."
-        elif source_type == "STATIC":
-            # Deterministic AST / parser finding
-            evidence_level = "PROVEN" if not counterevidence else "STRONG"
-            confidence = "high"
-            notes = "Verified by deterministic AST static analysis rule."
-        elif source_type in ("TAINT", "COMBINED") or (source_type == "AI" and has_dependency_trace):
+        elif (
+            source_type in ("TAINT", "COMBINED")
+            or (source_type == "AI" and has_dependency_trace)
+            or (source_type == "STATIC" and (has_dependency_trace or reachability_independent))
+        ):
             evidence_level = "STRONG"
+            confidence = "high" if (source_type in ("STATIC", "TAINT", "COMBINED") and not counterevidence) else "medium"
+            notes = (
+                "Supported by deterministic static/taint analysis and reachability context without mitigating guard."
+            )
+        elif source_type == "STATIC":
+            evidence_level = "SUSPECTED"
             confidence = "high" if not counterevidence else "medium"
-            notes = "Corroborated by cross-file data flow or dependency trace without mitigating guard."
+            notes = "Detected by static rule; execution path and runtime reproduction not yet verified."
         else:
             evidence_level = "SUSPECTED"
             confidence = "medium"
@@ -127,7 +140,7 @@ class BugValidationService:
             is_refuted=is_refuted,
             counterevidence=counterevidence,
             confidence=confidence,
-            reproduction_status="NOT_TESTED",
-            validation_notes=notes,
+            reproduction_status=reproduction_status,
+            validation_notes=f"{notes}{test_note}",
         )
 
