@@ -3,7 +3,7 @@ import { useNavigate, useLocation } from 'react-router-dom';
 import {
   FolderGit2,
   MessageSquare,
-  Sparkles,
+  TextSearch,
   ShieldAlert,
   FlaskConical,
   FileCheck,
@@ -117,7 +117,7 @@ function CommandPaletteModal({ repoId, onClose }: { repoId?: string; onClose: ()
     return [
       { id: 'studio-explorer', type: 'studio', title: 'Explorer', subtitle: 'Browse repository file tree and symbols', icon: FolderGit2, to: base },
       { id: 'studio-chat', type: 'studio', title: 'Chat Studio', subtitle: 'Ask questions grounded in codebase RAG context', icon: MessageSquare, to: `${base}/chat` },
-      { id: 'studio-explain', type: 'studio', title: 'Explain Studio', subtitle: 'Deep code walkthrough and grounded citations', icon: Sparkles, to: `${base}/explain` },
+      { id: 'studio-explain', type: 'studio', title: 'Explain Studio', subtitle: 'Deep code walkthrough and grounded citations', icon: TextSearch, to: `${base}/explain` },
       { id: 'studio-bugs', type: 'studio', title: 'Bug Hunter', subtitle: 'Triage vulnerabilities and inspect patch proposals', icon: ShieldAlert, to: `${base}/bugs` },
       { id: 'studio-tests', type: 'studio', title: 'Test Studio', subtitle: 'Generate scenario unit tests with path safety checks', icon: FlaskConical, to: `${base}/tests` },
       { id: 'studio-review', type: 'studio', title: 'Code Review Studio', subtitle: 'Inspect PR diffs, risk scorecards, and findings', icon: FileCheck, to: `${base}/review` },
@@ -310,7 +310,7 @@ function CommandPaletteModal({ repoId, onClose }: { repoId?: string; onClose: ()
               return (
                 <div key={item.id}>
                   {showHeader && (
-                    <div className="px-2.5 pt-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                    <div className="px-2.5 pt-2 pb-1 text-xs font-semibold text-muted-foreground">
                       {GROUP_LABELS[item.type]}
                     </div>
                   )}

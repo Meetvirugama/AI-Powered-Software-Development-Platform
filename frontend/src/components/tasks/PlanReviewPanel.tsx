@@ -224,13 +224,13 @@ export function PlanReviewPanel({ task, className }: PlanReviewPanelProps) {
               <span>Implementation Plan</span>
             </div>
 
-            <span className="inline-flex items-center gap-1 font-mono text-xs font-semibold px-2.5 py-0.5 rounded-full border border-primary/20 bg-primary/10 text-primary">
+            <span className="inline-flex items-center gap-1 text-xs font-semibold px-2.5 py-0.5 rounded-[4px] border border-primary/20 bg-primary/10 text-primary">
               v{plan.plan_version}
             </span>
 
             <span
               className={cn(
-                'inline-flex items-center gap-1 font-mono text-xs px-2.5 py-0.5 rounded-full border',
+                'inline-flex items-center gap-1 text-xs px-2.5 py-0.5 rounded-[4px] border',
                 plan.status === 'APPROVED'
                   ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/20'
                   : plan.status === 'REJECTED'
@@ -314,7 +314,7 @@ export function PlanReviewPanel({ task, className }: PlanReviewPanelProps) {
       <div className="p-5 space-y-6">
         {/* Plan Summary */}
         <div>
-          <h4 className="text-[11px] font-mono font-semibold uppercase text-muted-foreground tracking-[0.06em] mb-1.5">
+          <h4 className="text-xs font-semibold text-muted-foreground mb-1.5">
             Plan Summary
           </h4>
           <p className="text-sm text-foreground leading-relaxed bg-muted/20 p-3.5 rounded-md border border-border max-w-[65ch]">
@@ -325,7 +325,7 @@ export function PlanReviewPanel({ task, className }: PlanReviewPanelProps) {
         {/* Problem Statement if available */}
         {plan.problem_statement && (
           <div>
-            <h4 className="text-[11px] font-mono font-semibold uppercase text-muted-foreground tracking-[0.06em] mb-1.5">
+            <h4 className="text-xs font-semibold text-muted-foreground mb-1.5">
               Problem Statement
             </h4>
             <p className="text-xs text-muted-foreground leading-relaxed bg-muted/15 p-3 rounded-md border border-border max-w-[65ch]">
@@ -337,7 +337,7 @@ export function PlanReviewPanel({ task, className }: PlanReviewPanelProps) {
         {/* Ordered Plan Steps */}
         <div>
           <div className="flex items-center justify-between mb-3">
-            <h4 className="text-[11px] font-mono font-semibold uppercase text-muted-foreground tracking-[0.06em] flex items-center gap-1.5">
+            <h4 className="text-xs font-semibold text-muted-foreground flex items-center gap-1.5">
               <Layers className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
               Ordered Implementation Steps ({plan.steps.length})
             </h4>
@@ -410,7 +410,7 @@ export function PlanReviewPanel({ task, className }: PlanReviewPanelProps) {
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2">
           {/* Validation Strategy */}
           <div className="rounded-md border border-border bg-muted/20 p-4 space-y-2">
-            <h4 className="text-[11px] font-mono font-semibold uppercase text-muted-foreground tracking-[0.06em] flex items-center gap-1.5">
+            <h4 className="text-xs font-semibold text-muted-foreground flex items-center gap-1.5">
               <FileCheck className="h-3.5 w-3.5 text-emerald-700 dark:text-emerald-400" aria-hidden="true" />
               Validation Strategy
             </h4>
@@ -441,7 +441,7 @@ export function PlanReviewPanel({ task, className }: PlanReviewPanelProps) {
 
           {/* Risks & Mitigations */}
           <div className="rounded-md border border-border bg-muted/20 p-4 space-y-2">
-            <h4 className="text-[11px] font-mono font-semibold uppercase text-muted-foreground tracking-[0.06em] flex items-center gap-1.5">
+            <h4 className="text-xs font-semibold text-muted-foreground flex items-center gap-1.5">
               <ShieldAlert className="h-3.5 w-3.5 text-amber-700 dark:text-amber-400" aria-hidden="true" />
               Identified Risks
             </h4>

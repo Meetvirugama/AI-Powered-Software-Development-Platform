@@ -40,11 +40,11 @@ export function RepositoryMetricsSidebar({
       {/* Box A: Quick Statistics */}
       <div className="shrink-0 ci-card-surface p-3.5 space-y-3">
         <div className="flex items-center justify-between border-b border-border/80 pb-2">
-          <span className="font-mono font-semibold text-[11px] text-muted-foreground uppercase tracking-[0.06em] flex items-center gap-1.5">
+          <span className="font-semibold text-xs text-muted-foreground flex items-center gap-1.5">
             <Database className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
             Codebase Metrics
           </span>
-          <span className="text-[10px] text-muted-foreground font-mono">Live Index</span>
+          <span className="text-xs text-muted-foreground">Live Index</span>
         </div>
 
         <div className="grid grid-cols-3 gap-2 text-center tabular-nums">
@@ -109,7 +109,7 @@ export function RepositoryMetricsSidebar({
 
         {metrics && metrics.top_symbols.length > 0 && (
           <div className="space-y-1 pt-1 border-t border-border/60" aria-label="Most important symbols">
-            <p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground pt-1.5">
+            <p className="text-xs font-semibold text-muted-foreground pt-1.5">
               Key symbols (PageRank)
             </p>
             <ul className="space-y-0.5">
@@ -188,7 +188,7 @@ export function RepositoryMetricsSidebar({
                   <p className="text-xs font-medium text-foreground truncate" title={dep.name}>
                     {dep.name}
                   </p>
-                  <span className="text-[10px] text-muted-foreground uppercase font-mono">
+                  <span className="text-xs text-muted-foreground">
                     {dep.ecosystem}
                   </span>
                 </div>

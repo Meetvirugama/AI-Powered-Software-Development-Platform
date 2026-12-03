@@ -1,5 +1,5 @@
 import { useState, useMemo, useRef, useEffect } from 'react';
-import { Copy, Check, Hash, Layers, X, Target, Sparkles, FileCode, Code } from 'lucide-react';
+import { Copy, Check, Hash, Layers, X, Target, TextSearch, FileCode, Code } from 'lucide-react';
 import { LoadingSpinner } from '../shared/LoadingSpinner';
 import { useRepositoryFileContent } from '../../hooks/useRepositories';
 import { cn } from '../../lib/utils';
@@ -377,19 +377,19 @@ export function CodeViewer({
   return (
     <div className={cn('flex-1 min-h-0 flex flex-col overflow-hidden', className)}>
       {/* Target Status Banner (shows active scope: entire file vs selected symbol/range) */}
-      <div className="shrink-0 px-3 py-1.5 border-b border-border/70 bg-muted/30 flex items-center justify-between text-xs font-mono gap-2 flex-wrap">
+      <div className="shrink-0 px-3 py-1.5 border-b border-border/70 bg-muted/30 flex items-center justify-between text-xs gap-2 flex-wrap">
         <div className="flex items-center gap-2 min-w-0 flex-wrap">
-          <Target className="h-3.5 w-3.5 text-primary shrink-0" />
-          <span className="text-muted-foreground text-[11px]">Analysis Target:</span>
+          <Target className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+          <span className="text-muted-foreground">Analysing</span>
           {activeTarget.type === 'symbol' && activeTarget.symbol ? (
-            <span className="inline-flex items-center gap-1 text-primary font-medium bg-primary/10 px-2 py-0.5 rounded border border-primary/20 truncate">
-              <span>{activeTarget.symbol}</span>
+            <span className="inline-flex items-center gap-1 text-foreground font-medium bg-muted px-2 py-0.5 rounded truncate">
+              <span className="font-mono">{activeTarget.symbol}</span>
               <span className="text-[10px] text-muted-foreground font-mono">
                 (L{activeTarget.start_line}–L{activeTarget.end_line})
               </span>
             </span>
           ) : activeTarget.type === 'range' && activeTarget.start_line ? (
-            <span className="inline-flex items-center gap-1 text-primary font-medium bg-primary/10 px-2 py-0.5 rounded border border-primary/20">
+            <span className="inline-flex items-center gap-1 text-foreground font-medium bg-muted px-2 py-0.5 rounded">
               <Hash className="h-3 w-3" />
               <span>
                 Lines {activeTarget.start_line}
@@ -404,7 +404,7 @@ export function CodeViewer({
             </span>
           )}
 
-          <span className="px-1.5 py-0.5 rounded bg-muted text-muted-foreground border border-border/60 text-[10px] font-mono shrink-0">
+          <span className="text-muted-foreground shrink-0">
             {resolvedFileType.label}
           </span>
 
@@ -438,7 +438,7 @@ export function CodeViewer({
               {action.icon ? (
                 action.icon
               ) : (
-                <Sparkles className={cn('h-3 w-3', (action.isPending || isAnalyzing) && 'animate-spin')} />
+                <TextSearch className={cn('h-3 w-3', (action.isPending || isAnalyzing) && 'animate-spin')} />
               )}
               <span>{action.isPending ? `${action.label}…` : action.label}</span>
             </button>
@@ -462,7 +462,7 @@ export function CodeViewer({
       {/* Extracted Symbols Strip */}
       {fileData?.symbols && fileData.symbols.length > 0 && (
         <div className="shrink-0 px-3 py-1.5 border-b border-border/60 bg-muted/15 flex items-center gap-1.5 overflow-x-auto text-xs">
-          <span className="text-[10px] text-muted-foreground uppercase font-bold tracking-wider shrink-0 flex items-center gap-1">
+          <span className="text-xs text-muted-foreground font-medium shrink-0 flex items-center gap-1">
             <Layers className="h-3 w-3 text-primary" />
             Symbols ({fileData.symbols.length}):
           </span>

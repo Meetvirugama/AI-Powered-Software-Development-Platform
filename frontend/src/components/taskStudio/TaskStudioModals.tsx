@@ -110,7 +110,7 @@ export function NewTaskModal({
 
           {/* Starter Quick Tags */}
           <div className="space-y-1.5">
-            <span className="text-[10px] font-mono text-muted-foreground uppercase font-semibold tracking-[0.06em]">
+            <span className="text-xs text-muted-foreground font-semibold">
               Quick Starter Examples
             </span>
             <div className="flex items-center gap-1.5 flex-wrap">

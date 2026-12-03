@@ -1,5 +1,5 @@
 import { Link } from 'react-router-dom';
-import { FileCode, Sparkles, History, MessageSquare, Maximize2, Brain } from 'lucide-react';
+import { FileCode, TextSearch, History, MessageSquare, Maximize2, Brain } from 'lucide-react';
 import { resolveFileType } from '../../lib/fileLanguage';
 import type { RepositoryFile } from '../../types/api';
 
@@ -65,7 +65,7 @@ export function WorkbenchHeader({
               className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md bg-primary text-primary-foreground hover:bg-primary/90 transition-colors"
               title="Open in Explain Studio"
             >
-              <Sparkles className="h-3 w-3" />
+              <TextSearch className="h-3 w-3" />
               <span className="hidden sm:inline">Explain in Studio</span>
             </Link>
 

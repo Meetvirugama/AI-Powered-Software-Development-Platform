@@ -154,7 +154,7 @@ export function CodeChangesPanel({
       {/* ------------------------------------------------------------------ */}
       <div className="rounded-md border border-border/80 bg-background/40 p-4 space-y-3 min-w-0">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h4 className="text-xs font-semibold uppercase text-muted-foreground tracking-wider flex items-center gap-1.5">
+          <h4 className="text-xs font-semibold text-muted-foreground flex items-center gap-1.5">
             <Layers className="h-3.5 w-3.5 text-primary shrink-0" />
             Planned Changes (Pre-Execution Forecast)
           </h4>
@@ -219,7 +219,7 @@ export function CodeChangesPanel({
       {/* ------------------------------------------------------------------ */}
       <div className="space-y-3 min-w-0">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h4 className="text-xs font-semibold uppercase text-muted-foreground tracking-wider flex items-center gap-1.5">
+          <h4 className="text-xs font-semibold text-muted-foreground flex items-center gap-1.5">
             <FileCode className="h-3.5 w-3.5 text-emerald-700 dark:text-emerald-400 shrink-0" />
             Actual Workspace Modifications
           </h4>
@@ -374,7 +374,7 @@ export function CodeChangesPanel({
                       </div>
                       {fileFindings.map((f) => (
                         <div key={f.id} className="pl-5 text-rose-800/90 dark:text-rose-200/90 font-mono text-[10px] flex flex-wrap items-center gap-2 min-w-0">
-                          <span className="uppercase font-bold text-[9px] bg-rose-500/20 px-1 rounded shrink-0">{f.severity}</span>
+                          <span className="font-medium text-xs bg-rose-500/20 px-1 rounded shrink-0">{f.severity}</span>
                           <span className="break-words">{f.message}</span>
                           {f.line_number && <span className="text-muted-foreground shrink-0">(Line {f.line_number})</span>}
                         </div>

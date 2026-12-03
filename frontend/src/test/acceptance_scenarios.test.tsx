@@ -129,7 +129,7 @@ describe('Final Acceptance Scenarios (Week 3 Days 5–7)', () => {
       });
 
       // Status badge shows REJECTED
-      expect(screen.getByTestId('status-badge')).toHaveTextContent('REJECTED');
+      expect(screen.getByTestId('status-badge')).toHaveTextContent('Rejected');
 
       // Zero execution buttons exist
       expect(screen.queryByRole('button', { name: /start execution/i })).not.toBeInTheDocument();
@@ -148,7 +148,7 @@ describe('Final Acceptance Scenarios (Week 3 Days 5–7)', () => {
       });
 
       // Status is FAILED
-      expect(screen.getByTestId('status-badge')).toHaveTextContent('FAILED');
+      expect(screen.getByTestId('status-badge')).toHaveTextContent('Failed');
 
       // Repair tracker shows 3/3 exhausted banner
       await waitFor(() => {

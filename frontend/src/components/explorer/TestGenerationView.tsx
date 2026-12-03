@@ -319,7 +319,7 @@ export function TestGenerationView({
               <AlertTriangle className="h-4 w-4 text-amber-400 shrink-0" />
             )}
             <div>
-              <div className="text-[10px] font-mono uppercase tracking-wider opacity-80">
+              <div className="text-xs opacity-80">
                 Verification Pipeline Status
               </div>
               <div className="text-xs font-bold font-mono tracking-tight flex items-center gap-1.5">
@@ -340,7 +340,7 @@ export function TestGenerationView({
 
           <span
             className={cn(
-              'px-2 py-0.5 rounded-full text-[10px] font-mono uppercase font-semibold border',
+              'px-2 py-0.5 rounded-[4px] text-xs font-semibold border',
               verificationStatus === 'VERIFIED'
                 ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
                 : verificationStatus === 'REJECTED'
@@ -356,7 +356,7 @@ export function TestGenerationView({
 
         {result.verification_reasons && result.verification_reasons.length > 0 && (
           <div className="pt-2 border-t border-current/15 space-y-1">
-            <div className="text-[10px] font-mono uppercase tracking-wider opacity-80">
+            <div className="text-xs opacity-80">
               Verification Details:
             </div>
             {result.verification_reasons.map((reason, idx) => (
@@ -443,7 +443,7 @@ export function TestGenerationView({
               <Gauge className="h-3.5 w-3.5 text-primary" />
               <span>Runtime Coverage Attribution</span>
               {coverageReport.coverage_attributable_to_generated_tests && (
-                <span className="px-1.5 py-0.5 rounded text-[10px] font-mono font-bold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
+                <span className="px-1.5 py-0.5 rounded text-xs font-medium bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
                   Attributed
                 </span>
               )}
@@ -461,7 +461,7 @@ export function TestGenerationView({
             <div className="space-y-2.5 pt-1 border-t border-border/40">
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono text-[11px]">
                 <div className="p-2 rounded-lg bg-muted/20 border border-border/40 space-y-1">
-                  <div className="text-[10px] text-muted-foreground uppercase">Baseline Line Cov</div>
+                  <div className="text-xs text-muted-foreground">Baseline Line Cov</div>
                   <div className="text-sm font-semibold text-foreground">
                     {coverageReport.baseline_line_coverage !== null && coverageReport.baseline_line_coverage !== undefined
                       ? `${coverageReport.baseline_line_coverage}%`
@@ -469,7 +469,7 @@ export function TestGenerationView({
                   </div>
                 </div>
                 <div className="p-2 rounded-lg bg-muted/20 border border-border/40 space-y-1">
-                  <div className="text-[10px] text-muted-foreground uppercase">Final Line Cov</div>
+                  <div className="text-xs text-muted-foreground">Final Line Cov</div>
                   <div className="text-sm font-semibold text-emerald-400">
                     {coverageReport.final_line_coverage !== null && coverageReport.final_line_coverage !== undefined
                       ? `${coverageReport.final_line_coverage}%`
@@ -477,7 +477,7 @@ export function TestGenerationView({
                   </div>
                 </div>
                 <div className="p-2 rounded-lg bg-muted/20 border border-border/40 space-y-1">
-                  <div className="text-[10px] text-muted-foreground uppercase">Line Gain</div>
+                  <div className="text-xs text-muted-foreground">Line Gain</div>
                   <div className="text-sm font-semibold text-primary">
                     {coverageReport.line_coverage_gain !== null && coverageReport.line_coverage_gain !== undefined
                       ? `${coverageReport.line_coverage_gain > 0 ? '+' : ''}${coverageReport.line_coverage_gain}%`
@@ -485,7 +485,7 @@ export function TestGenerationView({
                   </div>
                 </div>
                 <div className="p-2 rounded-lg bg-muted/20 border border-border/40 space-y-1">
-                  <div className="text-[10px] text-muted-foreground uppercase">New Lines Covered</div>
+                  <div className="text-xs text-muted-foreground">New Lines Covered</div>
                   <div className="text-sm font-semibold text-blue-400">
                     {coverageReport.newly_covered_lines ? coverageReport.newly_covered_lines.length : 0}
                   </div>
@@ -567,7 +567,7 @@ export function TestGenerationView({
               <FlaskConical className="h-3.5 w-3.5" />
             </div>
             <div>
-              <div className="text-[10px] font-mono uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
+              <div className="text-xs text-muted-foreground flex items-center gap-1.5">
                 <span>Detected Framework</span>
                 <span className="text-[9px] px-1 rounded bg-muted/60 text-muted-foreground">
                   Repository Engine
@@ -641,13 +641,13 @@ export function TestGenerationView({
       {/* -------------------------------------------------------------- */}
       <div className="rounded-xl border border-border/80 bg-background/60 p-3 space-y-2">
         <div className="flex items-center justify-between gap-2">
-          <div className="text-[10px] font-mono uppercase tracking-wider text-muted-foreground flex items-center gap-1">
+          <div className="text-xs text-muted-foreground flex items-center gap-1">
             <FileCode className="h-3 w-3 text-primary" />
             <span>Proposed Test Path:</span>
           </div>
 
           {proposedPathStatus === 'EXISTS' ? (
-            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-mono font-medium bg-amber-500/15 text-amber-400 border border-amber-500/30">
+            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[4px] text-xs font-medium bg-amber-500/15 text-amber-400 border border-amber-500/30">
               <AlertTriangle className="h-2.5 w-2.5" />
               File Exists (Collision Detected)
             </span>
@@ -741,7 +741,7 @@ export function TestGenerationView({
             <div className="space-y-3 pt-1 border-t border-border/40">
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono text-[11px]">
                 <div className="p-2 rounded-lg bg-muted/20 border border-border/40 space-y-1">
-                  <div className="text-[10px] text-muted-foreground uppercase">Req. Coverage</div>
+                  <div className="text-xs text-muted-foreground">Req. Coverage</div>
                   <div className="text-sm font-semibold text-emerald-400">
                     {qualityReport.requirement_coverage_percent !== null && qualityReport.requirement_coverage_percent !== undefined
                       ? `${qualityReport.requirement_coverage_percent}%`
@@ -749,7 +749,7 @@ export function TestGenerationView({
                   </div>
                 </div>
                 <div className="p-2 rounded-lg bg-muted/20 border border-border/40 space-y-1">
-                  <div className="text-[10px] text-muted-foreground uppercase">Line Coverage</div>
+                  <div className="text-xs text-muted-foreground">Line Coverage</div>
                   <div className="text-sm font-semibold text-blue-400">
                     {qualityReport.line_coverage_percent !== null && qualityReport.line_coverage_percent !== undefined
                       ? `${qualityReport.line_coverage_percent}%`
@@ -758,7 +758,7 @@ export function TestGenerationView({
                 </div>
                 <div className="p-2 rounded-lg bg-muted/20 border border-border/40 space-y-1">
                   <div
-                    className="text-[10px] text-muted-foreground uppercase"
+                    className="text-xs text-muted-foreground"
                     title={
                       mutationIsEstimate
                         ? 'Estimated from requirement coverage and assertion quality (not measured)'
@@ -774,7 +774,7 @@ export function TestGenerationView({
                   </div>
                 </div>
                 <div className="p-2 rounded-lg bg-muted/20 border border-border/40 space-y-1">
-                  <div className="text-[10px] text-muted-foreground uppercase">Weak Assertions</div>
+                  <div className="text-xs text-muted-foreground">Weak Assertions</div>
                   <div className={`text-sm font-semibold ${qualityReport.weak_assertion_count > 0 ? 'text-rose-400' : 'text-emerald-400'}`}>
                     {qualityReport.weak_assertion_count}
                   </div>
@@ -832,7 +832,7 @@ export function TestGenerationView({
             </span>
           </div>
 
-          <span className="text-[10px] font-mono px-1.5 py-0.5 rounded border border-border/60 bg-muted/40 text-muted-foreground">
+          <span className="text-xs px-1.5 py-0.5 rounded border border-border/60 bg-muted/40 text-muted-foreground">
             Static Check
           </span>
         </div>
@@ -846,7 +846,7 @@ export function TestGenerationView({
         {/* Validation Errors List */}
         {!syntax_valid && validation_errors.length > 0 && (
           <div className="pt-2 border-t border-rose-500/20 space-y-1">
-            <div className="text-[10px] font-mono uppercase tracking-wider text-rose-400">
+            <div className="text-xs text-rose-400">
               Validation Errors ({validation_errors.length}):
             </div>
             <div className="space-y-1">
@@ -881,7 +881,7 @@ export function TestGenerationView({
               type="button"
               onClick={() => setActiveCategoryFilter('ALL')}
               data-active={activeCategoryFilter === 'ALL'}
-              className="px-2 py-0.5 rounded-full text-[10px] font-mono border border-border/60 text-muted-foreground hover:text-foreground data-[active=true]:bg-primary/20 data-[active=true]:text-primary data-[active=true]:border-primary/40 transition-colors"
+              className="px-2 py-0.5 rounded-[4px] text-xs border border-border/60 text-muted-foreground hover:text-foreground data-[active=true]:bg-primary/20 data-[active=true]:text-primary data-[active=true]:border-primary/40 transition-colors"
             >
               All ({covered_scenarios.length})
             </button>
@@ -890,7 +890,7 @@ export function TestGenerationView({
               onClick={() => setActiveCategoryFilter('normal')}
               data-active={activeCategoryFilter === 'normal'}
               className={cn(
-                'px-2 py-0.5 rounded-full text-[10px] font-mono border border-border/60 text-muted-foreground transition-colors',
+                'px-2 py-0.5 rounded-[4px] text-xs border border-border/60 text-muted-foreground transition-colors',
                 CATEGORY_CONFIG.normal.pillClass
               )}
             >
@@ -901,7 +901,7 @@ export function TestGenerationView({
               onClick={() => setActiveCategoryFilter('edge_case')}
               data-active={activeCategoryFilter === 'edge_case'}
               className={cn(
-                'px-2 py-0.5 rounded-full text-[10px] font-mono border border-border/60 text-muted-foreground transition-colors',
+                'px-2 py-0.5 rounded-[4px] text-xs border border-border/60 text-muted-foreground transition-colors',
                 CATEGORY_CONFIG.edge_case.pillClass
               )}
             >
@@ -912,7 +912,7 @@ export function TestGenerationView({
               onClick={() => setActiveCategoryFilter('failure_path')}
               data-active={activeCategoryFilter === 'failure_path'}
               className={cn(
-                'px-2 py-0.5 rounded-full text-[10px] font-mono border border-border/60 text-muted-foreground transition-colors',
+                'px-2 py-0.5 rounded-[4px] text-xs border border-border/60 text-muted-foreground transition-colors',
                 CATEGORY_CONFIG.failure_path.pillClass
               )}
             >
@@ -942,7 +942,7 @@ export function TestGenerationView({
                     </span>
                     <span
                       className={cn(
-                        'inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-mono uppercase tracking-wider border shrink-0',
+                        'inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-xs border shrink-0',
                         catConfig.badgeClass
                       )}
                     >
@@ -1030,11 +1030,11 @@ export function TestGenerationView({
                     <div className="flex items-center justify-between gap-2 flex-wrap">
                       <div className="flex items-center gap-1.5">
                         <span className="font-mono text-[10px] font-bold text-foreground">{req.requirement_id}</span>
-                        <span className="px-1.5 py-0.5 rounded text-[9px] font-mono uppercase bg-muted/60 text-muted-foreground">
+                        <span className="px-1.5 py-0.5 rounded text-xs bg-muted/60 text-muted-foreground">
                           {req.category}
                         </span>
                         <span
-                          className={`px-1.5 py-0.5 rounded text-[9px] font-mono uppercase ${
+                          className={`px-1.5 py-0.5 rounded text-xs ${
                             req.priority === 'CRITICAL'
                               ? 'bg-rose-500/20 text-rose-400 border border-rose-500/30 font-semibold'
                               : 'bg-muted/60 text-muted-foreground'
@@ -1209,7 +1209,7 @@ export function TestGenerationView({
       {/* -------------------------------------------------------------- */}
       {sources.length > 0 && (
         <div className="pt-2 border-t border-border/60 space-y-1.5">
-          <div className="text-[10px] font-mono uppercase tracking-wider text-muted-foreground">
+          <div className="text-xs text-muted-foreground">
             Analysis Context Sources ({sources.length}):
           </div>
           <div className="space-y-1">

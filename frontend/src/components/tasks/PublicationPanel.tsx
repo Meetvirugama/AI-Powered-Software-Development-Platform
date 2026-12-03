@@ -373,7 +373,7 @@ export function PublicationPanel({
 
           {activePR.summary && (
             <div className="p-3 rounded-md bg-background/60 border border-border text-xs space-y-1">
-              <span className="text-[11px] font-mono font-semibold uppercase text-muted-foreground tracking-[0.06em]">
+              <span className="text-xs font-semibold text-muted-foreground">
                 Generated PR Summary
               </span>
               <p className="text-foreground/90 whitespace-pre-wrap leading-relaxed">

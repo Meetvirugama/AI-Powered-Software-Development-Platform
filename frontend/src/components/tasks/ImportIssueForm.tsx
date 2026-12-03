@@ -260,7 +260,7 @@ export function ImportIssueForm() {
                         </span>
                         <span
                           className={cn(
-                            'text-[10px] uppercase font-mono px-1.5 py-0.5 rounded border',
+                            'text-xs px-1.5 py-0.5 rounded border',
                             issue.state === 'open'
                               ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/20'
                               : 'bg-zinc-500/10 text-zinc-700 dark:text-zinc-400 border-zinc-500/20'
@@ -327,7 +327,7 @@ export function ImportIssueForm() {
                     </span>
                     <span
                       className={cn(
-                        'text-xs font-mono uppercase px-2 py-0.5 rounded border',
+                        'text-xs px-2 py-0.5 rounded border',
                         selectedIssue.state === 'open'
                           ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/20'
                           : 'bg-zinc-500/10 text-zinc-700 dark:text-zinc-400 border-zinc-500/20'

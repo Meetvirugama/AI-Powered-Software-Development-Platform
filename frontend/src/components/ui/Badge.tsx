@@ -8,11 +8,11 @@ interface BadgeProps extends HTMLAttributes<HTMLSpanElement> {
 }
 
 const TONE_CLASSES: Record<BadgeTone, string> = {
-  neutral: 'border-border bg-muted/60 text-muted-foreground',
-  success: 'border-emerald-600/25 bg-emerald-500/8 text-emerald-700 dark:text-emerald-400',
-  warning: 'border-amber-600/25 bg-amber-500/8 text-amber-700 dark:text-amber-400',
-  danger: 'border-destructive/25 bg-destructive/8 text-destructive',
-  signal: 'border-signal/35 bg-signal-secondary/70 dark:bg-signal/15 text-orange-800 dark:text-signal-secondary',
+  neutral: 'bg-muted text-muted-foreground',
+  success: 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400',
+  warning: 'bg-amber-500/12 text-amber-800 dark:text-amber-400',
+  danger: 'bg-destructive/10 text-destructive',
+  signal: 'bg-signal-secondary text-orange-700 dark:text-orange-300',
 };
 
 /**
@@ -22,7 +22,7 @@ export function Badge({ tone = 'neutral', className, children, ...props }: Badge
   return (
     <span
       className={cn(
-        'inline-flex items-center gap-1 rounded-[4px] border px-1.5 py-0.5 text-[11px] font-medium leading-none tabular-nums',
+        'inline-flex items-center gap-1 rounded-[4px] px-1.5 py-[3px] text-xs font-medium leading-none tabular-nums',
         TONE_CLASSES[tone],
         className
       )}

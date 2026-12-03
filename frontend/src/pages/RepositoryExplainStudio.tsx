@@ -2,7 +2,7 @@ import { useState, useMemo, useEffect, useCallback } from 'react';
 import { findMatchingRepositoryFile } from '../lib/sourceReference';
 import { useParams, useNavigate } from 'react-router-dom';
 import {
-  Sparkles,
+  TextSearch,
   MessageSquare,
   ArrowRight,
   BookOpen,
@@ -274,7 +274,7 @@ export function RepositoryExplainStudio() {
               </>
             ) : (
               <>
-                <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                <TextSearch className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>Explain with Repository Context</span>
                 <span className="hidden lg:inline text-[10px] opacity-75 font-mono ml-1">⌘↵</span>
               </>
@@ -328,7 +328,7 @@ export function RepositoryExplainStudio() {
                   <span className="font-semibold text-xs text-foreground truncate">
                     Repository Intelligence Context
                   </span>
-                  <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border border-emerald-500/25 shrink-0">
+                  <span className="text-xs px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border border-emerald-500/25 shrink-0">
                     Indexed
                   </span>
                 </div>
@@ -512,7 +512,7 @@ export function RepositoryExplainStudio() {
           {explainMutation.isPending ? (
             <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-3">
               <div className="h-12 w-12 rounded-full bg-primary/10 border border-primary/20 flex items-center justify-center text-primary animate-pulse">
-                <Sparkles className="h-6 w-6 animate-spin" />
+                <TextSearch className="h-6 w-6 animate-spin" />
               </div>
               <h3 className="text-sm font-semibold text-foreground" aria-live="polite">
                 {explainMutation.stageMessage || 'Synthesizing repository intelligence...'}
@@ -580,7 +580,7 @@ export function RepositoryExplainStudio() {
                   disabled={!selectedFile}
                   className="w-full"
                 >
-                  <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                  <TextSearch className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>
                     Explain Current File ({selectedFile?.path.split('/').pop() ?? 'None'})
                   </span>

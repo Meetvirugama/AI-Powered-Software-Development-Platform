@@ -6,7 +6,7 @@ import { useRubberBandScroll } from '../../hooks/useRubberBandScroll';
 import {
   FolderGit2,
   MessageSquare,
-  Sparkles,
+  TextSearch,
   ShieldAlert,
   FlaskConical,
   FileCheck,
@@ -135,20 +135,20 @@ export function RepoHeaderControls({
           <ArrowLeft className="h-3.5 w-3.5" />
         </Link>
 
-        <div className="flex items-center gap-1 min-w-0 text-xs sm:text-[13px] font-medium">
+        <div className="flex items-center gap-1 min-w-0 shrink-0 text-[13px] font-medium">
           {repoOrg && (
             <>
               <span className="hidden sm:inline text-muted-foreground truncate">{repoOrg}</span>
               <span className="hidden sm:inline text-muted-foreground/60">/</span>
             </>
           )}
-          <span className="text-foreground font-semibold truncate max-w-[100px] sm:max-w-[200px]">
+          <span className="text-foreground font-semibold truncate max-w-[38vw] sm:max-w-[200px]">
             {repoName}
           </span>
         </div>
 
         {repository?.default_branch && (
-          <div ref={branchMenuRef} className="relative">
+          <div ref={branchMenuRef} className="relative min-w-0">
             <button
               type="button"
               onClick={() => setIsBranchMenuOpen((prev) => !prev)}
@@ -164,7 +164,7 @@ export function RepoHeaderControls({
               ) : (
                 <GitBranch className="h-3 w-3" />
               )}
-              <span className="max-w-[85px] sm:max-w-[140px] truncate">{repository.default_branch}</span>
+              <span className="max-w-[56px] sm:max-w-[140px] truncate">{repository.default_branch}</span>
               <ChevronDown className="h-3 w-3 opacity-70" />
             </button>
 
@@ -413,7 +413,7 @@ export function StudioActivityRail({ repoId, fileCount }: StudioActivityRailProp
       title: fileCount ? `Explorer (${fileCount} files)` : 'Explorer',
     },
     { to: `/app/repositories/${repoId}/chat`, end: false, label: 'Chat', icon: MessageSquare, title: 'Chat Studio' },
-    { to: `/app/repositories/${repoId}/explain`, end: false, label: 'Explain', icon: Sparkles, title: 'Explain Studio' },
+    { to: `/app/repositories/${repoId}/explain`, end: false, label: 'Explain', icon: TextSearch, title: 'Explain Studio' },
     { to: `/app/repositories/${repoId}/bugs`, end: false, label: 'Bug Hunter', icon: ShieldAlert, title: 'Bug Hunter' },
     { to: `/app/repositories/${repoId}/tests`, end: false, label: 'Test Studio', icon: FlaskConical, title: 'Test Studio' },
     { to: `/app/repositories/${repoId}/review`, end: false, label: 'Code Review', icon: FileCheck, title: 'Code Review Studio' },

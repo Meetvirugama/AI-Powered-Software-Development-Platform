@@ -326,7 +326,7 @@ export function ApprovalHistoryPanel({
                   {/* Sanitized Arguments with [REDACTED] */}
                   {appr.sanitized_arguments && Object.keys(appr.sanitized_arguments).length > 0 && (
                     <div className="space-y-1">
-                      <span className="text-[10px] font-semibold text-muted-foreground uppercase">
+                      <span className="text-xs font-semibold text-muted-foreground">
                         Sanitized Arguments
                       </span>
                       <pre className="p-2 rounded bg-background/80 border border-border/80 text-[11px] font-mono text-foreground/90 overflow-x-auto max-h-32">
@@ -407,7 +407,7 @@ export function ApprovalHistoryPanel({
                   {/* Elicitation Payload / Details */}
                   {elic.elicitation_payload && (
                     <div className="space-y-1">
-                      <span className="text-[10px] font-semibold text-muted-foreground uppercase">
+                      <span className="text-xs font-semibold text-muted-foreground">
                         Request Details
                       </span>
                       <pre className="p-2 rounded bg-background/80 border border-border/80 text-[11px] font-mono text-foreground/90 overflow-x-auto max-h-32">
@@ -419,7 +419,7 @@ export function ApprovalHistoryPanel({
                   {/* Response Summary if responded */}
                   {elic.elicitation_response && Object.keys(elic.elicitation_response).length > 0 && (
                     <div className="space-y-1">
-                      <span className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-400 uppercase">
+                      <span className="text-xs font-semibold text-emerald-700 dark:text-emerald-400">
                         Submitted Response
                       </span>
                       <pre className="p-2 rounded bg-background/80 border border-emerald-500/20 text-[11px] font-mono text-emerald-800 dark:text-emerald-300 overflow-x-auto max-h-32">

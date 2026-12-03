@@ -6,7 +6,7 @@ import { http, HttpResponse } from 'msw';
 import { server } from '../mocks/server';
 import { resetMockStore } from '../mocks/handlers';
 import { TaskStatus, type TaskDetailResponse, type TaskEvent } from '../types/task';
-import { TaskStatusBadge } from '../components/tasks/TaskStatusBadge';
+import { TaskStatusBadge, taskStatusLabel } from '../components/tasks/TaskStatusBadge';
 import { TaskCard } from '../components/tasks/TaskCard';
 import { Tasks } from '../pages/Tasks';
 import { CreateTask } from '../pages/CreateTask';
@@ -194,7 +194,7 @@ describe('TaskStatusBadge', () => {
       const badge = screen.getByTestId('status-badge');
       expect(badge).toHaveAttribute('data-status', status);
       expect(badge.className).toContain(`badge-${status.toLowerCase()}`);
-      expect(badge.textContent).toBe(status.replace(/_/g, ' '));
+      expect(badge.textContent).toBe(taskStatusLabel(status));
       unmount();
     }
   });
@@ -224,7 +224,7 @@ describe('TaskCard', () => {
 
     expect(screen.getByText('Implement Exponential Backoff')).toBeInTheDocument();
     expect(screen.getByText('repo-1')).toBeInTheDocument();
-    expect(screen.getByTestId('status-badge')).toHaveTextContent('PENDING APPROVAL');
+    expect(screen.getByTestId('status-badge')).toHaveTextContent('Pending approval');
     expect(screen.getByText(/1 req/)).toBeInTheDocument();
     expect(screen.getByText('v1')).toBeInTheDocument();
     expect(screen.getByText('Issue #99')).toBeInTheDocument();
@@ -762,7 +762,7 @@ describe('TaskDetail Page', () => {
       expect(
         screen.getByRole('heading', { name: 'Fix Token Budget Overflow in AST Analyzer' })
       ).toBeInTheDocument();
-      expect(screen.getByTestId('status-badge')).toHaveTextContent('PENDING APPROVAL');
+      expect(screen.getByTestId('status-badge')).toHaveTextContent('Pending approval');
       expect(screen.getByText('Implementation Plan')).toBeInTheDocument();
       expect(screen.getByText('Approval & Rejection History')).toBeInTheDocument();
       expect(screen.getByText('Lifecycle & Event Timeline')).toBeInTheDocument();

@@ -128,7 +128,7 @@ export function FilePreviewModal({
             <div className="space-y-4">
               {fileData?.symbols && fileData.symbols.length > 0 && (
                 <div className="rounded-lg border border-border bg-muted/20 p-3 space-y-2">
-                  <span className="font-sans text-xs font-semibold text-muted-foreground uppercase tracking-wider">
+                  <span className="font-sans text-xs font-semibold text-muted-foreground">
                     Extracted Symbols ({fileData.symbols.length})
                   </span>
                   <div className="flex flex-wrap gap-2">

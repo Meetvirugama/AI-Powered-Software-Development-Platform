@@ -262,7 +262,7 @@ export function AnalysisHistoryDrawer({
             <h3 className="text-sm font-semibold text-foreground">
               Analysis History & Reopen
             </h3>
-            <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-muted text-muted-foreground border border-border">
+            <span className="text-xs px-2 py-0.5 rounded-[4px] bg-muted text-muted-foreground border border-border">
               {totalRuns} {totalRuns === 1 ? 'run' : 'runs'}
             </span>
           </div>
@@ -283,7 +283,7 @@ export function AnalysisHistoryDrawer({
 
               {showExportMenu && (
                 <div className="absolute right-0 top-full mt-1.5 w-52 rounded-lg border border-border bg-card shadow-lg p-2 z-50 space-y-2">
-                  <div className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider px-1">
+                  <div className="text-xs font-semibold text-muted-foreground px-1">
                     Evaluation Dataset (Issue #195)
                   </div>
                   <div className="space-y-1">
@@ -301,7 +301,7 @@ export function AnalysisHistoryDrawer({
                       className="w-full text-left px-2 py-1.5 text-xs rounded hover:bg-accent flex items-center justify-between cursor-pointer"
                     >
                       <span>Langfuse Dataset</span>
-                      <span className="text-[10px] text-primary font-mono">Langfuse</span>
+                      <span className="text-xs text-primary">Langfuse</span>
                     </button>
                     <button
                       type="button"
@@ -479,7 +479,7 @@ export function AnalysisHistoryDrawer({
 
                       <span
                         className={cn(
-                          'px-1.5 py-0.5 rounded text-[9px] font-mono uppercase font-bold',
+                          'px-1.5 py-0.5 rounded text-xs font-medium',
                           run.status === 'COMPLETED'
                             ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'
                             : 'bg-rose-500/10 text-rose-400 border border-rose-500/20'

@@ -307,7 +307,7 @@ export const RepositoryCard = memo(function RepositoryCard({ repo }: RepositoryC
         ) : (
           <Button
             size="sm"
-            variant="primary"
+            variant="secondary"
             onClick={() => navigate(`/app/repositories/${repo.id}/chat`)}
             aria-label={`Ask about ${repo.name}`}
             className="flex-1 h-8"

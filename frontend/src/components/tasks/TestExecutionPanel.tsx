@@ -263,7 +263,7 @@ export function TestExecutionPanel({
                     <span
                       data-testid={`test-outcome-badge-${run.attempt ?? idx + 1}`}
                       className={cn(
-                        'font-mono text-[11px] font-semibold px-2 py-0.5 rounded border uppercase flex items-center gap-1',
+                        'text-xs font-semibold px-2 py-0.5 rounded border flex items-center gap-1',
                         badgeClass
                       )}
                     >
@@ -354,7 +354,7 @@ export function TestExecutionPanel({
                     {/* Failed Test Names */}
                     {run.failed_test_names && run.failed_test_names.length > 0 && (
                       <div className="space-y-1">
-                        <span className="text-[11px] font-semibold text-rose-700 dark:text-rose-400 uppercase tracking-wider flex items-center gap-1">
+                        <span className="text-xs font-semibold text-rose-700 dark:text-rose-400 flex items-center gap-1">
                           <XCircle className="h-3 w-3" /> Failed Tests ({run.failed_test_names.length})
                         </span>
                         <ul className="list-disc list-inside space-y-0.5 bg-rose-500/10 dark:bg-rose-950/20 border border-rose-500/30 p-2.5 rounded font-mono text-xs text-rose-800 dark:text-rose-300">
@@ -368,7 +368,7 @@ export function TestExecutionPanel({
                     {/* Output Summary */}
                     {run.output_summary && (
                       <div className="space-y-1">
-                        <span className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider">
+                        <span className="text-xs font-semibold text-muted-foreground">
                           Outcome Summary
                         </span>
                         <p className="p-2.5 rounded bg-background/70 border border-border/70 font-mono text-xs text-foreground/90 whitespace-pre-wrap break-words">
@@ -380,7 +380,7 @@ export function TestExecutionPanel({
                     {/* Stdout / Stderr logs (bounded & safe as text) */}
                     {(run.stdout || run.stderr) && (
                       <div className="space-y-2">
-                        <span className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider flex items-center gap-1.5">
+                        <span className="text-xs font-semibold text-muted-foreground flex items-center gap-1.5">
                           <Terminal className="h-3 w-3" />
                           Execution Logs (Bounded)
                         </span>

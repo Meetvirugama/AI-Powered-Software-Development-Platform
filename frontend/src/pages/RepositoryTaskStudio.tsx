@@ -1333,7 +1333,7 @@ export function RepositoryTaskStudio() {
                 <div className="ci-card-surface border-l-[3px] border-l-signal p-4 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-4">
                   <div className="space-y-1 min-w-0">
                     <div className="flex items-center gap-2">
-                      <span className="text-[10px] font-mono uppercase font-semibold tracking-[0.06em] px-2 py-0.5 rounded bg-muted text-muted-foreground border border-border">
+                      <span className="text-xs font-semibold px-2 py-0.5 rounded bg-muted text-muted-foreground border border-border">
                         Next: {nextStepInfo.stage}
                       </span>
                       {nextStepInfo.inProgress && (

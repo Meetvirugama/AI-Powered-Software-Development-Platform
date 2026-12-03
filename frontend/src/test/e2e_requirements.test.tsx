@@ -21,7 +21,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { http, HttpResponse } from 'msw';
 import { server } from '../mocks/server';
 import { apiClient, normaliseError } from '../services/api';
-import { TaskStatusBadge } from '../components/tasks/TaskStatusBadge';
+import { TaskStatusBadge, taskStatusLabel } from '../components/tasks/TaskStatusBadge';
 import {
   createTask,
   listTasks,
@@ -246,7 +246,7 @@ describe('Tier 1: Functional Feature Coverage', () => {
       const { unmount } = render(<TaskStatusBadge status={canonicalStatus} />);
       const badge = screen.getByTestId('status-badge');
       expect(badge).toHaveAttribute('data-status', canonicalStatus);
-      expect(badge.textContent).toBe(canonicalStatus.replace(/_/g, ' '));
+      expect(badge.textContent).toBe(taskStatusLabel(canonicalStatus));
       expect(badge.className).toContain(`badge-${canonicalStatus.toLowerCase()}`);
       unmount();
     }

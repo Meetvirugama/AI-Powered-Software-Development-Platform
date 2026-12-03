@@ -15,7 +15,7 @@ import {
   Check,
   RefreshCw,
   Layers,
-  Sparkles,
+  TextSearch,
 } from 'lucide-react';
 import {
   listMemories,
@@ -328,7 +328,7 @@ export function ProjectMemoryPanel({
               <div className="space-y-4">
                 <div className="rounded-lg border border-border bg-muted/20 p-3 text-xs text-muted-foreground space-y-1">
                   <div className="font-semibold text-foreground flex items-center gap-1.5">
-                    <Sparkles className="h-3.5 w-3.5 text-primary" />
+                    <TextSearch className="h-3.5 w-3.5 text-primary" />
                     Model Context Protocol (MCP 2025-11-25) Integration
                   </div>
                   <p>

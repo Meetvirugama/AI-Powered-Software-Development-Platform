@@ -13,9 +13,9 @@ export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
 }
 
 const VARIANT_CLASSES: Record<ButtonVariant, string> = {
-  cta: 'bg-cta text-cta-foreground border border-cta hover:opacity-90',
+  cta: 'bg-cta text-cta-foreground border border-cta hover:brightness-95',
   primary: 'bg-primary text-primary-foreground border border-primary hover:opacity-90',
-  secondary: 'bg-background text-foreground border border-border hover:bg-accent',
+  secondary: 'bg-card text-foreground border border-border hover:bg-accent',
   ghost: 'bg-transparent text-muted-foreground border border-transparent hover:text-foreground hover:bg-accent/70',
   destructive: 'bg-background text-destructive border border-border hover:bg-destructive/10 hover:border-destructive/40',
 };
@@ -28,7 +28,7 @@ const SIZE_CLASSES: Record<ButtonSize, string> = {
 };
 
 /**
- * Shared accessible button implementing crisp 1px step on hover and tactile press settlement.
+ * Shared accessible button. Flat, no hover lift; slight press settle.
  */
 export function Button({
   variant = 'secondary',
@@ -50,8 +50,8 @@ export function Button({
       className={cn(
         'inline-flex items-center justify-center font-medium whitespace-nowrap select-none cursor-pointer',
         'transition-[background-color,border-color,color,opacity,transform,scale] duration-150 ease-[cubic-bezier(.2,.8,.2,1)]',
-        'hover:-translate-y-px active:scale-[0.97]',
-        'disabled:opacity-45 disabled:pointer-events-none disabled:hover:translate-y-0 disabled:active:scale-100',
+        'active:scale-[0.98]',
+        'disabled:opacity-45 disabled:pointer-events-none disabled:active:scale-100',
         'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring',
         VARIANT_CLASSES[variant],
         SIZE_CLASSES[size],

@@ -47,7 +47,7 @@ export function applyThemeToDocument(resolved: ResolvedTheme, suppressTransition
   }
   const themeMeta = document.querySelector('meta[name="theme-color"]');
   if (themeMeta) {
-    themeMeta.setAttribute('content', resolved === 'dark' ? '#0A0A0A' : '#FFFFFF');
+    themeMeta.setAttribute('content', resolved === 'dark' ? '#15130F' : '#FFFFFF');
   }
   if (suppressTransitions) {
     // Force style recalculation while transitions are disabled so the flip paints cleanly in one frame.

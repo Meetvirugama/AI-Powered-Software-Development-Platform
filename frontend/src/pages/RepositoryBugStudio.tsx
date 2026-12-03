@@ -177,7 +177,7 @@ export function RepositoryBugStudio() {
             type="button"
             onClick={handleRunScan}
             disabled={!selectedFile || bugMutation.isPending}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-rose-700 hover:bg-rose-600 text-white text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md bg-cta text-cta-foreground hover:brightness-95 text-[13px] font-medium transition-[filter] cursor-pointer disabled:opacity-50"
           >
             {bugMutation.isPending ? (
               <>

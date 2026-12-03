@@ -426,7 +426,7 @@ export function TaskDetail() {
           {/* -------------------------------------------------------------- */}
           <div id="section-overview" className="ci-card-surface p-5 sm:p-6 space-y-6">
             <div>
-              <h2 className="text-[11px] font-mono font-semibold uppercase text-muted-foreground tracking-[0.06em] mb-2">
+              <h2 className="text-xs font-semibold text-muted-foreground mb-2">
                 Task Description
               </h2>
               <p className="text-sm sm:text-base text-foreground/90 leading-relaxed whitespace-pre-wrap max-w-[65ch]">
@@ -435,7 +435,7 @@ export function TaskDetail() {
             </div>
 
             <div className="border-t border-border/80 pt-5">
-              <h2 className="text-[11px] font-mono font-semibold uppercase text-muted-foreground tracking-[0.06em] mb-3 flex items-center gap-1.5">
+              <h2 className="text-xs font-semibold text-muted-foreground mb-3 flex items-center gap-1.5">
                 <Layers className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
                 Segregated Requirements ({task.requirements?.length || 0})
               </h2>
@@ -493,7 +493,7 @@ export function TaskDetail() {
             {/* Assumptions & Constraints Grid */}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6 border-t border-border/80 pt-5">
               <div className="min-w-0">
-                <h2 className="text-[11px] font-mono font-semibold uppercase text-muted-foreground tracking-[0.06em] mb-3 flex items-center gap-1.5">
+                <h2 className="text-xs font-semibold text-muted-foreground mb-3 flex items-center gap-1.5">
                   <HelpCircle className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
                   Assumptions ({task.assumptions?.length || 0})
                 </h2>
@@ -510,7 +510,7 @@ export function TaskDetail() {
                             {asm.id || `asm-${idx + 1}`}
                           </span>
                           <div className="flex items-center gap-2">
-                            <span className="font-mono text-[10px] uppercase text-muted-foreground">
+                            <span className="text-xs text-muted-foreground">
                               {asm.risk_level} risk
                             </span>
                             {asm.unresolved && <Badge tone="warning">Unresolved</Badge>}
@@ -526,7 +526,7 @@ export function TaskDetail() {
               </div>
 
               <div className="min-w-0">
-                <h2 className="text-[11px] font-mono font-semibold uppercase text-muted-foreground tracking-[0.06em] mb-3 flex items-center gap-1.5">
+                <h2 className="text-xs font-semibold text-muted-foreground mb-3 flex items-center gap-1.5">
                   <ShieldAlert className="h-3.5 w-3.5 text-amber-700 dark:text-amber-400" aria-hidden="true" />
                   Constraints ({task.constraints?.length || 0})
                 </h2>

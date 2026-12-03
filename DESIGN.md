@@ -1,30 +1,26 @@
 ---
 name: MoonLit Design System
-description: De-slopped engineering workspace built on Obsidian dark (#0A0A0A) and Pure White light (#FFFFFF) surfaces with MoonLit Ember (#EA580C / #FB923C / #FFEDD5) accents, Warm Cream (#FFF7ED) / Stone (#292524) ink, IBM Plex Sans, JetBrains Mono Variable, and reactive composite motion.
+description: Paper & Vermilion. Quiet paper surfaces (#FFFFFF light / #15130F dark), warm ink, one vermilion accent (#D9381E / #FF5A36), calm status colours, Inter for UI and JetBrains Mono for code only.
 colors:
-  bg-canvas: "#0A0A0A"
-  bg-panel: "#131211"
-  bg-surface: "#1C1917"
-  fg-primary: "#FFF7ED"
-  fg-secondary: "#B8ADA3"
-  border-hairline: "rgba(255, 247, 237, 0.12)"
+  bg-canvas: "#15130F"
+  bg-panel: "#1E1B17"
+  fg-primary: "#F2EFEA"
+  fg-secondary: "#A39E96"
+  border-hairline: "#2E2A25"
   light-bg-canvas: "#FFFFFF"
-  light-bg-panel: "#FFFFFF"
-  light-bg-surface: "#FFEDD5"
-  light-fg-primary: "#292524"
-  light-fg-secondary: "#655E58"
-  light-border-hairline: "#E5E2DF"
-  accent-primary: "#EA580C"
-  accent-secondary-dark: "#FB923C"
-  accent-secondary-light: "#FFEDD5"
-  accent-ink-dark: "#0A0A0A"
-  accent-ink-light: "#0A0A0A"
-  status-warning: "#D97706"
-  status-error: "#DC2626"
+  light-bg-panel: "#F6F5F3"
+  light-fg-primary: "#111111"
+  light-fg-secondary: "#5F5B55"
+  light-border-hairline: "#E4E1DC"
+  accent-light: "#D9381E"
+  accent-dark: "#FF5A36"
+  status-ok: "#1A7F37"
+  status-warning: "#9A6700"
+  status-error: "#CF222E"
 typography:
-  sans: "IBM Plex Sans"
+  sans: "Inter Variable"
   mono: "JetBrains Mono Variable"
-  display: "IBM Plex Sans"
+  display: "Inter Variable"
 rounded:
   tag: "4px"
   code: "6px"
@@ -69,19 +65,33 @@ The interface cleanly separates three operating modes:
 
 ## Colors
 
-The palette follows a strict **92 / 6 / 2** restraint split based on **Obsidian Dark (`#0A0A0A`)** and **Pure White (`#FFFFFF`)**, accented with warm ember orange:
-- **92% Neutral Structure** — Pure Obsidian `#0A0A0A` / `#131211` (Dark) or Crisp White `#FFFFFF` (Light), separated by subtle `1px` hairlines (`rgba(255, 247, 237, 0.12)` dark / `#E5E2DF` light) and warm cream (`#FFF7ED` dark) or stone charcoal (`#292524` light) ink.
-- **6% Quiet Surfaces** — Subtle lifted surfaces `#1C1917` (dark) and warm peach-tint `#FFEDD5` (light secondary accent / hover wash).
-- **2% MoonLit Ember Accents** — Primary **`#EA580C`** (`--cta` / `--signal`, paired with `#0A0A0A` ink for `5.57:1` WCAG AA CTA contrast) and Dark Secondary **`#FB923C`** (`--signal-secondary` on dark for `9.0:1` AAA contrast highlights/icons) or Light Secondary **`#FFEDD5`** (`--signal-secondary` on light). Zero violet, indigo, or cold blue accents.
+**Paper & Vermilion.** Mostly paper and ink, one accent, and status colours that are muted rather than neon.
 
-**Strict Palette Prohibitions**:
-- **Zero violet, purple, indigo, or lavender (`#8B5CF6`, `#6366F1`, `#A855F7`)** anywhere in product surfaces, favicons, gradients, or charts.
-- **WCAG AA Contrast Floor**: All body text `>= 4.5:1`; all borders, icons, and focus indicators `>= 3:1`. Place dark `#0A0A0A` ink over `#EA580C` CTA fills (`5.57:1`).
+| Role | Light | Dark |
+|---|---|---|
+| Canvas | `#FFFFFF` | `#15130F` |
+| Panel / muted | `#F6F5F3` | `#1E1B17` |
+| Ink | `#111111` | `#F2EFEA` |
+| Muted ink | `#5F5B55` | `#A39E96` |
+| Hairline | `#E4E1DC` | `#2E2A25` |
+| Accent (`--cta`, `--signal`, `--ring`) | `#D9381E` (white text, 6.0:1) | `#FF5A36` (ink text) |
+
+- **One accent only.** Vermilion is for the single primary action on a screen, focus rings and the active-selection marker. Everything else is ink on paper.
+- **Status colours** are remapped in `src/index.css` (`@theme`) so existing Tailwind classes stay calm:
+  - `emerald`/`green` map to ok `#1A7F37`.
+  - `amber`/`yellow` map to warning `#9A6700`.
+  - `rose`/`red` map to error `#CF222E`.
+  - `orange` maps to the vermilion scale.
+  - `blue`/`sky`/`cyan`/`teal`/`indigo`/`violet`/`purple` and the grey families all map to one warm neutral scale.
+  - Use status colour only when it carries a meaning.
+- **No glows or gradients.** Surfaces are flat. Separation comes from hairlines and the panel tint.
+- **Contrast floor:** body text `>= 4.5:1`; borders, icons and focus rings `>= 3:1`.
 
 ## Typography
 
-- **Primary Sans**: `IBM Plex Sans` (self-hosted, crisp geometric-humanist neutrality tuned for dense dashboards and labels). Fallback: `-apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`.
-- **Code & Telemetry Mono**: `JetBrains Mono Variable` (self-hosted `@fontsource-variable/jetbrains-mono`, ligature-friendly clarity for paths, AST symbols, SHA hashes, diffs, and timestamps).
+- **UI Sans**: `Inter Variable` (self-hosted `@fontsource-variable/inter`, `cv11` + `ss01` features on). Fallback: `-apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`.
+- **Code Mono**: `JetBrains Mono Variable`, used **only for code**: source, file paths, symbols, SHAs and diffs. Labels, statuses, counts and timestamps are sans with `tabular-nums`.
+- **No CAPS micro-labels.** Section labels are sentence case, `12px`, weight `500`, muted ink, with no letter-spacing.
 - **Zero External Font CDNs**: Never inject Google Fonts `<link>` tags into `index.html`; fonts load locally with immutable caching.
 - **Type Scale & Disciplines**:
   - Hero Display (Login only): `clamp(2rem, 3.2vw, 3rem)` / weight `600` / tracking `-0.025em` / line-height `1.08`.
@@ -99,7 +109,7 @@ The palette follows a strict **92 / 6 / 2** restraint split based on **Obsidian 
   - **App Shell**: Single collapsible left sidebar + single `48px` top bar (`Section Title` + single `⌘K` + `ThemeToggle` + `Sign out`).
   - **Repository Studio Workspace (`IDE Activity Rail`)**: `RepositoryStudioLayout` portals repository breadcrumb, branch switcher, and sync state directly into the `48px` top bar (eliminating stacked multi-row headers) paired with a **`48px` vertical left studio icon rail** (`Explorer`, `Chat`, `Explain`, `Bug Hunter`, `Test Studio`, `Code Review`, `Task Planner`), recovering `~90px+` of vertical code height.
 - **Task Control Plane (`Split Pipeline Rail`)**: Sticky left `240px–260px` stage checklist rail paired with open `65ch` dossier and unified diff inspection panes + pinned bottom action footer.
-- **Zero Pill Soup & Zero Nested Cards**: Inline metadata (file counts, branch names, durations, line ranges) renders as plain muted monospace typography (`· 42 files · main`), reserving enclosed badges strictly for async execution states.
+- **Zero Pill Soup & Zero Nested Cards**: Inline metadata (file counts, durations, tool calls) is plain muted text. Enclosed tags are only for real states (task status, severity, confidence). They are square-ish (`4px`), borderless and tinted.
 - **Responsive Viewport & Mobile Safety**:
   - Full-height workspaces use `100dvh` (`100svh` for `/login` hero) instead of `100vh`.
   - Interactive mobile touch targets maintain `>= 44px` height/width; fixed bottom bars respect `env(safe-area-inset-bottom)`.
@@ -117,18 +127,19 @@ The palette follows a strict **92 / 6 / 2** restraint split based on **Obsidian 
 - `4px` (`rounded-sm`): Inputs, code blocks, inline citations, checkboxes.
 - `6px` (`rounded-md`): Buttons, studio tabs, list rows, dropdown menu items.
 - `8px` (`rounded-lg`): Cards, modals, dialogs, split app frames, toast items.
-- `9999px` (`rounded-full`): Live status pills, prototype picker, single avatar badges.
+- `9999px` (`rounded-full`): Avatars and status dots only. Never text pills.
 
 ## Components
 
-Every interactive primitive exposes five explicit states (`default`, `hover` gated behind `@media (hover: hover) and (pointer: fine)`, `active` tactile `scale: 0.97` with `transition: scale 150ms ease-out`, `:focus-visible` `2px` MoonLit Ember `#EA580C` ring offset by `2px`, and `disabled` at `45%` opacity with `cursor-not-allowed`):
+Every interactive primitive exposes five explicit states (`default`, `hover` gated behind `@media (hover: hover) and (pointer: fine)`, `active` tactile `scale: 0.97` with `transition: scale 150ms ease-out`, `:focus-visible` `2px` vermilion ring offset by `2px`, and `disabled` at `45%` opacity with `cursor-not-allowed`):
 
-- **`button-primary`**: MoonLit Ember (`#EA580C` fill with `#0A0A0A` ink), `6px` radius, `36px` standard (`44px` on Login hero & mobile), `font-weight: 600`.
-- **`button-secondary`**: Transparent/surface fill with `1px solid var(--border)`, warm hover (`#FFEDD5` light / `#1C1917` dark).
+- **`button-cta`**: Vermilion fill (`--cta`), one per screen, `6px` radius, `36px` standard (`44px` on the Login hero and on mobile). No hover lift; it darkens slightly on hover.
+- **`button-primary`**: Ink fill (`--primary`) for strong secondary actions.
+- **`button-secondary`**: Transparent/surface fill with `1px solid var(--border)`, neutral hover (`--accent`). Use this for repeated per-card actions such as *View* and *Ask AI*.
 - **`button-destructive`**: Outlined `#EF4444` / `#DC2626` warning text; always placed opposite primary confirmation controls and requiring deliberate confirmation for destructive task cancellation or revocation.
-- **`badge-status`**: Compact `2px` or `9999px` indicator pairing `6px` status dot with tabular monospace copy.
+- **`badge-status`**: `4px` borderless tinted tag in sentence case ("Pending approval", not `PENDING_APPROVAL`). Sans, `12px`, weight `500`.
 - **`studio-shell`**: Unified workspace frame compressing header height and routing cleanly to all 7 repository studios (`Explorer`, `Chat`, `Explain`, `Bug Hunter`, `Tests`, `Review`, `Tasks`).
-- **`code-frame`**: `1px` bordered container housing file header bar (path, copy action, language badge), monospace gutter with `tabular-nums`, highlighted symbol target line (`#EA580C` / `#FB923C` accent border indicator), and scrollable `scrollbar-gutter: stable` body.
+- **`code-frame`**: `1px` bordered container housing file header bar (path, copy action, language badge), monospace gutter with `tabular-nums`, highlighted symbol target line (vermilion accent border indicator), and scrollable `scrollbar-gutter: stable` body.
 - **`command-palette`**: Single global `⌘K` modal (`@/` cmdk pattern), never duplicated per page, entering from `scale(0.97)` + `opacity: 0`.
 - **`sticky-flow-footer`**: Fixed/sticky bottom action bar placing cancellation left and primary CTA right.
 
@@ -152,6 +163,6 @@ Every interactive primitive exposes five explicit states (`default`, `hover` gat
 - **Do**: Cite real `file:line` paths, AST symbol types, unified diff hunks, and actual API capabilities (`Tree-sitter`, `cAST`, `pgvector HNSW + FTS + RRF`, bounded `<= 3` repair).
 - **Do**: Reserve `Sonner` toast feedback for explicit user-initiated async outcomes and show honest `SSE Live` vs `Polling Fallback` state.
 - **Do**: Gate every hover style inside `@media (hover: hover) and (pointer: fine)` and add `touch-action: manipulation` on mobile interactive elements.
-- **Don't**: Use violet, indigo, purple gradients, `transition-all`, un-tabularized live numbers, `animate-pulse` on empty chrome buttons, or nested cards inside cards.
+- **Don't**: Use sparkle/magic-wand icons for AI features, CAPS tracked labels, monospace for non-code text, violet, indigo, purple gradients, `transition-all`, un-tabularized live numbers, `animate-pulse` on empty chrome buttons, or nested cards inside cards.
 - **Don't**: Exceed 1 primary CTA per viewport card or blend Persuade hero copy into Operate toolbars.
 - **Don't**: Hardcode visual Tailwind class assertions into unit tests—test ARIA roles, semantic states, and `data-*` contracts.

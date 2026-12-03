@@ -222,7 +222,7 @@ export function ExplanationResultView({
       {/* Confidence Header & Grounding Status                           */}
       {/* -------------------------------------------------------------- */}
       <div className="flex items-center justify-between gap-2 p-2.5 rounded-md border border-border bg-muted/20">
-        <span className="text-[11px] font-mono text-muted-foreground uppercase tracking-[0.06em]">
+        <span className="text-xs text-muted-foreground">
           Grounding Confidence:
         </span>
         <div
@@ -369,7 +369,7 @@ export function ExplanationResultView({
       {/* Section 1: Purpose & High-Level Summary                        */}
       {/* -------------------------------------------------------------- */}
       <section className="rounded-xl border border-border/80 bg-background/50 p-3.5 space-y-1.5 shadow-xs">
-        <div className="flex items-center gap-1.5 text-primary font-semibold text-xs uppercase tracking-wide">
+        <div className="flex items-center gap-1.5 text-primary font-semibold text-xs">
           <BookOpen className="h-3.5 w-3.5" />
           <span>1. Purpose & Overview</span>
         </div>
@@ -383,7 +383,7 @@ export function ExplanationResultView({
       {/* -------------------------------------------------------------- */}
       {detailed_explanation && (
         <section className="rounded-xl border border-border bg-card p-3.5 space-y-2">
-          <div className="flex items-center gap-1.5 text-foreground font-semibold text-xs uppercase tracking-wide font-mono">
+          <div className="flex items-center gap-1.5 text-foreground font-semibold text-xs">
             <Cpu className="h-3.5 w-3.5 text-muted-foreground" />
             <span>Deep Technical &amp; Architecture Breakdown</span>
           </div>
@@ -399,11 +399,11 @@ export function ExplanationResultView({
       {logic_flow && logic_flow.length > 0 && (
         <section className="rounded-xl border border-border/80 bg-background/50 p-3.5 space-y-2 shadow-xs">
           <div className="flex items-center justify-between">
-            <div className="flex items-center gap-1.5 text-primary font-semibold text-xs uppercase tracking-wide">
+            <div className="flex items-center gap-1.5 text-primary font-semibold text-xs">
               <ListOrdered className="h-3.5 w-3.5" />
               <span>2. Execution Walkthrough</span>
             </div>
-            <span className="text-[10px] font-mono text-muted-foreground">
+            <span className="text-xs text-muted-foreground">
               Click step to highlight code
             </span>
           </div>
@@ -477,7 +477,7 @@ export function ExplanationResultView({
       {/* -------------------------------------------------------------- */}
       {code_output_explanation && (
         <section className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-3.5 space-y-2 shadow-xs">
-          <div className="flex items-center gap-1.5 text-emerald-400 font-semibold text-xs uppercase tracking-wide font-mono">
+          <div className="flex items-center gap-1.5 text-emerald-400 font-semibold text-xs">
             <Terminal className="h-3.5 w-3.5" />
             <span>Code Output Explanation & Return Values</span>
           </div>
@@ -492,7 +492,7 @@ export function ExplanationResultView({
       {/* -------------------------------------------------------------- */}
       {code_issues_and_solutions && code_issues_and_solutions.length > 0 && (
         <section className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-3.5 space-y-2 shadow-xs">
-          <div className="flex items-center gap-1.5 text-amber-400 font-semibold text-xs uppercase tracking-wide font-mono">
+          <div className="flex items-center gap-1.5 text-amber-400 font-semibold text-xs">
             <Wrench className="h-3.5 w-3.5" />
             <span>Code Quality, Flaws & Solved Solutions ({code_issues_and_solutions.length})</span>
           </div>
@@ -518,7 +518,7 @@ export function ExplanationResultView({
       {corrected_code && (
         <section className="rounded-xl border border-primary/30 bg-primary/5 p-3.5 space-y-2 shadow-xs">
           <div className="flex items-center justify-between">
-            <div className="flex items-center gap-1.5 text-primary font-semibold text-xs uppercase tracking-wide font-mono">
+            <div className="flex items-center gap-1.5 text-primary font-semibold text-xs">
               <Code2 className="h-3.5 w-3.5" />
               <span>Corrected & Production-Ready Code Solution</span>
             </div>
@@ -561,7 +561,7 @@ export function ExplanationResultView({
       {/* -------------------------------------------------------------- */}
       <section className="rounded-xl border border-border/80 bg-background/50 p-3.5 space-y-3 shadow-xs">
         <div className="flex items-center justify-between gap-2 flex-wrap">
-          <div className="flex items-center gap-1.5 text-foreground font-semibold text-xs uppercase tracking-wide font-mono">
+          <div className="flex items-center gap-1.5 text-foreground font-semibold text-xs">
             <Network className="h-3.5 w-3.5 text-primary" />
             <span>Explore Code Relationships</span>
           </div>
@@ -645,7 +645,7 @@ export function ExplanationResultView({
               </div>
             ) : dependencies && dependencies.length > 0 ? (
               <div className="space-y-2">
-                <span className="text-[11px] text-muted-foreground font-mono">
+                <span className="text-xs text-muted-foreground">
                   Connected Component Dependencies:
                 </span>
                 <div className="flex flex-wrap gap-1.5 pt-1">
@@ -792,7 +792,7 @@ export function ExplanationResultView({
       {key_symbols && key_symbols.length > 0 && (
         <section className="rounded-xl border border-border/80 bg-background/50 p-3.5 space-y-2 shadow-xs">
           <div className="flex items-center justify-between">
-            <div className="flex items-center gap-1.5 text-primary font-semibold text-xs uppercase tracking-wide">
+            <div className="flex items-center gap-1.5 text-primary font-semibold text-xs">
               <Layers className="h-3.5 w-3.5" />
               <span>3. Key Symbols</span>
             </div>
@@ -811,7 +811,7 @@ export function ExplanationResultView({
                 >
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 min-w-0">
-                      <span className="text-[10px] font-mono uppercase px-1.5 py-0.2 rounded bg-primary/10 text-primary border border-primary/20 shrink-0 font-bold">
+                      <span className="text-xs px-1.5 py-0.2 rounded bg-primary/10 text-primary border border-primary/20 shrink-0 font-medium">
                         {sym.kind}
                       </span>
                       <span className="font-mono font-semibold text-foreground truncate">
@@ -852,7 +852,7 @@ export function ExplanationResultView({
       {/* -------------------------------------------------------------- */}
       {assumptions_and_limitations && assumptions_and_limitations.length > 0 && (
         <section className="rounded-xl border border-border/80 bg-background/50 p-3.5 space-y-2 shadow-xs">
-          <div className="flex items-center gap-1.5 text-primary font-semibold text-xs uppercase tracking-wide">
+          <div className="flex items-center gap-1.5 text-primary font-semibold text-xs">
             <HelpCircle className="h-3.5 w-3.5" />
             <span>Assumptions and Limitations</span>
           </div>
@@ -872,7 +872,7 @@ export function ExplanationResultView({
       {/* -------------------------------------------------------------- */}
       <section className="rounded-xl border border-primary/25 bg-primary/5 p-3.5 space-y-2.5 shadow-xs">
         <div className="flex items-center justify-between">
-          <div className="flex items-center gap-1.5 text-primary font-semibold text-xs uppercase tracking-wider font-mono">
+          <div className="flex items-center gap-1.5 text-primary font-semibold text-xs">
             <MessageSquare className="h-3.5 w-3.5" />
             <span>Ask About This Code</span>
           </div>

@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import {
   CircleDot,
-  Sparkles,
+  TextSearch,
   Clock,
   CheckCircle2,
   XCircle,
@@ -39,89 +39,97 @@ const STATUS_CONFIGS: Record<TaskStatus, StatusConfig> = {
   [TaskStatus.CREATED]: {
     label: 'Created',
     icon: <CircleDot className="h-3 w-3 shrink-0" />,
-    classes: 'bg-muted/70 text-muted-foreground border-border',
+    classes: 'bg-muted text-muted-foreground border-border',
   },
   [TaskStatus.PLANNING]: {
     label: 'Planning',
-    icon: <Sparkles className="h-3 w-3 shrink-0" />,
-    classes: 'bg-muted/70 text-foreground border-border',
+    icon: <TextSearch className="h-3 w-3 shrink-0" />,
+    classes: 'bg-muted text-foreground border-border',
   },
   [TaskStatus.PENDING_APPROVAL]: {
-    label: 'Pending Approval',
+    label: 'Pending approval',
     icon: <Clock className="h-3 w-3 shrink-0" />,
-    classes: 'bg-amber-500/8 text-amber-700 dark:text-amber-400 border-amber-500/25',
+    classes: 'bg-amber-500/10 text-amber-700 dark:text-amber-400 border-amber-500/25',
   },
   [TaskStatus.APPROVED]: {
     label: 'Approved',
     icon: <CheckCircle2 className="h-3 w-3 shrink-0" />,
-    classes: 'bg-emerald-500/8 text-emerald-700 dark:text-emerald-400 border-emerald-500/25',
+    classes: 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/25',
   },
   [TaskStatus.REJECTED]: {
     label: 'Rejected',
     icon: <XCircle className="h-3 w-3 shrink-0" />,
-    classes: 'bg-destructive/8 text-destructive border-destructive/25',
+    classes: 'bg-destructive/10 text-destructive border-destructive/25',
   },
   [TaskStatus.WORKSPACE_SETUP]: {
-    label: 'Workspace Setup',
+    label: 'Workspace setup',
     icon: <FolderGit2 className="h-3 w-3 shrink-0" />,
-    classes: 'bg-muted/70 text-foreground border-border',
+    classes: 'bg-muted text-foreground border-border',
   },
   [TaskStatus.EXECUTING]: {
     label: 'Executing',
     icon: <Play className="h-3 w-3 shrink-0" />,
-    classes: 'bg-muted/70 text-foreground border-border',
+    classes: 'bg-muted text-foreground border-border',
   },
   [TaskStatus.TESTING]: {
     label: 'Testing',
     icon: <TestTube2 className="h-3 w-3 shrink-0" />,
-    classes: 'bg-muted/70 text-foreground border-border',
+    classes: 'bg-muted text-foreground border-border',
   },
   [TaskStatus.REPAIRING]: {
     label: 'Repairing',
     icon: <Wrench className="h-3 w-3 shrink-0" />,
-    classes: 'bg-amber-500/8 text-amber-700 dark:text-amber-400 border-amber-500/25',
+    classes: 'bg-amber-500/10 text-amber-700 dark:text-amber-400 border-amber-500/25',
   },
   [TaskStatus.VERIFYING]: {
     label: 'Verifying',
     icon: <ShieldCheck className="h-3 w-3 shrink-0" />,
-    classes: 'bg-muted/70 text-foreground border-border',
+    classes: 'bg-muted text-foreground border-border',
   },
   [TaskStatus.READY_FOR_PUBLICATION]: {
-    label: 'Ready for Publication',
+    label: 'Ready to publish',
     icon: <Send className="h-3 w-3 shrink-0" />,
-    classes: 'bg-emerald-500/8 text-emerald-700 dark:text-emerald-400 border-emerald-500/25',
+    classes: 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/25',
   },
   [TaskStatus.PUBLISHING]: {
     label: 'Publishing',
     icon: <UploadCloud className="h-3 w-3 shrink-0" />,
-    classes: 'bg-muted/70 text-foreground border-border',
+    classes: 'bg-muted text-foreground border-border',
   },
   [TaskStatus.DRAFT_PR_CREATED]: {
     label: 'Draft PR Created',
     icon: <GitPullRequest className="h-3 w-3 shrink-0" />,
-    classes: 'bg-emerald-500/8 text-emerald-700 dark:text-emerald-400 border-emerald-500/25',
+    classes: 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/25',
   },
   [TaskStatus.FAILED]: {
     label: 'Failed',
     icon: <AlertTriangle className="h-3 w-3 shrink-0" />,
-    classes: 'bg-destructive/8 text-destructive border-destructive/25',
+    classes: 'bg-destructive/10 text-destructive border-destructive/25',
   },
   [TaskStatus.CANCELLED]: {
     label: 'Cancelled',
     icon: <Slash className="h-3 w-3 shrink-0" />,
-    classes: 'bg-muted/70 text-muted-foreground border-border',
+    classes: 'bg-muted text-muted-foreground border-border',
   },
   [TaskStatus.RECOVERY_REQUIRED]: {
-    label: 'Recovery Required',
+    label: 'Needs recovery',
     icon: <RefreshCcw className="h-3 w-3 shrink-0" />,
-    classes: 'bg-amber-500/8 text-amber-700 dark:text-amber-400 border-amber-500/25',
+    classes: 'bg-amber-500/10 text-amber-700 dark:text-amber-400 border-amber-500/25',
   },
   [TaskStatus.BLOCKED]: {
     label: 'Blocked',
     icon: <Lock className="h-3 w-3 shrink-0" />,
-    classes: 'bg-destructive/8 text-destructive border-destructive/25',
+    classes: 'bg-destructive/10 text-destructive border-destructive/25',
   },
 };
+
+/** Human-readable label for a task status (falls back to the raw value with spaces). */
+// eslint-disable-next-line react/only-export-components
+export function taskStatusLabel(status: string): string {
+  return Object.prototype.hasOwnProperty.call(STATUS_CONFIGS, status)
+    ? STATUS_CONFIGS[status as TaskStatus].label
+    : status.replace(/_/g, ' ');
+}
 
 export function TaskStatusBadge({
   status,
@@ -137,23 +145,23 @@ export function TaskStatusBadge({
     : {
         label: safeStatus.replace(/_/g, ' '),
         icon: <HelpCircle className="h-3 w-3 shrink-0" />,
-        classes: 'bg-muted/70 text-muted-foreground border-border',
+        classes: 'bg-muted text-muted-foreground border-border',
       };
 
   const badgeClass = isKnown
     ? `badge-${safeStatus.toLowerCase()}`
     : 'badge-neutral-fallback';
 
-  const displayLabel = safeStatus.replace(/_/g, ' ');
+  const displayLabel = config.label;
 
   return (
     <span
       data-testid="status-badge"
       data-status={safeStatus}
-      title={`Task Status: ${displayLabel}`}
+      title={`Task status: ${displayLabel}`}
       className={cn(
-        'inline-flex items-center gap-1.5 font-medium border rounded-[4px] font-mono tabular-nums',
-        size === 'sm' ? 'px-1.5 py-0.5 text-[11px]' : 'px-2 py-0.5 text-xs',
+        'inline-flex items-center gap-1.5 font-medium rounded-[4px] tabular-nums whitespace-nowrap',
+        size === 'sm' ? 'px-1.5 py-[3px] text-xs' : 'px-2 py-1 text-xs',
         config.classes,
         badgeClass,
         className

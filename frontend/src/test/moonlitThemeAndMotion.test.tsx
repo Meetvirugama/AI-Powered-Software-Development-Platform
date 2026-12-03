@@ -31,7 +31,7 @@ describe('MoonLit brand, theme switching, and reactive motion primitives', () =>
     resetTooltipWarmup();
   });
 
-  it('renders MoonLit crescent BrandMark with unique gradient IDs across multiple instances', () => {
+  it('renders the flat MoonLit crescent BrandMark (no gradients) for every instance', () => {
     const { container } = render(
       <div>
         <BrandMark />
@@ -39,10 +39,9 @@ describe('MoonLit brand, theme switching, and reactive motion primitives', () =>
       </div>
     );
 
-    const gradients = Array.from(container.querySelectorAll('linearGradient')).map((g) => g.id);
-    expect(gradients).toHaveLength(2);
-    expect(gradients[0]).not.toBe(gradients[1]);
+    expect(container.querySelectorAll('linearGradient, radialGradient')).toHaveLength(0);
     expect(container.querySelectorAll('svg')).toHaveLength(2);
+    expect(container.querySelectorAll('svg path')).toHaveLength(2);
   });
 
   it('renders MoonLit wordmark and headline on Login', () => {
@@ -72,7 +71,7 @@ describe('MoonLit brand, theme switching, and reactive motion primitives', () =>
     useAppStore.getState().toggleTheme();
     expect(document.documentElement.classList.contains('dark')).toBe(true);
     expect(document.documentElement.classList.contains('theme-switching')).toBe(true);
-    expect(meta.getAttribute('content')).toBe('#0A0A0A');
+    expect(meta.getAttribute('content')).toBe('#15130F');
   });
 
   it('delays initial Tooltip open, then opens subsequent sibling tooltips immediately while warm', () => {

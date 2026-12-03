@@ -14,7 +14,7 @@ import {
   GitPullRequestDraft,
   Loader2,
   PlusCircle,
-  Sparkles,
+  TextSearch,
   Tag,
   X,
 } from 'lucide-react';
@@ -358,7 +358,7 @@ function CreateIssueModalBody({
                   </>
                 ) : (
                   <>
-                    <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                    <TextSearch className="h-3.5 w-3.5" aria-hidden="true" />
                     <span>Create Issue & Task</span>
                   </>
                 )}

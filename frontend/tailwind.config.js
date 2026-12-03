@@ -18,7 +18,7 @@ export default {
     extend: {
       fontFamily: {
         sans: [
-          "'IBM Plex Sans'",
+          "'Inter Variable'",
           "-apple-system",
           "BlinkMacSystemFont",
           "'Segoe UI'",

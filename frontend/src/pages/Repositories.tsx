@@ -315,7 +315,7 @@ export function Repositories() {
           (isError || (data && data.items.length === 0 && !debouncedSearch)) &&
           connectedRepos.length > 0 && (
             <section aria-label="Connected repositories" className="space-y-3 pt-2">
-              <h2 className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
+              <h2 className="text-xs font-medium text-muted-foreground">
                 Connected Repositories
               </h2>
               <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3">

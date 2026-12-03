@@ -5,65 +5,289 @@
   :root {
     interpolate-size: allow-keywords;
     color-scheme: light;
-    /* MoonLit Light (#FFFFFF bg / #EA580C primary / #FFEDD5 secondary / #292524 ink) */
+    /* Paper & Vermilion — light. Paper #FFFFFF, panel #F6F5F3, ink #111111, line #E4E1DC, vermilion #D9381E */
     --background: 0 0% 100%;
-    --foreground: 20 6% 15%;
+    --foreground: 0 0% 7%;
     --card: 0 0% 100%;
-    --card-foreground: 20 6% 15%;
+    --card-foreground: 0 0% 7%;
     --popover: 0 0% 100%;
-    --popover-foreground: 20 6% 15%;
-    --primary: 20 6% 15%;
-    --primary-foreground: 33 100% 96%;
-    /* MoonLit Ember (#EA580C + #0A0A0A ink: 5.57:1 WCAG AA contrast) */
-    --cta: 21 90% 48%;
-    --cta-foreground: 0 0% 4%;
-    --signal: 21 90% 48%;
-    --signal-secondary: 33 100% 92%;
-    --secondary: 30 20% 96%;
-    --secondary-foreground: 20 6% 15%;
-    --muted: 30 14% 95%;
-    --muted-foreground: 25 5% 38%;
-    --accent: 33 100% 95%;
-    --accent-foreground: 20 6% 15%;
-    --destructive: 0 72% 45%;
+    --popover-foreground: 0 0% 7%;
+    --primary: 0 0% 7%;
+    --primary-foreground: 0 0% 100%;
+    /* The one accent. White on #D9381E = 6.0:1 */
+    --cta: 8 76% 48%;
+    --cta-foreground: 0 0% 100%;
+    --signal: 8 76% 48%;
+    --signal-secondary: 10 70% 95%;
+    --secondary: 40 14% 96%;
+    --secondary-foreground: 0 0% 7%;
+    --muted: 40 14% 96%;
+    --muted-foreground: 36 6% 35%;
+    --accent: 40 12% 93%;
+    --accent-foreground: 0 0% 7%;
+    --destructive: 356 72% 47%;
     --destructive-foreground: 0 0% 100%;
-    --border: 24 10% 88%;
-    --input: 24 10% 85%;
-    --ring: 21 90% 48%;
+    --border: 38 13% 88%;
+    --input: 38 10% 82%;
+    --ring: 8 76% 48%;
     --radius: 0.375rem;
-    --scrollbar-thumb: rgba(41, 37, 36, 0.22);
-    --scrollbar-thumb-hover: rgba(41, 37, 36, 0.42);
+    --scrollbar-thumb: rgba(17, 17, 17, 0.18);
+    --scrollbar-thumb-hover: rgba(17, 17, 17, 0.36);
   }
 
   .dark {
     color-scheme: dark;
-    /* MoonLit Dark (#0A0A0A bg / #EA580C primary / #FB923C secondary / #FFF7ED ink) */
-    --background: 0 0% 4%;
-    --foreground: 33 100% 96%;
-    --card: 24 6% 7%;
-    --card-foreground: 33 100% 96%;
-    --popover: 20 7% 9%;
-    --popover-foreground: 33 100% 96%;
-    --primary: 33 100% 96%;
-    --primary-foreground: 0 0% 4%;
-    --cta: 21 90% 48%;
-    --cta-foreground: 0 0% 4%;
-    --signal: 21 90% 48%;
-    --signal-secondary: 27 96% 61%;
-    --secondary: 20 8% 12%;
-    --secondary-foreground: 33 60% 92%;
-    --muted: 20 7% 11%;
-    --muted-foreground: 28 12% 68%;
-    --accent: 21 20% 15%;
-    --accent-foreground: 33 100% 96%;
-    --destructive: 0 78% 68%;
-    --destructive-foreground: 0 0% 4%;
-    --border: 33 40% 92% / 0.12;
-    --input: 33 40% 92% / 0.16;
-    --ring: 21 90% 48%;
-    --scrollbar-thumb: rgba(255, 247, 237, 0.18);
-    --scrollbar-thumb-hover: rgba(255, 247, 237, 0.36);
+    /* Paper & Vermilion — dark. Bg #15130F, panel #1E1B17, ink #F2EFEA, line #2E2A25, vermilion #FF5A36 */
+    --background: 40 17% 7%;
+    --foreground: 38 24% 93%;
+    --card: 34 13% 10%;
+    --card-foreground: 38 24% 93%;
+    --popover: 34 13% 11%;
+    --popover-foreground: 38 24% 93%;
+    --primary: 38 24% 93%;
+    --primary-foreground: 40 17% 7%;
+    --cta: 11 100% 61%;
+    --cta-foreground: 40 17% 7%;
+    --signal: 11 100% 61%;
+    --signal-secondary: 11 40% 16%;
+    --secondary: 34 12% 14%;
+    --secondary-foreground: 38 24% 93%;
+    --muted: 34 12% 13%;
+    --muted-foreground: 37 7% 61%;
+    --accent: 34 12% 15%;
+    --accent-foreground: 38 24% 93%;
+    --destructive: 359 80% 68%;
+    --destructive-foreground: 40 17% 7%;
+    --border: 33 11% 16%;
+    --input: 33 10% 22%;
+    --ring: 11 100% 61%;
+    --scrollbar-thumb: rgba(242, 239, 234, 0.16);
+    --scrollbar-thumb-hover: rgba(242, 239, 234, 0.32);
   }
+}
+
+/*
+ * One accent, calm status colours. Every rainbow family used in components is
+ * remapped here so existing classes (text-emerald-700 dark:text-emerald-400 etc.)
+ * render in the Paper & Vermilion palette instead of neon defaults.
+ *   emerald/green -> ok green   (#1A7F37)
+ *   amber/yellow  -> warn ochre (#9A6700)
+ *   rose/red      -> error red  (#CF222E)
+ *   orange        -> vermilion  (#D9381E)
+ *   blue/sky/cyan/teal/indigo/violet/purple + greys -> warm neutral ink
+ */
+@theme {
+  --font-sans: 'Inter Variable', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-mono: 'JetBrains Mono Variable', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --color-emerald-50: #EEF6F0;
+  --color-emerald-100: #D8ECDD;
+  --color-emerald-200: #B2D8BC;
+  --color-emerald-300: #86C597;
+  --color-emerald-400: #5DB077;
+  --color-emerald-500: #3A9A56;
+  --color-emerald-600: #2A8C45;
+  --color-emerald-700: #1A7F37;
+  --color-emerald-800: #145E2A;
+  --color-emerald-900: #0F4720;
+  --color-emerald-950: #0A2E15;
+  --color-green-50: #EEF6F0;
+  --color-green-100: #D8ECDD;
+  --color-green-200: #B2D8BC;
+  --color-green-300: #86C597;
+  --color-green-400: #5DB077;
+  --color-green-500: #3A9A56;
+  --color-green-600: #2A8C45;
+  --color-green-700: #1A7F37;
+  --color-green-800: #145E2A;
+  --color-green-900: #0F4720;
+  --color-green-950: #0A2E15;
+  --color-amber-50: #FBF5E6;
+  --color-amber-100: #F5E7C2;
+  --color-amber-200: #EBD08A;
+  --color-amber-300: #DDB65A;
+  --color-amber-400: #D4A13A;
+  --color-amber-500: #B98418;
+  --color-amber-600: #A8760A;
+  --color-amber-700: #9A6700;
+  --color-amber-800: #7A5100;
+  --color-amber-900: #5C3D00;
+  --color-amber-950: #3A2700;
+  --color-yellow-50: #FBF5E6;
+  --color-yellow-100: #F5E7C2;
+  --color-yellow-200: #EBD08A;
+  --color-yellow-300: #DDB65A;
+  --color-yellow-400: #D4A13A;
+  --color-yellow-500: #B98418;
+  --color-yellow-600: #A8760A;
+  --color-yellow-700: #9A6700;
+  --color-yellow-800: #7A5100;
+  --color-yellow-900: #5C3D00;
+  --color-yellow-950: #3A2700;
+  --color-rose-50: #FDF2F1;
+  --color-rose-100: #FBE3E1;
+  --color-rose-200: #F8C6C4;
+  --color-rose-300: #F59A9A;
+  --color-rose-400: #EE6B6E;
+  --color-rose-500: #DB4550;
+  --color-rose-600: #CF222E;
+  --color-rose-700: #B42330;
+  --color-rose-800: #8E1B25;
+  --color-rose-900: #6A141C;
+  --color-rose-950: #450D12;
+  --color-red-50: #FDF2F1;
+  --color-red-100: #FBE3E1;
+  --color-red-200: #F8C6C4;
+  --color-red-300: #F59A9A;
+  --color-red-400: #EE6B6E;
+  --color-red-500: #DB4550;
+  --color-red-600: #CF222E;
+  --color-red-700: #B42330;
+  --color-red-800: #8E1B25;
+  --color-red-900: #6A141C;
+  --color-red-950: #450D12;
+  --color-orange-50: #FDF1EE;
+  --color-orange-100: #FADCD4;
+  --color-orange-200: #F4B5A5;
+  --color-orange-300: #FF8A6E;
+  --color-orange-400: #FF5A36;
+  --color-orange-500: #E8462A;
+  --color-orange-600: #D9381E;
+  --color-orange-700: #B82E18;
+  --color-orange-800: #922414;
+  --color-orange-900: #6E1B0F;
+  --color-orange-950: #4A1209;
+  --color-blue-50: #F6F5F3;
+  --color-blue-100: #ECEAE6;
+  --color-blue-200: #E4E1DC;
+  --color-blue-300: #CFCAC2;
+  --color-blue-400: #A39E96;
+  --color-blue-500: #7F7A72;
+  --color-blue-600: #5F5B55;
+  --color-blue-700: #4A4640;
+  --color-blue-800: #2E2A25;
+  --color-blue-900: #1E1B17;
+  --color-blue-950: #15130F;
+  --color-sky-50: #F6F5F3;
+  --color-sky-100: #ECEAE6;
+  --color-sky-200: #E4E1DC;
+  --color-sky-300: #CFCAC2;
+  --color-sky-400: #A39E96;
+  --color-sky-500: #7F7A72;
+  --color-sky-600: #5F5B55;
+  --color-sky-700: #4A4640;
+  --color-sky-800: #2E2A25;
+  --color-sky-900: #1E1B17;
+  --color-sky-950: #15130F;
+  --color-cyan-50: #F6F5F3;
+  --color-cyan-100: #ECEAE6;
+  --color-cyan-200: #E4E1DC;
+  --color-cyan-300: #CFCAC2;
+  --color-cyan-400: #A39E96;
+  --color-cyan-500: #7F7A72;
+  --color-cyan-600: #5F5B55;
+  --color-cyan-700: #4A4640;
+  --color-cyan-800: #2E2A25;
+  --color-cyan-900: #1E1B17;
+  --color-cyan-950: #15130F;
+  --color-teal-50: #F6F5F3;
+  --color-teal-100: #ECEAE6;
+  --color-teal-200: #E4E1DC;
+  --color-teal-300: #CFCAC2;
+  --color-teal-400: #A39E96;
+  --color-teal-500: #7F7A72;
+  --color-teal-600: #5F5B55;
+  --color-teal-700: #4A4640;
+  --color-teal-800: #2E2A25;
+  --color-teal-900: #1E1B17;
+  --color-teal-950: #15130F;
+  --color-indigo-50: #F6F5F3;
+  --color-indigo-100: #ECEAE6;
+  --color-indigo-200: #E4E1DC;
+  --color-indigo-300: #CFCAC2;
+  --color-indigo-400: #A39E96;
+  --color-indigo-500: #7F7A72;
+  --color-indigo-600: #5F5B55;
+  --color-indigo-700: #4A4640;
+  --color-indigo-800: #2E2A25;
+  --color-indigo-900: #1E1B17;
+  --color-indigo-950: #15130F;
+  --color-violet-50: #F6F5F3;
+  --color-violet-100: #ECEAE6;
+  --color-violet-200: #E4E1DC;
+  --color-violet-300: #CFCAC2;
+  --color-violet-400: #A39E96;
+  --color-violet-500: #7F7A72;
+  --color-violet-600: #5F5B55;
+  --color-violet-700: #4A4640;
+  --color-violet-800: #2E2A25;
+  --color-violet-900: #1E1B17;
+  --color-violet-950: #15130F;
+  --color-purple-50: #F6F5F3;
+  --color-purple-100: #ECEAE6;
+  --color-purple-200: #E4E1DC;
+  --color-purple-300: #CFCAC2;
+  --color-purple-400: #A39E96;
+  --color-purple-500: #7F7A72;
+  --color-purple-600: #5F5B55;
+  --color-purple-700: #4A4640;
+  --color-purple-800: #2E2A25;
+  --color-purple-900: #1E1B17;
+  --color-purple-950: #15130F;
+  --color-zinc-50: #F6F5F3;
+  --color-zinc-100: #ECEAE6;
+  --color-zinc-200: #E4E1DC;
+  --color-zinc-300: #CFCAC2;
+  --color-zinc-400: #A39E96;
+  --color-zinc-500: #7F7A72;
+  --color-zinc-600: #5F5B55;
+  --color-zinc-700: #4A4640;
+  --color-zinc-800: #2E2A25;
+  --color-zinc-900: #1E1B17;
+  --color-zinc-950: #15130F;
+  --color-slate-50: #F6F5F3;
+  --color-slate-100: #ECEAE6;
+  --color-slate-200: #E4E1DC;
+  --color-slate-300: #CFCAC2;
+  --color-slate-400: #A39E96;
+  --color-slate-500: #7F7A72;
+  --color-slate-600: #5F5B55;
+  --color-slate-700: #4A4640;
+  --color-slate-800: #2E2A25;
+  --color-slate-900: #1E1B17;
+  --color-slate-950: #15130F;
+  --color-stone-50: #F6F5F3;
+  --color-stone-100: #ECEAE6;
+  --color-stone-200: #E4E1DC;
+  --color-stone-300: #CFCAC2;
+  --color-stone-400: #A39E96;
+  --color-stone-500: #7F7A72;
+  --color-stone-600: #5F5B55;
+  --color-stone-700: #4A4640;
+  --color-stone-800: #2E2A25;
+  --color-stone-900: #1E1B17;
+  --color-stone-950: #15130F;
+  --color-neutral-50: #F6F5F3;
+  --color-neutral-100: #ECEAE6;
+  --color-neutral-200: #E4E1DC;
+  --color-neutral-300: #CFCAC2;
+  --color-neutral-400: #A39E96;
+  --color-neutral-500: #7F7A72;
+  --color-neutral-600: #5F5B55;
+  --color-neutral-700: #4A4640;
+  --color-neutral-800: #2E2A25;
+  --color-neutral-900: #1E1B17;
+  --color-neutral-950: #15130F;
+  --color-gray-50: #F6F5F3;
+  --color-gray-100: #ECEAE6;
+  --color-gray-200: #E4E1DC;
+  --color-gray-300: #CFCAC2;
+  --color-gray-400: #A39E96;
+  --color-gray-500: #7F7A72;
+  --color-gray-600: #5F5B55;
+  --color-gray-700: #4A4640;
+  --color-gray-800: #2E2A25;
+  --color-gray-900: #1E1B17;
+  --color-gray-950: #15130F;
 }
 
 @layer base {
@@ -72,10 +296,11 @@
   }
 
   html {
-    font-family: 'IBM Plex Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    font-family: 'Inter Variable', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     text-rendering: optimizeLegibility;
+    font-feature-settings: 'cv11', 'ss01';
     -webkit-tap-highlight-color: transparent;
   }
 
@@ -136,20 +361,13 @@ details.ci-accordion[open]::details-content {
   font-variant-numeric: tabular-nums;
 }
 
-/* Hairline inner top edge + subtle lit studio frame */
+/* Flat paper surfaces: hairline border does the work, no glow */
 .ci-card-surface {
-  box-shadow: inset 0 1px 0 rgba(255, 247, 237, 0.05);
-}
-
-:root:not(.dark) .ci-card-surface {
-  box-shadow: 0 1px 2px rgba(41, 37, 36, 0.05);
+  box-shadow: none;
 }
 
 .ci-studio-stage {
   background-color: hsl(var(--card));
-  background-image:
-    radial-gradient(75% 85% at 18% 8%, color-mix(in oklab, hsl(var(--signal)) 14%, transparent), transparent 72%),
-    radial-gradient(65% 75% at 92% 92%, color-mix(in oklab, hsl(var(--signal-secondary)) 9%, transparent), transparent 74%);
 }
 
 /* Entrances scale cleanly from 0.97 with opacity 0, never from 0 */

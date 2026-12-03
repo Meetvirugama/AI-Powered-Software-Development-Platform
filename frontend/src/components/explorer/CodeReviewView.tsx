@@ -9,7 +9,7 @@ import {
   Filter,
   Search,
   Code2,
-  Sparkles,
+  TextSearch,
   Cpu,
   ChevronDown,
   ChevronUp,
@@ -172,7 +172,7 @@ const SOURCE_TYPE_CONFIG: Record<
   },
   AI: {
     label: 'AI Reasoning',
-    icon: Sparkles,
+    icon: TextSearch,
     className: 'bg-muted text-foreground border-border',
     description: 'AI-assisted code review engine',
   },
@@ -454,10 +454,10 @@ export function CodeReviewView({
             {target.type === 'commit' && <GitCommit className="h-3.5 w-3.5 text-primary" />}
             {target.type === 'pr' && <GitPullRequest className="h-3.5 w-3.5 text-primary" />}
             {target.type === 'diff' && <FileDiff className="h-3.5 w-3.5 text-primary" />}
-            <span className="text-muted-foreground uppercase text-[10px] tracking-wider font-semibold">
+            <span className="text-muted-foreground text-xs font-semibold">
               Review Target:
             </span>
-            <span className="px-1.5 py-0.5 rounded bg-primary/10 text-primary border border-primary/20 text-[10px] uppercase font-bold">
+            <span className="px-1.5 py-0.5 rounded bg-primary/10 text-primary border border-primary/20 text-xs font-medium">
               {target.type}
             </span>
           </div>
@@ -647,7 +647,7 @@ export function CodeReviewView({
           <div className="space-y-1 min-w-0 flex-1">
             <div className="flex items-center gap-2">
               <FileCheck className="h-4 w-4 text-primary shrink-0" />
-              <h3 className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
+              <h3 className="text-xs font-medium text-muted-foreground">
                 Standalone AI Code Review
               </h3>
             </div>
@@ -658,7 +658,7 @@ export function CodeReviewView({
 
           <span
             className={cn(
-              'px-2.5 py-1 rounded-full border text-xs font-semibold shrink-0 shadow-xs flex items-center gap-1.5',
+              'px-2.5 py-1 rounded-[4px] border text-xs font-semibold shrink-0 flex items-center gap-1.5',
               riskMeta.badgeClass
             )}
           >
@@ -669,7 +669,7 @@ export function CodeReviewView({
 
         {/* Category count breakdown */}
         <div className="pt-2 border-t border-border/40 flex items-center gap-1.5 flex-wrap">
-          <span className="text-[10px] text-muted-foreground uppercase font-mono mr-1">
+          <span className="text-xs text-muted-foreground mr-1">
             Category Breakdown:
           </span>
           {(['correctness', 'security', 'performance', 'reliability', 'maintainability'] as ReviewCategory[]).map(
@@ -767,14 +767,14 @@ export function CodeReviewView({
                 <button
                   type="button"
                   onClick={expandAll}
-                  className="px-2 py-0.5 rounded text-[10px] font-mono border border-border/60 bg-muted/20 text-muted-foreground hover:text-foreground hover:bg-accent transition-colors"
+                  className="px-2 py-0.5 rounded text-xs border border-border/60 bg-muted/20 text-muted-foreground hover:text-foreground hover:bg-accent transition-colors"
                 >
                   Expand All
                 </button>
                 <button
                   type="button"
                   onClick={collapseAll}
-                  className="px-2 py-0.5 rounded text-[10px] font-mono border border-border/60 bg-muted/20 text-muted-foreground hover:text-foreground hover:bg-accent transition-colors"
+                  className="px-2 py-0.5 rounded text-xs border border-border/60 bg-muted/20 text-muted-foreground hover:text-foreground hover:bg-accent transition-colors"
                 >
                   Collapse All
                 </button>
@@ -783,7 +783,7 @@ export function CodeReviewView({
 
             {/* Severity Pill Selector */}
             <div className="flex items-center gap-1 flex-wrap text-xs">
-              <span className="text-[10px] text-muted-foreground uppercase font-mono mr-1">
+              <span className="text-xs text-muted-foreground mr-1">
                 Severity:
               </span>
               <button
@@ -1029,7 +1029,7 @@ export function ReviewHistoryDrawer({
       <div className="flex items-center justify-between border-b border-border/80 pb-2">
         <div className="flex items-center gap-2">
           <History className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
-          <h4 className="text-[11px] font-mono font-semibold uppercase tracking-[0.06em] text-muted-foreground">
+          <h4 className="text-xs font-semibold text-muted-foreground">
             Review History & Past Runs
           </h4>
         </div>
@@ -1077,7 +1077,7 @@ export function ReviewHistoryDrawer({
                   </span>
                   <span
                     className={cn(
-                      'px-1.5 py-0.5 rounded text-[9px] font-mono uppercase font-bold',
+                      'px-1.5 py-0.5 rounded text-xs font-medium',
                       run.status === 'COMPLETED'
                         ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/30'
                         : 'bg-rose-500/10 text-rose-400 border border-rose-500/30'
@@ -1193,7 +1193,7 @@ const ReviewFindingCard = memo(function ReviewFindingCard({
             {/* Severity Badge */}
             <span
               className={cn(
-                'px-2 py-0.5 rounded text-[10px] font-bold uppercase border tracking-wider flex items-center gap-1',
+                'px-2 py-0.5 rounded text-xs font-medium border flex items-center gap-1',
                 sevMeta.badgeClass
               )}
             >
@@ -1236,11 +1236,11 @@ const ReviewFindingCard = memo(function ReviewFindingCard({
 
             {/* Changed Line vs Platform Only Badge */}
             {isChangedLine ? (
-              <span className="px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/30 text-[9px] font-mono font-medium">
+              <span className="px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/30 text-xs font-medium">
                 Changed Line
               </span>
             ) : (
-              <span className="px-1.5 py-0.5 rounded bg-muted/40 text-muted-foreground border border-border/50 text-[9px] font-mono">
+              <span className="px-1.5 py-0.5 rounded bg-muted/40 text-muted-foreground border border-border/50 text-xs">
                 Platform Only
               </span>
             )}
@@ -1309,7 +1309,7 @@ const ReviewFindingCard = memo(function ReviewFindingCard({
         <div className="p-3 pt-0 border-t border-border/50 space-y-3 bg-muted/5 text-xs">
           {/* Description */}
           <div className="space-y-1 pt-2">
-            <span className="text-[10px] uppercase font-bold text-muted-foreground tracking-wider font-mono">
+            <span className="text-xs font-medium text-muted-foreground">
               Description:
             </span>
             <p className="text-foreground/90 leading-relaxed font-sans text-xs">
@@ -1320,7 +1320,7 @@ const ReviewFindingCard = memo(function ReviewFindingCard({
           {/* Evidence Snippet */}
           {finding.evidence && (
             <div className="space-y-1">
-              <span className="text-[10px] uppercase font-bold text-muted-foreground tracking-wider font-mono">
+              <span className="text-xs font-medium text-muted-foreground">
                 Supporting Evidence:
               </span>
               <pre className="p-2.5 rounded-lg bg-background/90 border border-border/70 font-mono text-[11px] text-foreground overflow-x-auto whitespace-pre leading-relaxed">
@@ -1333,8 +1333,8 @@ const ReviewFindingCard = memo(function ReviewFindingCard({
           {finding.suggested_fix && (
             <div className="space-y-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/5 p-2.5">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-[10px] uppercase font-bold text-emerald-400 tracking-wider font-mono flex items-center gap-1">
-                  <Sparkles className="h-3 w-3" />
+                <span className="text-xs font-medium text-emerald-400 flex items-center gap-1">
+                  <TextSearch className="h-3 w-3" />
                   Suggested Remediation:
                 </span>
                 <button
@@ -1363,7 +1363,7 @@ const ReviewFindingCard = memo(function ReviewFindingCard({
 
           {/* Developer Feedback Action Toolbar */}
           <div className="flex items-center gap-2 pt-2 border-t border-border/40 flex-wrap">
-            <span className="text-[10px] uppercase font-bold text-muted-foreground tracking-wider font-mono">
+            <span className="text-xs font-medium text-muted-foreground">
               Feedback:
             </span>
             <div className="flex items-center gap-1">

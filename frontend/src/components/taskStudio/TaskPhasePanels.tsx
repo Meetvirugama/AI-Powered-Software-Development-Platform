@@ -160,7 +160,7 @@ export const RepositoryTaskPlanTab: React.FC<RepositoryTaskPlanTabProps> = memo(
         <div className="ci-card-surface p-5 space-y-4">
           <div className="space-y-2">
             <div className="flex items-center justify-between gap-2 flex-wrap">
-              <div className="text-[11px] font-mono uppercase tracking-[0.06em] text-muted-foreground font-semibold">
+              <div className="text-xs text-muted-foreground font-semibold">
                 AI Implementation Plan (v{latestPlan.plan_version})
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -188,7 +188,7 @@ export const RepositoryTaskPlanTab: React.FC<RepositoryTaskPlanTabProps> = memo(
             )}
             {latestPlan.critic_notes && latestPlan.critic_notes.length > 0 && (
               <div className="mt-2 p-2.5 rounded-md bg-amber-500/[0.06] border border-amber-500/25 border-l-[3px] border-l-amber-500 text-xs text-amber-800 dark:text-amber-300 space-y-1">
-                <div className="font-semibold text-[11px] uppercase tracking-wider flex items-center gap-1.5">
+                <div className="font-semibold text-xs flex items-center gap-1.5">
                   <AlertCircle className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>Adversarial Critic Notes:</span>
                 </div>
@@ -202,7 +202,7 @@ export const RepositoryTaskPlanTab: React.FC<RepositoryTaskPlanTabProps> = memo(
           </div>
 
           <div className="space-y-2">
-            <div className="text-[11px] font-mono uppercase tracking-[0.06em] text-muted-foreground font-semibold tabular-nums">
+            <div className="text-xs text-muted-foreground font-semibold tabular-nums">
               Ordered Execution Steps ({latestPlan.steps?.length ?? 0})
             </div>
             <div className="space-y-2">
@@ -216,7 +216,7 @@ export const RepositoryTaskPlanTab: React.FC<RepositoryTaskPlanTabProps> = memo(
                       <span className="font-mono text-[10px] text-foreground font-semibold px-1.5 py-0.5 rounded bg-background border border-border shrink-0 tabular-nums">
                         Step {idx + 1}
                       </span>
-                      <span className="font-mono text-[10px] uppercase font-semibold text-muted-foreground px-1.5 py-0.5 rounded bg-muted shrink-0">
+                      <span className="text-xs font-semibold text-muted-foreground px-1.5 py-0.5 rounded bg-muted shrink-0">
                         {s.action_type || s.step_type || 'modify'}
                       </span>
                       <span className="font-semibold text-foreground break-words">{s.description}</span>
@@ -224,7 +224,7 @@ export const RepositoryTaskPlanTab: React.FC<RepositoryTaskPlanTabProps> = memo(
                     {s.risk_level && (
                       <Badge
                         tone={s.risk_level === 'low' ? 'neutral' : 'warning'}
-                        className="shrink-0 uppercase"
+                        className="shrink-0"
                       >
                         Risk: {s.risk_level}
                       </Badge>
@@ -266,7 +266,7 @@ export const RepositoryTaskPlanTab: React.FC<RepositoryTaskPlanTabProps> = memo(
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         <div className="ci-card-surface p-4 space-y-2">
-          <div className="text-[11px] font-mono uppercase tracking-[0.06em] text-muted-foreground font-semibold tabular-nums">
+          <div className="text-xs text-muted-foreground font-semibold tabular-nums">
             Requirements ({taskDetail.requirements?.length ?? 0})
           </div>
           <div className="space-y-1 text-xs">
@@ -283,7 +283,7 @@ export const RepositoryTaskPlanTab: React.FC<RepositoryTaskPlanTabProps> = memo(
         </div>
 
         <div className="ci-card-surface p-4 space-y-2">
-          <div className="text-[11px] font-mono uppercase tracking-[0.06em] text-rose-700 dark:text-rose-400 font-semibold">
+          <div className="text-xs text-rose-700 dark:text-rose-400 font-semibold">
             Protected Safety Boundaries
           </div>
           <div className="space-y-1 text-xs text-muted-foreground">
@@ -421,7 +421,7 @@ export const RepositoryTaskWorkspaceTab: React.FC<RepositoryTaskWorkspaceTabProp
             <div className="flex items-center justify-between gap-3 flex-wrap">
               <div className="flex flex-wrap items-center gap-2 min-w-0">
                 <Terminal className="h-4 w-4 text-muted-foreground shrink-0" aria-hidden="true" />
-                <h3 className="text-[11px] font-mono font-semibold uppercase tracking-[0.06em] text-muted-foreground">
+                <h3 className="text-xs font-semibold text-muted-foreground">
                   Isolated Sandbox Status
                 </h3>
                 <Badge tone="neutral">{workspaceMeta.status}</Badge>
@@ -484,7 +484,7 @@ export const RepositoryTaskWorkspaceTab: React.FC<RepositoryTaskWorkspaceTabProp
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
               <div className="p-2.5 rounded-md bg-muted/20 border border-border space-y-1 min-w-0">
-                <span className="text-[10px] font-mono text-muted-foreground uppercase">Isolated Branch</span>
+                <span className="text-xs text-muted-foreground">Isolated Branch</span>
                 <div className="font-mono text-xs text-foreground font-semibold flex items-center gap-1.5 min-w-0">
                   <GitBranch className="h-3.5 w-3.5 text-signal dark:text-signal-secondary shrink-0" aria-hidden="true" />
                   <span className="truncate">{workspaceMeta.branch_name}</span>
@@ -492,7 +492,7 @@ export const RepositoryTaskWorkspaceTab: React.FC<RepositoryTaskWorkspaceTabProp
               </div>
 
               <div className="p-2.5 rounded-md bg-muted/20 border border-border space-y-1 min-w-0">
-                <span className="text-[10px] font-mono text-muted-foreground uppercase">Sandbox Location</span>
+                <span className="text-xs text-muted-foreground">Sandbox Location</span>
                 <div
                   className="font-mono text-[11px] text-muted-foreground truncate"
                   title={workspaceMeta.workspace_path}
@@ -503,7 +503,7 @@ export const RepositoryTaskWorkspaceTab: React.FC<RepositoryTaskWorkspaceTabProp
             </div>
 
             <div className="p-3 rounded-md bg-muted/20 border border-border space-y-2">
-              <div className="text-[10px] font-mono uppercase text-muted-foreground font-semibold tracking-[0.06em]">
+              <div className="text-xs text-muted-foreground font-semibold">
                 Step Execution Progress
               </div>
               <div className="space-y-1.5">
@@ -534,7 +534,7 @@ export const RepositoryTaskWorkspaceTab: React.FC<RepositoryTaskWorkspaceTabProp
                       </div>
                       <span
                         className={cn(
-                          'font-mono text-[10px] font-semibold uppercase shrink-0',
+                          'text-xs font-semibold shrink-0',
                           stepStatus === 'COMPLETED'
                             ? 'text-emerald-700 dark:text-emerald-400'
                             : stepStatus === 'FAILED'
@@ -597,7 +597,7 @@ export const RepositoryTaskTestsTab: React.FC<RepositoryTaskTestsTabProps> = mem
     <div className="space-y-4">
       <div className="flex items-center justify-between gap-3 flex-wrap">
         <div>
-          <h3 className="text-[11px] font-mono font-semibold uppercase tracking-[0.06em] text-muted-foreground">
+          <h3 className="text-xs font-semibold text-muted-foreground">
             Automated Test Suite &amp; Bounded Self-Repair
           </h3>
           <p className="text-xs text-muted-foreground pt-0.5">
@@ -651,7 +651,7 @@ export const RepositoryTaskChangesTab: React.FC<RepositoryTaskChangesTabProps> =
     <div className="space-y-4">
       <div className="flex items-center justify-between gap-3">
         <div>
-          <h3 className="text-[11px] font-mono font-semibold uppercase tracking-[0.06em] text-muted-foreground">
+          <h3 className="text-xs font-semibold text-muted-foreground">
             Workspace Code Changes
           </h3>
           <p className="text-xs text-muted-foreground pt-0.5">
@@ -683,7 +683,7 @@ export const RepositoryTaskVerificationTab: React.FC<RepositoryTaskVerificationT
     <div className="space-y-4">
       <div className="flex items-center justify-between gap-3 flex-wrap">
         <div>
-          <h3 className="text-[11px] font-mono font-semibold uppercase tracking-[0.06em] text-muted-foreground">
+          <h3 className="text-xs font-semibold text-muted-foreground">
             Independent Quality &amp; Security Verification
           </h3>
           <p className="text-xs text-muted-foreground pt-0.5">
@@ -759,7 +759,7 @@ export const RepositoryTaskPrTab: React.FC<RepositoryTaskPrTabProps> = memo(
       ) : (
         <div className="ci-card-surface p-5 space-y-4">
           <div>
-            <h3 className="text-[11px] font-mono font-semibold uppercase tracking-[0.06em] text-muted-foreground">
+            <h3 className="text-xs font-semibold text-muted-foreground">
               Publish GitHub Draft Pull Request
             </h3>
             <p className="text-xs text-muted-foreground pt-1">

@@ -240,7 +240,7 @@ export function VerificationPanel({
               <span
                 data-testid="verification-status-badge"
                 className={cn(
-                  'inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-mono font-semibold border',
+                  'inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-[4px] text-xs font-semibold border',
                   getOverallStatusBadge(verification.status).bg
                 )}
               >
@@ -366,7 +366,7 @@ export function VerificationPanel({
           {/* PR Summary Statement */}
           {verification.pr_summary && (
             <div className="p-3.5 rounded-md border border-border/80 bg-background/40 space-y-1">
-              <span className="text-[11px] font-semibold uppercase text-muted-foreground tracking-wider">
+              <span className="text-xs font-semibold text-muted-foreground">
                 Verification Summary Statement
               </span>
               <p className="text-xs text-foreground/90 leading-relaxed">
@@ -379,7 +379,7 @@ export function VerificationPanel({
           {/* 3. Individual Check Items Grid                                   */}
           {/* ---------------------------------------------------------------- */}
           <div>
-            <h4 className="text-xs font-semibold uppercase text-muted-foreground tracking-wider mb-3">
+            <h4 className="text-xs font-semibold text-muted-foreground mb-3">
               Verification Gates ({verification.checks.length})
             </h4>
 
@@ -469,7 +469,7 @@ export function VerificationPanel({
                   >
                     <div className="flex items-center justify-between flex-wrap gap-2">
                       <div className="flex items-center gap-2 flex-wrap">
-                        <span className={cn('px-2 py-0.5 rounded text-[10px] font-mono font-bold border uppercase', getSeverityBadge(finding.severity))}>
+                        <span className={cn('px-2 py-0.5 rounded text-xs font-medium border', getSeverityBadge(finding.severity))}>
                           {finding.severity}
                         </span>
                         <span className="font-mono text-muted-foreground text-[11px]">
@@ -519,7 +519,7 @@ export function VerificationPanel({
                   >
                     <div className="flex items-center justify-between flex-wrap gap-2">
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className={cn('px-1.5 py-0.5 rounded text-[10px] font-mono font-bold border uppercase', getSeverityBadge(warning.severity))}>
+                        <span className={cn('px-1.5 py-0.5 rounded text-xs font-medium border', getSeverityBadge(warning.severity))}>
                           {warning.severity}
                         </span>
                         <span className="font-mono text-muted-foreground text-[11px]">

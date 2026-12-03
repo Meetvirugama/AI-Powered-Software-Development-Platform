@@ -223,7 +223,7 @@ export function RepairBudgetTracker({
                   <span>Attempt {slotNum}</span>
                 </div>
 
-                <span className="text-[10px] font-mono uppercase">
+                <span className="text-xs">
                   {isUsedSlot
                     ? slotHistory?.success
                       ? 'Success'
@@ -265,7 +265,7 @@ export function RepairBudgetTracker({
       {/* Repair Attempt History */}
       {history.length > 0 && (
         <div className="space-y-2 pt-2 border-t border-border/80">
-          <h4 className="text-[11px] font-mono font-semibold uppercase text-muted-foreground tracking-[0.06em]">
+          <h4 className="text-xs font-semibold text-muted-foreground">
             Repair History ({history.length})
           </h4>
 

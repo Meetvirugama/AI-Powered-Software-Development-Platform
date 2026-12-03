@@ -8,7 +8,7 @@ import {
   Filter,
   Search,
   Code2,
-  Sparkles,
+  TextSearch,
   Cpu,
   ChevronDown,
   ChevronUp,
@@ -109,7 +109,7 @@ const SOURCE_TYPE_CONFIG: Record<
   },
   AI: {
     label: 'AI Reasoning',
-    icon: Sparkles,
+    icon: TextSearch,
     className: 'bg-muted text-foreground border-border',
     description: 'Inferred via AI defect analysis and semantic reasoning',
   },
@@ -455,7 +455,7 @@ export function BugScannerView({
           <div className="rounded-md bg-muted/20 border border-border p-2 flex items-center gap-2">
             <Cpu className="h-3.5 w-3.5 text-signal dark:text-signal-secondary shrink-0" aria-hidden="true" />
             <div className="min-w-0">
-              <div className="text-[10px] text-muted-foreground uppercase tracking-[0.06em] font-mono">Static Rules</div>
+              <div className="text-xs text-muted-foreground">Static Rules</div>
               <div className="font-bold text-foreground text-xs mt-0.5 tabular-nums">
                 {result.static_findings_count} {result.static_findings_count === 1 ? 'rule' : 'rules'}
               </div>
@@ -463,9 +463,9 @@ export function BugScannerView({
           </div>
 
           <div className="rounded-md bg-muted/20 border border-border p-2 flex items-center gap-2">
-            <Sparkles className="h-3.5 w-3.5 text-foreground shrink-0" aria-hidden="true" />
+            <TextSearch className="h-3.5 w-3.5 text-foreground shrink-0" aria-hidden="true" />
             <div className="min-w-0">
-              <div className="text-[10px] text-muted-foreground uppercase tracking-[0.06em] font-mono">AI Reasoning</div>
+              <div className="text-xs text-muted-foreground">AI Reasoning</div>
               <div className="font-bold text-foreground text-xs mt-0.5 tabular-nums">
                 {result.ai_findings_count} {result.ai_findings_count === 1 ? 'defect' : 'defects'}
               </div>
@@ -475,7 +475,7 @@ export function BugScannerView({
           <div className="rounded-md bg-muted/20 border border-border p-2 flex items-center gap-2 col-span-2 sm:col-span-1">
             <Code2 className="h-3.5 w-3.5 text-emerald-700 dark:text-emerald-400 shrink-0" aria-hidden="true" />
             <div className="min-w-0">
-              <div className="text-[10px] text-muted-foreground uppercase tracking-[0.06em] font-mono">Target Scope</div>
+              <div className="text-xs text-muted-foreground">Target Scope</div>
               <div className="font-bold text-foreground text-xs mt-0.5 truncate" title={result.target.path}>
                 {result.target.type === 'symbol' && result.target.symbol
                   ? result.target.symbol
@@ -493,7 +493,7 @@ export function BugScannerView({
       {/* -------------------------------------------------------------- */}
       {!isInsufficientContext && result.missing_context && result.missing_context.length > 0 && (
         <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 space-y-1.5 text-xs text-amber-300">
-          <div className="flex items-center gap-1.5 font-semibold text-[11px] uppercase tracking-wider">
+          <div className="flex items-center gap-1.5 font-semibold text-xs">
             <Info className="h-3.5 w-3.5 text-amber-400 shrink-0" />
             <span>Analysis Scope Warnings ({result.missing_context.length}):</span>
           </div>
@@ -510,7 +510,7 @@ export function BugScannerView({
       {/* -------------------------------------------------------------- */}
       {result.scanner_notes && result.scanner_notes.length > 0 && (
         <div className="rounded-xl border border-border/70 bg-muted/20 p-3 space-y-1 text-xs">
-          <div className="flex items-center gap-1.5 font-semibold text-[11px] uppercase tracking-wider text-muted-foreground">
+          <div className="flex items-center gap-1.5 font-semibold text-xs text-muted-foreground">
             <Info className="h-3.5 w-3.5 shrink-0" />
             <span>Scanner Notes ({result.scanner_notes.length}):</span>
           </div>
@@ -757,7 +757,7 @@ export function BugScannerView({
               <button
                 type="button"
                 onClick={handleResetFilters}
-                className="text-xs font-medium text-primary hover:underline font-mono"
+                className="text-xs font-medium text-primary hover:underline"
               >
                 Clear all filters
               </button>
@@ -847,7 +847,7 @@ const BugFindingCard = memo(function BugFindingCard({
             {/* Severity Badge */}
             <span
               className={cn(
-                'inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-bold font-mono uppercase tracking-wider',
+                'inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-xs font-medium',
                 sevCfg.badgeClass
               )}
             >
@@ -991,7 +991,7 @@ const BugFindingCard = memo(function BugFindingCard({
         <div className="px-3.5 pb-3.5 pt-1 space-y-3 text-xs border-t border-border/50 bg-background/40">
           {/* Description */}
           <div className="space-y-1">
-            <span className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider font-mono">
+            <span className="text-xs font-semibold text-muted-foreground">
               Description & Impact:
             </span>
             <p className="text-xs text-foreground/90 leading-relaxed font-sans">
@@ -1002,7 +1002,7 @@ const BugFindingCard = memo(function BugFindingCard({
           {/* Code Evidence */}
           {finding.evidence && (
             <div className="space-y-1">
-              <span className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider font-mono">
+              <span className="text-xs font-semibold text-muted-foreground">
                 Supporting Evidence:
               </span>
               <div className="rounded-lg bg-black/40 border border-border/70 p-2.5 font-mono text-[11px] overflow-x-auto text-amber-300 whitespace-pre leading-relaxed select-text">
@@ -1015,11 +1015,11 @@ const BugFindingCard = memo(function BugFindingCard({
           {finding.suggested_fix ? (
             <div className="space-y-1">
               <div className="flex items-center justify-between">
-                <span className="text-[10px] font-semibold text-emerald-400 uppercase tracking-wider font-mono flex items-center gap-1">
+                <span className="text-xs font-semibold text-emerald-400 flex items-center gap-1">
                   <CheckCircle2 className="h-3 w-3" />
                   Suggested Remediation:
                 </span>
-                <span className="text-[9px] text-muted-foreground font-mono italic">
+                <span className="text-xs text-muted-foreground italic">
                   Review before applying
                 </span>
               </div>
@@ -1046,7 +1046,7 @@ const BugFindingCard = memo(function BugFindingCard({
           {/* Cross-File Dependency & Data Flow Trace */}
           {finding.dependency_trace && finding.dependency_trace.length > 0 && (
             <div className="space-y-1.5">
-              <span className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider font-mono flex items-center gap-1">
+              <span className="text-xs font-semibold text-muted-foreground flex items-center gap-1">
                 <GitBranch className="h-3 w-3 text-cyan-400" />
                 Cross-File Dependency & Data Flow Trace:
               </span>
@@ -1068,7 +1068,7 @@ const BugFindingCard = memo(function BugFindingCard({
           {/* Counterevidence & Protective Guards Inspected */}
           {finding.counterevidence && finding.counterevidence.length > 0 && (
             <div className="space-y-1">
-              <span className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider font-mono flex items-center gap-1">
+              <span className="text-xs font-semibold text-muted-foreground flex items-center gap-1">
                 <ShieldCheck className="h-3 w-3 text-emerald-400" />
                 Counterevidence & Protective Guards Inspected:
               </span>
@@ -1085,7 +1085,7 @@ const BugFindingCard = memo(function BugFindingCard({
 
           {/* Footer Action: Copy GitHub Issue Markdown */}
           <div className="flex items-center justify-between pt-2 border-t border-border/40">
-            <span className="text-[10px] text-muted-foreground font-mono">
+            <span className="text-xs text-muted-foreground">
               Reproduction: <span className="text-foreground">{finding.reproduction_status || 'NOT_TESTED'}</span>
             </span>
             <button

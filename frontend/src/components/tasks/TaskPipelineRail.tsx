@@ -175,7 +175,7 @@ export function TaskPipelineRail(props: TaskPipelineRailProps) {
       className="ci-card-surface p-2 sm:p-3 lg:sticky lg:top-16"
     >
       <div className="hidden lg:flex items-center justify-between px-2 pb-2.5 mb-2 border-b border-border/80">
-        <span className="text-[11px] font-mono uppercase tracking-[0.06em] font-semibold text-muted-foreground">
+        <span className="text-xs font-semibold text-muted-foreground">
           Execution Pipeline
         </span>
         <span className="text-[11px] font-mono text-muted-foreground tabular-nums">
