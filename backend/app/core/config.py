@@ -1,6 +1,7 @@
 """Centralized, environment-driven application settings."""
 
 import os
+import urllib.parse
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal
@@ -23,6 +24,22 @@ _PROHIBITED_CHAT_MODEL_PREFIXES: tuple[str, ...] = (
     "o3-",
     "claude-",
 )
+
+MANAGED_CLOUD_POSTGRES_HOSTS: tuple[str, ...] = (
+    "supabase.co",
+    "supabase.com",
+    "postgres.database.azure.com",
+    "rds.amazonaws.com",
+    "neon.tech",
+)
+
+
+def is_managed_cloud_postgres_host(hostname: str | None) -> bool:
+    """Return True if hostname belongs to a known managed cloud Postgres provider."""
+    if not hostname:
+        return False
+    clean = hostname.strip().lower().rstrip(".")
+    return any(clean == suffix or clean.endswith(f".{suffix}") for suffix in MANAGED_CLOUD_POSTGRES_HOSTS)
 
 
 class Settings(BaseSettings):
@@ -575,6 +592,27 @@ class Settings(BaseSettings):
                 raise ValueError(
                     "Production configuration error: JWT_EXPIRE_MINUTES must not exceed 1440 minutes in production."
                 )
+            if self.database_url:
+                parsed_db = urllib.parse.urlparse(self.database_url.strip())
+                if parsed_db.scheme.lower().startswith("postgres"):
+                    db_host = (parsed_db.hostname or "").lower()
+                    is_remote_cloud_host = is_managed_cloud_postgres_host(db_host) or (
+                        "." in db_host
+                        and not db_host.endswith((".local", ".internal"))
+                        and db_host != "127.0.0.1"
+                    )
+                    if is_remote_cloud_host:
+                        sslmodes = [
+                            val.strip().lower()
+                            for val in urllib.parse.parse_qs(
+                                parsed_db.query.lower(), keep_blank_values=True
+                            ).get("sslmode", [])
+                        ]
+                        if any(mode in {"disable", "allow"} for mode in sslmodes):
+                            raise ValueError(
+                                "Production configuration error: Remote production Postgres connection must use TLS "
+                                "(sslmode=disable and sslmode=allow are not permitted)."
+                            )
             if self.redis_url:
                 redis_url_lower = self.redis_url.lower().strip()
                 if any(
@@ -636,4 +674,11 @@ def get_settings() -> Settings:
 
 settings: Settings = get_settings()
 
-__all__ = ["Settings", "get_settings", "settings", "validate_runtime_credentials"]
+__all__ = [
+    "MANAGED_CLOUD_POSTGRES_HOSTS",
+    "Settings",
+    "get_settings",
+    "is_managed_cloud_postgres_host",
+    "settings",
+    "validate_runtime_credentials",
+]

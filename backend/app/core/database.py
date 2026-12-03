@@ -10,12 +10,13 @@ import logging
 import os
 import re
 from typing import Any, TypeVar
+import urllib.parse
 
 from sqlalchemy import create_engine
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
-from app.core.config import get_settings
+from app.core.config import get_settings, is_managed_cloud_postgres_host
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
@@ -31,9 +32,9 @@ def _sanitize_db_url(url: str) -> str:
 def normalize_sync_database_url(url: str) -> str:
     """Normalize database URL for SQLAlchemy 2.0 with psycopg3 driver.
 
-    Handles Supabase, Azure, Heroku, and cloud Postgres URLs starting with
-    'postgres://' or 'postgresql://' (without explicit driver specification),
-    and enforces sslmode=require on Supabase hosts when omitted.
+    Handles Supabase, Azure, Heroku, RDS, Neon, and cloud Postgres URLs starting
+    with 'postgres://' or 'postgresql://' (without explicit driver specification),
+    and enforces sslmode=require on managed cloud Postgres hosts when omitted.
     """
     if not url:
         return ""
@@ -42,8 +43,10 @@ def normalize_sync_database_url(url: str) -> str:
         clean = "postgresql+psycopg://" + clean[len("postgres://"):]
     elif clean.startswith("postgresql://") and not clean.startswith("postgresql+"):
         clean = "postgresql+psycopg://" + clean[len("postgresql://"):]
-    lower = clean.lower()
-    if ("supabase.co" in lower or "supabase.com" in lower) and "sslmode=" not in lower:
+    parsed = urllib.parse.urlparse(clean)
+    hostname = (parsed.hostname or "").lower()
+    has_sslmode = "sslmode" in urllib.parse.parse_qs(parsed.query.lower(), keep_blank_values=True)
+    if is_managed_cloud_postgres_host(hostname) and not has_sslmode:
         sep = "&" if "?" in clean else "?"
         clean = f"{clean}{sep}sslmode=require"
     return clean
