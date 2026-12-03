@@ -747,14 +747,25 @@ def resolve_target_and_build_context(
         language=file_record.language or "text",
     )
 
-    effective_budget = payload.options.max_context_tokens
+    from ai.context.token_budget import resolve_constrained_context_budget
+    from ai.prompts import load_prompt
     from app.core.config import get_settings
+    from app.schemas.analysis import CodeExplanation
 
-    has_tpm_cap = getattr(get_settings(), "groq_tpm_budget", None) is not None
-    if deep_mode and effective_budget == 4_000:
-        effective_budget = 3_200 if has_tpm_cap else 6_500
-    elif has_tpm_cap and effective_budget > 3_500:
-        effective_budget = 3_500
+    settings = get_settings()
+    effective_budget = payload.options.max_context_tokens
+    has_tpm_cap = getattr(settings, "groq_tpm_budget", None) is not None
+    if deep_mode and effective_budget == 4_000 and not has_tpm_cap:
+        effective_budget = 6_500
+    effective_budget = resolve_constrained_context_budget(
+        requested_context_budget=effective_budget,
+        system_prompt=load_prompt("explanation_system"),
+        response_schema=CodeExplanation,
+        tpm_budget=getattr(settings, "groq_tpm_budget", None),
+        max_output_tokens=getattr(settings, "ai_max_output_tokens", 2048),
+        provider=getattr(settings, "ai_primary_provider", None),
+        model=getattr(settings, "groq_chat_model", None),
+    )
 
     intelligence_ctx = ContextBuilder().build_intelligence_context(
         target=target_snippet,
@@ -1464,14 +1475,25 @@ async def resolve_target_and_build_context_async(
         language=(file_record.language if file_record else None) or src_res.language or "text",
     )
 
-    effective_budget = payload.options.max_context_tokens
+    from ai.context.token_budget import resolve_constrained_context_budget
+    from ai.prompts import load_prompt
     from app.core.config import get_settings
+    from app.schemas.analysis import CodeExplanation
 
-    has_tpm_cap = getattr(get_settings(), "groq_tpm_budget", None) is not None
-    if deep_mode and effective_budget == 4_000:
-        effective_budget = 3_200 if has_tpm_cap else 6_500
-    elif has_tpm_cap and effective_budget > 3_500:
-        effective_budget = 3_500
+    settings = get_settings()
+    effective_budget = payload.options.max_context_tokens
+    has_tpm_cap = getattr(settings, "groq_tpm_budget", None) is not None
+    if deep_mode and effective_budget == 4_000 and not has_tpm_cap:
+        effective_budget = 6_500
+    effective_budget = resolve_constrained_context_budget(
+        requested_context_budget=effective_budget,
+        system_prompt=load_prompt("explanation_system"),
+        response_schema=CodeExplanation,
+        tpm_budget=getattr(settings, "groq_tpm_budget", None),
+        max_output_tokens=getattr(settings, "ai_max_output_tokens", 2048),
+        provider=getattr(settings, "ai_primary_provider", None),
+        model=getattr(settings, "groq_chat_model", None),
+    )
 
     intelligence_ctx = ContextBuilder().build_intelligence_context(
         target=target_snippet,

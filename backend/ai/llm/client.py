@@ -178,11 +178,12 @@ class LLMGateway:
         estimated_tokens = getattr(request, "estimated_tokens", None)
         if estimated_tokens is None:
             try:
-                from ai.context.token_budget import estimate_messages_tokens
+                from ai.context.token_budget import estimate_request_tokens
 
                 estimated_tokens = await asyncio.to_thread(
-                    estimate_messages_tokens,
+                    estimate_request_tokens,
                     request.messages,
+                    response_schema=request.response_schema,
                     provider=self._provider.provider_name,
                     model=request.model,
                 )
@@ -289,11 +290,12 @@ class LLMGateway:
                             # Recompute estimated_tokens for the effective fallback provider and model;
                             # do not reuse the primary-provider estimate or request.estimated_tokens
                             try:
-                                from ai.context.token_budget import estimate_messages_tokens
+                                from ai.context.token_budget import estimate_request_tokens
 
                                 estimated_tokens = await asyncio.to_thread(
-                                    estimate_messages_tokens,
+                                    estimate_request_tokens,
                                     fallback_request.messages,
+                                    response_schema=fallback_request.response_schema,
                                     provider=self._fallback_provider.provider_name,
                                     model=fallback_request.model,
                                 )
@@ -543,11 +545,12 @@ class LLMGateway:
         estimated_tokens = getattr(request, "estimated_tokens", None)
         if estimated_tokens is None:
             try:
-                from ai.context.token_budget import estimate_messages_tokens
+                from ai.context.token_budget import estimate_request_tokens
 
                 estimated_tokens = await asyncio.to_thread(
-                    estimate_messages_tokens,
+                    estimate_request_tokens,
                     request.messages,
+                    tools=request.tools,
                     provider=self._provider.provider_name,
                     model=request.model,
                 )
@@ -611,11 +614,12 @@ class LLMGateway:
                             fallback_request = self._build_fallback_tool_request(request)
                             effective_model = fallback_request.model
                             try:
-                                from ai.context.token_budget import estimate_messages_tokens
+                                from ai.context.token_budget import estimate_request_tokens
 
                                 estimated_tokens = await asyncio.to_thread(
-                                    estimate_messages_tokens,
+                                    estimate_request_tokens,
                                     fallback_request.messages,
+                                    tools=fallback_request.tools,
                                     provider=self._fallback_provider.provider_name,
                                     model=fallback_request.model,
                                 )

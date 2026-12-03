@@ -287,15 +287,15 @@ class CodeExplanationService(CodeExplanationServiceProtocol):
             Message(role="user", content=user_content),
         ]
 
-        max_tokens = _LEVEL_MAX_TOKENS[level_key]
-        if tpm_budget is not None:
-            max_tokens = min(max_tokens, 1800)
+        from ai.context.token_budget import resolve_service_max_output_tokens
 
         req = LLMRequest(
             model=self._model,
             messages=messages,
             temperature=0.1,
-            max_tokens=max_tokens,
+            max_tokens=resolve_service_max_output_tokens(
+                _LEVEL_MAX_TOKENS[level_key], llm_gateway=self._llm
+            ),
             response_schema=CodeExplanation,
         )
 

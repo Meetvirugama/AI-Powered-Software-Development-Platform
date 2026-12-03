@@ -479,3 +479,147 @@ _GLOBAL_CALIBRATION_TRACKER = TokenCalibrationTracker()
 def get_calibration_tracker() -> TokenCalibrationTracker:
     """Return the process-wide TokenCalibrationTracker singleton."""
     return _GLOBAL_CALIBRATION_TRACKER
+
+
+_SCHEMA_FRAMING_OVERHEAD_TOKENS = 120
+_PROMPT_TEMPLATE_OVERHEAD_TOKENS = 128
+
+
+def estimate_schema_tokens(
+    response_schema: Any,
+    *,
+    provider: str | None = None,
+    model: str | None = None,
+) -> int:
+    """Estimate input token overhead consumed by a structured JSON response schema."""
+    if response_schema is None:
+        return 0
+
+    import json
+
+    normalized_provider = (provider or "").strip().lower()
+    if isinstance(response_schema, dict):
+        schema_payload = response_schema
+    elif hasattr(response_schema, "model_json_schema"):
+        if normalized_provider == "groq":
+            from ai.llm.groq_provider import build_strict_groq_json_schema
+
+            schema_payload = build_strict_groq_json_schema(response_schema)
+        else:
+            schema_payload = response_schema.model_json_schema()
+    else:
+        return 0
+
+    serialized = json.dumps(schema_payload, ensure_ascii=False, separators=(",", ":"))
+    if not serialized:
+        return 0
+    return estimate_tokens(serialized, provider=provider, model=model) + _SCHEMA_FRAMING_OVERHEAD_TOKENS
+
+
+def estimate_tools_tokens(
+    tools: Any,
+    *,
+    provider: str | None = None,
+    model: str | None = None,
+) -> int:
+    """Estimate input token overhead consumed by tool definitions."""
+    if not tools:
+        return 0
+
+    import json
+
+    serialized_items: list[Any] = []
+    for tool in tools:
+        if hasattr(tool, "model_dump"):
+            serialized_items.append(tool.model_dump(exclude_none=True))
+        else:
+            serialized_items.append(tool)
+    serialized = json.dumps(serialized_items, ensure_ascii=False, separators=(",", ":"))
+    return estimate_tokens(serialized, provider=provider, model=model)
+
+
+def estimate_request_tokens(
+    messages: list[Any],
+    *,
+    response_schema: Any = None,
+    tools: Any = None,
+    provider: str | None = None,
+    model: str | None = None,
+) -> int:
+    """Estimate total input tokens for an LLM request (messages + schema + tools)."""
+    return (
+        estimate_messages_tokens(messages, provider=provider, model=model)
+        + estimate_schema_tokens(response_schema, provider=provider, model=model)
+        + estimate_tools_tokens(tools, provider=provider, model=model)
+    )
+
+
+def resolve_constrained_context_budget(
+    *,
+    requested_context_budget: int,
+    system_prompt: str = "",
+    response_schema: Any = None,
+    tpm_budget: int | None = None,
+    max_output_tokens: int = 2048,
+    provider: str | None = None,
+    model: str | None = None,
+    extra_prompt_tokens: int = _PROMPT_TEMPLATE_OVERHEAD_TOKENS,
+    min_context_budget: int = 256,
+) -> int:
+    """Cap an intelligence or chat context budget so prompt, schema, and output fit TPM limits.
+
+    Returns ``requested_context_budget`` unchanged when ``tpm_budget`` is None.
+    """
+    base_budget = max(1, int(requested_context_budget))
+    if tpm_budget is None:
+        return base_budget
+
+    system_tokens = (
+        estimate_tokens(system_prompt, provider=provider, model=model) + 8
+        if system_prompt
+        else 0
+    )
+    schema_tokens = estimate_schema_tokens(response_schema, provider=provider, model=model)
+    fixed_overhead = system_tokens + schema_tokens + max(0, int(extra_prompt_tokens))
+    available_for_context = int(tpm_budget) - max(0, int(max_output_tokens)) - fixed_overhead
+    bounded = max(min_context_budget, available_for_context)
+    return min(base_budget, bounded)
+
+
+def resolve_service_max_output_tokens(
+    default_max_tokens: int,
+    *,
+    provider: str | None = None,
+    llm_gateway: Any = None,
+) -> int:
+    """Bound service output max_tokens by configured ai_max_output_tokens when groq_tpm_budget is active."""
+    base = max(1, int(default_max_tokens))
+    try:
+        from app.core.config import get_settings
+
+        settings = get_settings()
+    except Exception:  # noqa: BLE001
+        return base
+
+    tpm_budget = getattr(settings, "groq_tpm_budget", None)
+    if tpm_budget is None:
+        return base
+
+    resolved_prov = (provider or "").strip().lower()
+    if not resolved_prov and llm_gateway is not None:
+        prov_obj = getattr(llm_gateway, "provider", None) or getattr(llm_gateway, "_provider", None)
+        resolved_prov = str(
+            getattr(prov_obj, "provider_name", None)
+            or getattr(llm_gateway, "provider_name", None)
+            or ""
+        ).strip().lower()
+    if not resolved_prov:
+        resolved_prov = str(getattr(settings, "ai_primary_provider", "") or "").strip().lower()
+
+    if resolved_prov != "groq":
+        return base
+
+    cfg_max_out = getattr(settings, "ai_max_output_tokens", None)
+    if isinstance(cfg_max_out, int) and cfg_max_out > 0:
+        return min(base, cfg_max_out)
+    return min(base, 1800)
