@@ -158,7 +158,7 @@ export interface BugFinding {
   /** Origin of the finding, e.g. "static_rule", "static_rule:taint", "llm", "combined". */
   provenance?: string | null;
   priority_score?: number | null;
-  evidence_level?: "PROVEN" | "STRONG" | "SUSPECTED" | "NEEDS_CONTEXT" | string;
+  evidence_level?: "PROVEN" | "STRONG" | "SUSPECTED" | "NEEDS_CONTEXT" | "REFUTED" | string;
   dependency_trace?: string[];
   counterevidence?: string[];
   reproduction_status?: "NOT_TESTED" | "REPRODUCED" | "REPRODUCTION_FAILED" | string;
@@ -184,6 +184,7 @@ export interface BugDetectionResponse {
   target: AnalysisTarget;
   revision?: string | null;
   findings: BugFinding[];
+  refuted?: BugFinding[];
   total_findings: number;
   static_findings_count: number;
   ai_findings_count: number;

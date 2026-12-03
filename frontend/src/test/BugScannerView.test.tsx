@@ -169,4 +169,37 @@ describe('BugScannerView — Clean Scan Gating & Insufficient Context (SYNC-014)
       screen.queryByText(/Verified with static analyzers and AI reasoning/i),
     ).not.toBeInTheDocument();
   });
+
+  it('hides refuted findings by default and reveals them when toggled (Phase 0)', async () => {
+    const { fireEvent } = await import('@testing-library/react');
+    const result = makeBaseResult({
+      status: 'COMPLETED',
+      source_analyzed: true,
+      findings: [],
+      total_findings: 0,
+      refuted: [
+        {
+          id: 'ref-1',
+          category: 'null_safety',
+          severity: 'MEDIUM',
+          title: 'Guarded null dereference',
+          description: 'Guarded by explicit None check',
+          source_reference: { file_path: 'src/app.py', start_line: 10, end_line: 12 },
+          evidence: 'user.id',
+          source_type: 'AI',
+          evidence_level: 'REFUTED',
+          counterevidence: ['Defensive guard detected in scope: `if user is None: return`'],
+        },
+      ],
+    });
+
+    render(<BugScannerView result={result} />);
+
+    expect(screen.getByText(/Refuted Findings \(1\)/i)).toBeInTheDocument();
+    expect(screen.queryByText('Guarded null dereference')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Show Refuted/i }));
+    expect(screen.getByText('Guarded null dereference')).toBeInTheDocument();
+    expect(screen.getByText('REFUTED')).toBeInTheDocument();
+  });
 });

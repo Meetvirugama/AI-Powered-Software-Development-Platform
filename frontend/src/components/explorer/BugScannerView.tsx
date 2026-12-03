@@ -155,25 +155,31 @@ const EVIDENCE_LEVEL_CONFIG: Record<
     label: 'PROVEN',
     icon: ShieldCheck,
     className: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30',
-    description: 'Deterministic static analysis rule or reproducible test confirmation',
+    description: 'Confirmed by reproducible test execution in an isolated sandbox',
   },
   STRONG: {
     label: 'STRONG',
     icon: CheckCircle2,
     className: 'bg-cyan-500/15 text-cyan-400 border-cyan-500/30',
-    description: 'Multi-hop code dependency trace corroborates finding without mitigating guard',
+    description: 'Deterministic rule or taint flow corroborated by execution-path evidence without a mitigating guard',
   },
   SUSPECTED: {
     label: 'SUSPECTED',
     icon: HelpCircle,
     className: 'bg-amber-500/15 text-amber-400 border-amber-500/30',
-    description: 'Plausible AI logic defect hypothesis; further runtime context needed',
+    description: 'Static pattern hit or AI defect hypothesis; execution path or runtime reproduction not yet verified',
   },
   NEEDS_CONTEXT: {
     label: 'NEEDS CONTEXT',
     icon: AlertTriangle,
     className: 'bg-muted text-muted-foreground border-border',
     description: 'External package or unindexed repository symbols prevent deterministic confirmation',
+  },
+  REFUTED: {
+    label: 'REFUTED',
+    icon: ShieldCheck,
+    className: 'bg-muted/60 text-muted-foreground border-border',
+    description: 'Refuted by a mitigating defensive guard or sanitizer counterevidence',
   },
 };
 
@@ -237,6 +243,7 @@ export function BugScannerView({
   const [selectedCategory, setSelectedCategory] = useState<string>('ALL');
   const [selectedFile, setSelectedFile] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const [showRefuted, setShowRefuted] = useState<boolean>(false);
   const [copiedFindingId, setCopiedFindingId] = useState<string | null>(null);
   const copyTimeoutRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => () => clearTimeout(copyTimeoutRef.current), []);
@@ -277,6 +284,7 @@ export function BugScannerView({
   });
 
   const findings = useMemo(() => result.findings || [], [result.findings]);
+  const refutedFindings = useMemo(() => result.refuted || [], [result.refuted]);
 
   // Severity counts based on full results
   const severityCounts = useMemo(() => {
@@ -782,6 +790,63 @@ export function BugScannerView({
                 </WindowedRow>
               );
             })
+          )}
+        </div>
+      )}
+
+      {/* -------------------------------------------------------------- */}
+      {/* Refuted Findings (Collapsed / Hidden by Default)               */}
+      {/* -------------------------------------------------------------- */}
+      {refutedFindings.length > 0 && (
+        <div className="rounded-xl border border-border/60 bg-muted/15 p-3 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs text-muted-foreground font-mono">
+              <ShieldCheck className="h-3.5 w-3.5 text-muted-foreground" />
+              <span>
+                Refuted Findings ({refutedFindings.length}) — mitigated by defensive guards or sanitizers
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowRefuted((prev) => !prev)}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-border/60 bg-background/60 hover:bg-muted text-[11px] font-mono text-foreground/80 hover:text-foreground transition-colors"
+            >
+              {showRefuted ? (
+                <>
+                  <ChevronUp className="h-3 w-3" />
+                  <span>Hide Refuted</span>
+                </>
+              ) : (
+                <>
+                  <ChevronDown className="h-3 w-3" />
+                  <span>Show Refuted</span>
+                </>
+              )}
+            </button>
+          </div>
+
+          {showRefuted && (
+            <div className="space-y-3">
+              {refutedFindings.map((finding) => {
+                const isCitedActive = Boolean(
+                  activeSourceReference &&
+                  activeSourceReference.file_path === finding.source_reference?.file_path &&
+                  activeSourceReference.start_line === finding.source_reference?.start_line
+                );
+                return (
+                  <BugFindingCard
+                    key={finding.id}
+                    finding={finding}
+                    isExpanded={Boolean(expandedFindings[finding.id])}
+                    isCitedActive={isCitedActive}
+                    copied={copiedFindingId === finding.id}
+                    toggleExpand={toggleExpand}
+                    handleCopyIssueMarkdown={handleCopyIssueMarkdown}
+                    onSelectSourceReference={onSelectSourceReference}
+                  />
+                );
+              })}
+            </div>
           )}
         </div>
       )}
