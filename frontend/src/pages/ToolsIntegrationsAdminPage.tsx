@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useEffect, useCallback } from 'react';
 import { Loader2 } from 'lucide-react';
 import { listMCPServers, pingMCPServer } from '../services/mcp';
+import { useAuthStore } from '../stores/useAuthStore';
 import type {
   MCPServerRegistration,
   MCPToolSchemaItem,
@@ -17,6 +18,8 @@ export const ToolsIntegrationsAdminPage: React.FC = () => {
   const [pingingId, setPingingId] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [pingError, setPingError] = useState<string | null>(null);
+  // The backend only lets ADMIN ping the dispatcher (POST /mcp/servers/{id}/ping).
+  const isAdmin = useAuthStore((state) => state.user?.role === 'admin');
 
   const loadServers = useCallback((isMounted?: () => boolean) => {
     setLoadError(null);
@@ -205,12 +208,19 @@ export const ToolsIntegrationsAdminPage: React.FC = () => {
                 <div className="flex flex-wrap gap-2 shrink-0">
                   <button
                     type="button"
-                    disabled={pingingId === server.id}
+                    disabled={!isAdmin || pingingId === server.id}
+                    title={isAdmin ? undefined : 'Only admins can ping the dispatcher'}
+                    aria-describedby={isAdmin ? undefined : `ping-admin-only-${server.id}`}
                     onClick={() => void pingServer(server.id)}
                     className="px-3 py-1.5 rounded-lg text-xs font-medium border border-border bg-background text-foreground hover:bg-accent transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     {pingingId === server.id ? 'Pinging…' : 'Ping dispatcher'}
                   </button>
+                  {!isAdmin && (
+                    <span id={`ping-admin-only-${server.id}`} className="self-center text-xs text-muted-foreground">
+                      Admin only
+                    </span>
+                  )}
                 </div>
               </div>
 

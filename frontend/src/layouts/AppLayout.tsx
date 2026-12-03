@@ -41,6 +41,8 @@ export function AppLayout() {
   const setCommandPaletteOpen = useAppStore((state) => state.setCommandPaletteOpen);
   const toggleCommandPalette = useAppStore((state) => state.toggleCommandPalette);
   const { user, logout } = useAuth();
+  // The MCP tool catalog requires at least DEVELOPER on the backend; viewers would only get 403s there.
+  const canSeeTools = user?.role !== 'viewer';
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -172,13 +174,15 @@ export function AppLayout() {
             collapsed={!sidebarOpen}
             onNavigate={() => setMobileNavOpen(false)}
           />
-          <SidebarLink
-            to="/app/tools"
-            icon={<Wrench className="h-4 w-4 flex-shrink-0" />}
-            label="Tools & MCP"
-            collapsed={!sidebarOpen}
-            onNavigate={() => setMobileNavOpen(false)}
-          />
+          {canSeeTools && (
+            <SidebarLink
+              to="/app/tools"
+              icon={<Wrench className="h-4 w-4 flex-shrink-0" />}
+              label="Tools & MCP"
+              collapsed={!sidebarOpen}
+              onNavigate={() => setMobileNavOpen(false)}
+            />
+          )}
         </nav>
 
         {/* User footer */}

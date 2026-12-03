@@ -12,6 +12,7 @@ import {
 import { ToolsIntegrationsAdminPage } from '../pages/ToolsIntegrationsAdminPage';
 import { listMCPServers, pingMCPServer } from '../services/mcp';
 import type { MCPServerRegistration } from '../services/mcp';
+import { useAuthStore } from '../stores/useAuthStore';
 
 vi.mock('../services/mcp', () => ({
   listMCPServers: vi.fn(),
@@ -124,6 +125,10 @@ describe('Issue 2 Frontend Shell: Virtualization, Syntax Highlighting, TaskPhase
     };
     vi.mocked(listMCPServers).mockResolvedValue([server]);
     vi.mocked(pingMCPServer).mockResolvedValue({ ...server, lastLatencyMs: 7 });
+    // Pinging the dispatcher is admin-only (SEC-02).
+    useAuthStore.getState().setUser({
+      id: 'admin-1', login: 'admin', name: null, email: null, avatar_url: null, role: 'admin',
+    });
 
     render(<ToolsIntegrationsAdminPage />);
     expect(await screen.findByText(server.name)).toBeInTheDocument();
