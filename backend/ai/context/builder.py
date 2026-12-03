@@ -191,6 +191,9 @@ class ContextBuilder:
         memory: Sequence[MemoryEntry] | None = None,
         history: Sequence[ChatMessage | Mapping[str, Any] | Any] | None = None,
         related_files: Sequence[RepositoryFile] | None = None,
+        *,
+        prompt_overhead_tokens: int | None = None,
+        max_tokens_override: int | None = None,
     ) -> AgentContext:
         """Assemble token-bounded context for an LLM call using the effective token budget."""
         import os
@@ -209,6 +212,9 @@ class ContextBuilder:
         else:
             budget_tokens = self.effective_max_tokens
 
+        if max_tokens_override is not None:
+            budget_tokens = min(budget_tokens, max(0, int(max_tokens_override)))
+
         return build_chat_context(
             max_tokens=budget_tokens,
             overhead_tokens=self._overhead_tokens,
@@ -218,6 +224,7 @@ class ContextBuilder:
             related_files=related_files,
             encoding_name=self._encoding_name,
             reserved_output_tokens=self._reserved_output_tokens,
+            prompt_overhead_tokens=prompt_overhead_tokens,
         )
 
     def render_repository_data(self, ctx: AgentContext) -> str:

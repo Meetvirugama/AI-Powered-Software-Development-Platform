@@ -112,6 +112,7 @@ def build_chat_context(
     *,
     encoding_name: str = "cl100k_base",
     reserved_output_tokens: int = 0,
+    prompt_overhead_tokens: int | None = None,
 ) -> AgentContext:
     """
     Assemble token-bounded AgentContext for repository chat.
@@ -131,7 +132,10 @@ def build_chat_context(
     deduped_memory = dedup_memory(safe_memory)
 
     # ---- Step 3 & 4: Token-budget-aware truncation ----------------------
-    effective_overhead = min(overhead_tokens, max_tokens)
+    base_overhead = (
+        overhead_tokens if prompt_overhead_tokens is None else max(0, int(prompt_overhead_tokens))
+    )
+    effective_overhead = min(base_overhead, max_tokens)
     available_budget = max(0, max_tokens - effective_overhead)
 
     history_budget = available_budget
@@ -157,6 +161,26 @@ def build_chat_context(
         encoding_name=encoding_name,
     )
     remaining_budget = max(0, remaining_budget - memory_tokens)
+
+    files_kept: list[RepositoryFile] = []
+    files_tokens = 0
+    if safe_files and remaining_budget > 0:
+        files_budget = remaining_budget
+        if safe_chunks and available_budget >= 400:
+            min_code_floor = max(200, int(available_budget * 0.4))
+            files_cap = max(160, int(available_budget * 0.25))
+            files_budget = min(max(0, remaining_budget - min_code_floor), files_cap)
+        files_header_tokens = 8
+        if files_budget > files_header_tokens:
+            fitted_files_tok, files_kept = fit_items(
+                safe_files,
+                files_budget - files_header_tokens,
+                lambda rf: f"- {rf.path} ({rf.language}, {rf.line_count} lines)",
+                encoding_name=encoding_name,
+            )
+            if files_kept:
+                files_tokens = fitted_files_tok + files_header_tokens
+                remaining_budget = max(0, remaining_budget - files_tokens)
 
     chunk_tokens, chunks_kept = fit_items(
         safe_chunks,
@@ -187,13 +211,14 @@ def build_chat_context(
         effective_overhead
         + history_tokens
         + memory_tokens
+        + files_tokens
         + chunk_tokens
     )
 
     ctx = AgentContext(
         code_chunks=chunks_kept,
         memory_chunks=memory_kept,
-        related_files=safe_files,
+        related_files=files_kept,
         recent_history=history_kept,
         total_tokens=total,
         chunk_tokens=chunk_tokens,

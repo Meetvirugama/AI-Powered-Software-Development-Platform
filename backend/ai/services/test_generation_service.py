@@ -183,11 +183,13 @@ class TestGenerationService(TestGenerationServiceProtocol):
             Message(role="user", content=user_prompt),
         ]
 
+        from ai.context.token_budget import resolve_service_max_output_tokens
+
         req = LLMRequest(
             model=self._model,
             messages=messages,
             temperature=0.1,
-            max_tokens=4096,
+            max_tokens=resolve_service_max_output_tokens(4096, llm_gateway=self._llm),
             response_schema=TestGenerationResult,
         )
 

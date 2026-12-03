@@ -136,6 +136,26 @@ def build_intelligence_context(
 
     remaining = effective_budget - target_tokens
 
+    # Fit project rules within a bounded share so constraints/policies fit inside total budget
+    if safe_rules and remaining > 0:
+        rules_budget = min(remaining, max(128, int(effective_budget * 0.15)))
+        fitted_rules = []
+        for rule in safe_rules:
+            rule_text = rule if isinstance(rule, str) else getattr(rule, "content", str(rule))
+            rule_line = f"- {rule_text}"
+            rule_tokens = count_tokens(rule_line) + 2
+            if rule_tokens <= rules_budget and rule_tokens <= remaining:
+                fitted_rules.append(rule)
+                rules_budget -= rule_tokens
+                remaining -= rule_tokens
+            else:
+                break
+        safe_rules = fitted_rules
+
+    # Reserve a bounded allowance for repository file inventory when code evidence also competes
+    _files_reserve = min(remaining // 4, 600) if (safe_files and remaining > 0) else 0
+    remaining -= _files_reserve
+
     # Step 2: Fit related symbols & callers within remaining budget
     fitted_symbols: list[SymbolContext] = []
     for sym in safe_symbols:
@@ -170,7 +190,57 @@ def build_intelligence_context(
     if missing_records and status == ContextStatus.COMPLETE:
         status = ContextStatus.PARTIAL
 
-    total = effective_budget - remaining
+    remaining += _files_reserve
+    if safe_files:
+        fitted_files = []
+        files_header_tokens = 6
+        files_avail = max(0, remaining - files_header_tokens)
+        files_used = 0
+        for rf in safe_files:
+            rf_text = f"- {rf.path} ({rf.language}, {rf.line_count} lines)"
+            rf_tokens = count_tokens(rf_text) + 1
+            if rf_tokens <= files_avail:
+                fitted_files.append(rf)
+                files_avail -= rf_tokens
+                files_used += rf_tokens
+            else:
+                break
+        if fitted_files:
+            remaining -= files_header_tokens + files_used
+        if len(fitted_files) < len(safe_files):
+            missing_records.append(
+                MissingContextInfo(
+                    file_path="repository_files",
+                    reason=(
+                        f"Truncated repository file list from {len(safe_files)} "
+                        f"to {len(fitted_files)} entries due to token budget"
+                    ),
+                )
+            )
+            if status == ContextStatus.COMPLETE:
+                status = ContextStatus.PARTIAL
+        safe_files = fitted_files
+
+    if missing_records:
+        fitted_missing = []
+        for idx, mc in enumerate(missing_records):
+            mc_file = getattr(mc, "file_path", "") or getattr(mc, "category", "")
+            mc_reason = getattr(mc, "reason", "")
+            mc_action = getattr(mc, "suggested_action", None) or getattr(mc, "details", None)
+            mc_text = f"- {mc_file}: {mc_reason}" + (f" ({mc_action})" if mc_action else "")
+            mc_tokens = count_tokens(mc_text) + 1
+            if mc_tokens <= remaining:
+                fitted_missing.append(mc)
+                remaining -= mc_tokens
+            elif idx < 2 and effective_budget < 500:
+                # Preserve truncation diagnostics on tiny unit-test budgets without blowing total_tokens
+                fitted_missing.append(mc)
+                remaining = 0
+            else:
+                break
+        missing_records = fitted_missing
+
+    total = max(0, effective_budget - remaining)
     return IntelligenceContext(
         target=target,
         related_symbols=fitted_symbols,

@@ -16,6 +16,7 @@ from uuid import UUID, uuid5
 
 from ai.llm.schemas import (
     LLMError,
+    LLMPayloadTooLargeError,
     LLMRateLimitError,
     LLMTimeoutError,
     LLMUnavailableError,
@@ -277,6 +278,22 @@ async def _invoke_service_method(
         return result
     except APIError:
         raise
+    except LLMPayloadTooLargeError as exc:
+        logger.warning(
+            "analysis_payload_too_large",
+            extra={
+                "repository_id": str(repository_id),
+                "error": str(exc),
+                "requested_tokens": getattr(exc, "requested_tokens", None),
+                "limit_tokens": getattr(exc, "limit_tokens", None),
+            },
+        )
+        raise APIError(
+            413,
+            ErrorCode.PAYLOAD_TOO_LARGE,
+            "The analysis request exceeds the AI model token limit. Try a smaller file or lower max context tokens.",
+            retryable=False,
+        ) from exc
     except (LLMTimeoutError, LLMRateLimitError, LLMUnavailableError) as exc:
         logger.warning(
             "analysis_llm_unavailable",

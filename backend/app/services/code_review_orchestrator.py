@@ -224,11 +224,26 @@ async def resolve_review_target_and_build_context(
                 mod_files.append(
                     ModifiedFile(file_path=safe_fp, change_type=rf.change_type, diff_hunks=hunks_txt)
                 )
+        from ai.context.token_budget import resolve_constrained_context_budget
+        from ai.prompts import load_prompt
+        from ai.services.code_review_engine import _LLMReviewOutputEnvelope
+        from app.core.config import get_settings
+
+        _settings = get_settings()
+        _review_budget = resolve_constrained_context_budget(
+            requested_context_budget=payload.options.max_context_tokens,
+            system_prompt=load_prompt("code_review_system"),
+            response_schema=_LLMReviewOutputEnvelope,
+            tpm_budget=getattr(_settings, "groq_tpm_budget", None),
+            max_output_tokens=getattr(_settings, "ai_max_output_tokens", 2048),
+            provider=getattr(_settings, "ai_primary_provider", None),
+            model=getattr(_settings, "groq_chat_model", None),
+        )
         ctx = ReviewContextBuilder().build_review_context(
             modified_files=mod_files,
             base_revision=base_rev,
             head_revision=head_rev,
-            token_budget=payload.options.max_context_tokens,
+            token_budget=_review_budget,
         )
         return ResolvedReviewTarget(
             target=target,
@@ -735,6 +750,22 @@ async def resolve_review_target_and_build_context(
         for f in all_repo_files[:50]
     ]
 
+    from ai.context.token_budget import resolve_constrained_context_budget
+    from ai.prompts import load_prompt
+    from ai.services.code_review_engine import _LLMReviewOutputEnvelope
+    from app.core.config import get_settings
+
+    _settings = get_settings()
+    _review_budget = resolve_constrained_context_budget(
+        requested_context_budget=payload.options.max_context_tokens,
+        system_prompt=load_prompt("code_review_system"),
+        response_schema=_LLMReviewOutputEnvelope,
+        tpm_budget=getattr(_settings, "groq_tpm_budget", None),
+        max_output_tokens=getattr(_settings, "ai_max_output_tokens", 2048),
+        provider=getattr(_settings, "ai_primary_provider", None),
+        model=getattr(_settings, "groq_chat_model", None),
+    )
+
     intelligence_ctx = ReviewContextBuilder().build_review_context(
         modified_files=modified_files,
         base_revision=base_rev,
@@ -742,7 +773,7 @@ async def resolve_review_target_and_build_context(
         symbol_graph=symbol_graph,
         repository_files=context_repo_files if payload.options.include_context else [],
         project_rules=project_rules,
-        token_budget=payload.options.max_context_tokens,
+        token_budget=_review_budget,
     )
 
     target_path_summary = (
