@@ -54,8 +54,8 @@ _SECRET_PATTERNS = [
 class IndependentVerifier:
     """Performs independent verification checks across diffs, tests, and security boundaries."""
 
-    def __init__(self) -> None:
-        pass
+    def __init__(self, llm_client: Any = None) -> None:
+        self.llm_client = llm_client
 
     @staticmethod
     def scan_diff_for_secrets(diff_text: str) -> list[VerificationFinding]:
@@ -1165,7 +1165,7 @@ class IndependentVerifier:
         if context.requirement_evidence:
             evidence_list = list(context.requirement_evidence)
         elif context.requirements:
-            judge = LLMRequirementJudge()
+            judge = LLMRequirementJudge(llm_client=self.llm_client)
             hunks = extract_diff_hunks_from_diff(context.diff)
             for req in context.requirements:
                 req_id = req.get("id") if isinstance(req, dict) else getattr(req, "id", "req-1")

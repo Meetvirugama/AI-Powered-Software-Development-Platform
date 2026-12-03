@@ -1014,6 +1014,38 @@ class GitHubSourceService:
             is_pull_request=detail.is_pull_request,
         )
 
+    async def create_issue_for_repo(
+        self,
+        repository_id: UUID,
+        user_id: UUID,
+        title: str,
+        body: str = "",
+        labels: list[str] | None = None,
+    ) -> Any:
+        """Create a GitHub issue for an authorized repository via user/installation OAuth client."""
+        from app.integrations.github.base import GitHubIssueData
+
+        repository = self._get_authorized_repository(repository_id, user_id)
+        client = await self._get_client(repository)
+        data = await client.create_issue(
+            repository.owner,
+            repository.name,
+            title=title,
+            body=body,
+            labels=labels,
+        )
+        detail = self._parse_issue(data)
+        return GitHubIssueData(
+            number=detail.number,
+            title=detail.title,
+            body=detail.body or "",
+            state=detail.state,
+            html_url=detail.html_url or "",
+            labels=detail.labels,
+            author=detail.author,
+            is_pull_request=detail.is_pull_request,
+        )
+
     @staticmethod
     def _parse_issue(data: dict) -> RemoteIssueInfo:
         """Parse remote issue metadata from the GitHub API response."""

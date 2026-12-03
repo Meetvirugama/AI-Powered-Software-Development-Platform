@@ -521,8 +521,15 @@ def _emit_tool_approval_sse(
 ) -> None:
     """Emit `tool.approval.requested` or `tool.approval.resolved` SSE event non-blockingly."""
     try:
+        from app.core.secret_redaction import redact_obj
         from app.services.sse_redis_streams import emit_sse_event_nonblocking, publish_tool_approval_event
 
+        sanitized = getattr(approval, "sanitized_arguments", None)
+        args_preview = (
+            sanitized
+            if isinstance(sanitized, dict)
+            else redact_obj(getattr(approval, "arguments", None) or {})
+        )
         emit_sse_event_nonblocking(
             publish_tool_approval_event(
                 user_id=str(user_id or "system"),
@@ -532,7 +539,7 @@ def _emit_tool_approval_sse(
                 decision=decision,
                 resolved=resolved,
                 risk_tier=getattr(approval, "risk_level", None),
-                arguments_preview=getattr(approval, "arguments", None) or {},
+                arguments_preview=args_preview,
                 reason=reason,
             )
         )

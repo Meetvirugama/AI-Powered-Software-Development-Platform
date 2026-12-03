@@ -101,6 +101,7 @@ class PlanReplanner:
 
         try:
             from ai.llm.schemas import LLMRequest, Message
+            from app.core.config import get_settings
 
             prompt = (
                 "Produce a concise JSON recovery step for a failed autonomous software engineering step.\n"
@@ -114,7 +115,7 @@ class PlanReplanner:
                 "expected_files (list of repo-relative paths), verification (list of strings)."
             )
             req = LLMRequest(
-                model="gemini-2.5-flash",
+                model=get_settings().active_chat_model,
                 messages=[
                     Message(role="system", content="You output strict JSON objects for software recovery planning."),
                     Message(role="user", content=prompt),
