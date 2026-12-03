@@ -107,7 +107,7 @@ def _rules(prefix: str) -> tuple[RateLimitRule, ...]:
         RateLimitRule(
             "bug_investigation_actions",
             frozenset({"POST"}),
-            re.compile(rf"^{p}/bug-investigations/[^/]+/(?:cancel|resume)/?$"),
+            re.compile(rf"^{p}/bug-investigations/[^/]+/(?:cancel|resume|hypotheses/[^/]+/feedback)/?$"),
             20,
             60,
             "user",
@@ -115,7 +115,9 @@ def _rules(prefix: str) -> tuple[RateLimitRule, ...]:
         RateLimitRule(
             "bug_investigation_reads",
             frozenset({"GET"}),
-            re.compile(rf"^{p}/(?:repositories/[^/]+/bug-investigations|bug-investigations/[^/]+(?:/result)?)/?$"),
+            re.compile(
+                rf"^{p}/(?:repositories/[^/]+/bug-investigations|bug-investigations/[^/]+(?:/result|/hypotheses/[^/]+/evidence)?)/?$"
+            ),
             120,
             60,
             "user",

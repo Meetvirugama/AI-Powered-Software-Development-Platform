@@ -17,10 +17,11 @@ from app.models.analysis_run import AnalysisFeature, AnalysisRun, AnalysisRunSta
 from app.models.bug_investigation import (
     BugEvidence,
     BugHypothesis,
+    BugHypothesisTransition,
     BugInvestigation,
     BugInvestigationStage,
 )
-from app.services.investigation.fingerprints import fingerprint, rule_family
+from app.services.investigation.fingerprints import evidence_hash, fingerprint, rule_family
 from app.services.investigation.models import InvestigationCheckpoint
 from app.services.investigation.stages.verification import legacy_evidence_level
 
@@ -340,6 +341,9 @@ class InvestigationRepository:
         sym = src_ref.get("symbol_name")
         ev_text = str(raw.get("evidence") or raw.get("description") or raw.get("title") or "")
         fp = raw.get("fingerprint") or fingerprint(repository_id, file_path, sym, fam, ev_text)
+        from scanner.rule_registry import RuleRegistry
+        r_prof = RuleRegistry.get_instance().get_rule_profile(rule_id, category)
+        ev_hash = raw.get("evidence_hash") or evidence_hash(ev_text)
 
         existing = self.session.execute(
             select(BugHypothesis).where(
@@ -375,7 +379,7 @@ class InvestigationRepository:
             symbol_qualname=sym[:512] if isinstance(sym, str) else None,
             confidence=conf_val,
             priority_score=raw.get("priority_score"),
-            evidence_hash=raw.get("evidence_hash"),
+            evidence_hash=ev_hash,
             origin=origin,
         )
         self.session.add(hyp)
@@ -386,17 +390,21 @@ class InvestigationRepository:
             id=uuid4(),
             hypothesis_id=hyp.id,
             kind="STATIC_RULE_MATCH" if origin != "LLM" else "LLM_ASSESSMENT",
-            polarity="SUPPORTS",
+            polarity="SUPPORTS" if origin != "LLM" else "NEUTRAL",
             decisive=False,
             deterministic=origin != "LLM",
             static_approximation=True,
-            weight=0.5 if origin != "LLM" else 0.15,
+            weight=0.5 if origin != "LLM" else 0.0,
             file_path=file_path[:1024],
             start_line=start_line,
             end_line=end_line,
             snippet=ev_text[:2000],
             producer=str(rule_id or raw.get("provenance") or "StaticAnalysis"),
-            payload={"rule_id": rule_id, "message": str(raw.get("description") or "")[:500]},
+            payload={
+                "rule_id": rule_id,
+                "precision_tier": r_prof["precision_tier"],
+                "message": str(raw.get("description") or "")[:500],
+            },
             dedup_key=dedup_k,
         )
         self.session.add(ev)
@@ -407,11 +415,143 @@ class InvestigationRepository:
         stmt = select(BugHypothesis).where(BugHypothesis.investigation_id == inv_id)
         if not include_refuted:
             stmt = stmt.where(BugHypothesis.state != "REFUTED")
+        items = list(self.session.scalars(stmt).all())
+        state_rank = {
+            "VERIFIED": 0,
+            "REPRODUCED": 1,
+            "SUPPORTED": 2,
+            "NEEDS_CONTEXT": 3,
+            "DETECTED": 4,
+            "INCONCLUSIVE": 5,
+            "INVESTIGATING": 6,
+            "REFUTED": 7,
+        }
+        sev_rank = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3, "INFO": 4}
+        return sorted(
+            items,
+            key=lambda h: (
+                state_rank.get(h.state, 9),
+                -(int(h.priority_score) if h.priority_score is not None else 0),
+                sev_rank.get((h.severity or "MEDIUM").upper(), 3),
+                h.created_at,
+            ),
+        )
+
+    def load_hypothesis(self, inv_id: UUID, hyp_id: UUID) -> BugHypothesis | None:
+        return self.session.execute(
+            select(BugHypothesis).where(
+                BugHypothesis.investigation_id == inv_id,
+                BugHypothesis.id == hyp_id,
+            )
+        ).scalar_one_or_none()
+
+    def upsert_evidence(
+        self,
+        *,
+        hypothesis_id: UUID,
+        kind: str,
+        polarity: str,
+        decisive: bool,
+        deterministic: bool,
+        static_approximation: bool,
+        weight: float,
+        file_path: str | None,
+        start_line: int | None,
+        end_line: int | None,
+        revision: str | None,
+        snippet: str | None,
+        producer: str,
+        payload: dict[str, Any],
+        dedup_key: str,
+    ) -> BugEvidence:
+        existing = self.session.execute(
+            select(BugEvidence).where(
+                BugEvidence.hypothesis_id == hypothesis_id,
+                BugEvidence.dedup_key == dedup_key,
+            )
+        ).scalar_one_or_none()
+        if existing is not None:
+            return existing
+        ev = BugEvidence(
+            id=uuid4(),
+            hypothesis_id=hypothesis_id,
+            kind=kind,
+            polarity=polarity,
+            decisive=decisive,
+            deterministic=deterministic,
+            static_approximation=static_approximation,
+            weight=weight,
+            file_path=file_path[:1024] if file_path else None,
+            start_line=start_line,
+            end_line=end_line,
+            revision=revision[:64] if revision else None,
+            snippet=snippet[:2000] if snippet else None,
+            producer=producer[:128],
+            payload=payload,
+            dedup_key=dedup_key[:64],
+        )
+        self.session.add(ev)
+        self.session.commit()
+        return ev
+
+    def list_evidence(self, hypothesis_id: UUID) -> list[BugEvidence]:
         return list(
             self.session.scalars(
-                stmt.order_by(BugHypothesis.priority_score.desc(), BugHypothesis.created_at.asc())
+                select(BugEvidence)
+                .where(BugEvidence.hypothesis_id == hypothesis_id)
+                .order_by(BugEvidence.created_at.asc())
             ).all()
         )
+
+    def record_transition(
+        self,
+        *,
+        hypothesis_id: UUID,
+        from_state: str,
+        to_state: str,
+        rule_id: str,
+        evidence_ids: list[str],
+        actor: str = "engine",
+    ) -> BugHypothesisTransition:
+        tr = BugHypothesisTransition(
+            id=uuid4(),
+            hypothesis_id=hypothesis_id,
+            from_state=from_state,
+            to_state=to_state,
+            rule_id=rule_id,
+            evidence_ids=evidence_ids,
+            actor=actor,
+        )
+        self.session.add(tr)
+        self.session.flush()
+        return tr
+
+    def list_transitions(self, hypothesis_id: UUID) -> list[BugHypothesisTransition]:
+        return list(
+            self.session.scalars(
+                select(BugHypothesisTransition)
+                .where(BugHypothesisTransition.hypothesis_id == hypothesis_id)
+                .order_by(BugHypothesisTransition.created_at.asc())
+            ).all()
+        )
+
+    def prior_refuted_by_fingerprint(
+        self,
+        repository_id: UUID,
+        fp: str,
+        current_inv_id: UUID,
+    ) -> BugHypothesis | None:
+        return self.session.execute(
+            select(BugHypothesis)
+            .where(
+                BugHypothesis.repository_id == repository_id,
+                BugHypothesis.fingerprint == fp,
+                BugHypothesis.investigation_id != current_inv_id,
+                BugHypothesis.state == "REFUTED",
+            )
+            .order_by(BugHypothesis.created_at.desc())
+            .limit(1)
+        ).scalar_one_or_none()
 
     def counts_by_state(self, inv_id: UUID) -> dict[str, int]:
         rows = self.session.execute(

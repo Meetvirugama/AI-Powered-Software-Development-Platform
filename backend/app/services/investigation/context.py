@@ -30,6 +30,8 @@ class InvestigationContext:
     raw_candidates: list[dict[str, Any]] = field(default_factory=list)
     execution_paths: list[dict[str, Any]] = field(default_factory=list)
     analyzer_statuses: list[dict[str, Any]] = field(default_factory=list)
+    llm_call_records: list[dict[str, Any]] = field(default_factory=list)
+    scanner_notes: list[str] = field(default_factory=list)
 
     @classmethod
     def from_model(

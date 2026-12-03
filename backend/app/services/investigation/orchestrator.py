@@ -21,9 +21,12 @@ from app.services.investigation.fingerprints import fingerprint, rule_family
 from app.services.investigation.models import InvestigationCheckpoint, StageResult, StageStatus
 from app.services.investigation.policy import STAGE_TIMEOUTS, InvestigationPolicy, resolve_effective_policy
 from app.services.investigation.queue import heartbeat, schedule_retry
+from app.services.investigation.stages.evidence import EvidenceCollector
 from app.services.investigation.stages.execution_paths import ExecutionPathService
+from app.services.investigation.stages.hypotheses import HypothesisEngine
 from app.services.investigation.stages.recon import run_recon_stage
 from app.services.investigation.stages.report import run_report_stage
+from app.services.investigation.stages.verification import VerificationEngine, run_verify_static_stage
 
 logger = logging.getLogger(__name__)
 
@@ -175,11 +178,35 @@ def default_stage_handlers() -> dict[str, StageHandler]:
     async def _report(ctx: InvestigationContext, _policy: InvestigationPolicy) -> StageResult:
         return await run_report_stage(ctx)
 
-    async def _verify_static(ctx: InvestigationContext, _policy: InvestigationPolicy) -> StageResult:
-        return StageResult(
-            status=StageStatus.SUCCEEDED,
-            output={"hypotheses_evaluated": len(ctx.raw_candidates)},
+    def _lazy_guard():
+        from app.core.config import get_settings
+        from app.core.lifespan import build_llm_gateway
+        from app.core.redis import get_redis
+        from app.services.investigation.llm_policy import LLMBudgetGuard
+
+        settings = get_settings()
+        gw = None
+        try:
+            gw = build_llm_gateway(settings, get_redis())
+        except Exception:  # noqa: BLE001 - degrades to None cleanly
+            gw = None
+        return LLMBudgetGuard(
+            gw,
+            redis_client=get_redis(),
+            rpm_limit=int(getattr(settings, "investigation_llm_rpm", 20)),
         )
+
+    hyp_engine = HypothesisEngine(llm_guard=_lazy_guard())
+    ev_collector = EvidenceCollector()
+
+    async def _hypotheses(ctx: InvestigationContext, policy: InvestigationPolicy) -> StageResult:
+        return await hyp_engine.run(ctx, policy)
+
+    async def _evidence(ctx: InvestigationContext, policy: InvestigationPolicy) -> StageResult:
+        return await ev_collector.run(ctx, policy)
+
+    async def _verify_static(ctx: InvestigationContext, policy: InvestigationPolicy) -> StageResult:
+        return await run_verify_static_stage(ctx, policy)
 
     def _deferred_stage(label: str) -> StageHandler:
         async def _skip(_ctx: InvestigationContext, _policy: InvestigationPolicy) -> StageResult:
@@ -191,8 +218,8 @@ def default_stage_handlers() -> dict[str, StageHandler]:
         "recon": _recon,
         "static": _run_static_stage,
         "paths": _run_paths_stage,
-        "hypotheses": _deferred_stage("HypothesisEngine"),
-        "evidence": _deferred_stage("EvidenceCollector"),
+        "hypotheses": _hypotheses,
+        "evidence": _evidence,
         "verify_static": _verify_static,
         "reproduction": _deferred_stage("ReproductionEngine"),
         "verify_dynamic": _deferred_stage("DynamicVerification"),
@@ -376,13 +403,39 @@ class InvestigationOrchestrator:
         def _finish_sync() -> tuple[str, dict[str, int]]:
             with self.session_factory() as session:
                 repo = InvestigationRepository(session)
+                # V-10: transition unfinished hypotheses to INCONCLUSIVE if wall clock ran out
+                if self.clock() > deadline:
+                    ver = VerificationEngine()
+                    for hyp in repo.list_hypotheses(inv.id, include_refuted=True):
+                        evs = repo.list_evidence(hyp.id)
+                        tr = ver.apply(hyp, evs, budget_exhausted=True)
+                        if tr is not None:
+                            hyp.state = tr.to_state
+                            repo.record_transition(
+                                hypothesis_id=hyp.id,
+                                from_state=tr.from_state,
+                                to_state=tr.to_state,
+                                rule_id=tr.rule_id,
+                                evidence_ids=tr.evidence_ids,
+                                actor=tr.actor,
+                            )
                 final_status = "COMPLETED_PARTIAL" if repo.any_stage_failed(inv.id) else "COMPLETED"
                 counts = repo.counts_by_state(inv.id)
+                loaded_inv = repo.load(inv.id)
+                if loaded_inv is not None and ctx.scanner_notes:
+                    pol = dict(loaded_inv.policy or {})
+                    pol["notes"] = list(dict.fromkeys([*(pol.get("notes") or []), *ctx.scanner_notes]))
+                    loaded_inv.policy = pol
                 repo.finalize_investigation(
                     inv.id,
                     status=final_status,
                     completeness=1.0 if final_status == "COMPLETED" else 0.75,
-                    summary={"counts": counts, "stage_metrics": ckpt.model_dump(mode="json")},
+                    summary={
+                        "counts": counts,
+                        "stage_metrics": ckpt.model_dump(mode="json"),
+                        "scanner_notes": ctx.scanner_notes,
+                        "llm_calls": ctx.llm_call_records,
+                    },
                 )
                 return final_status, counts
 

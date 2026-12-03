@@ -15,17 +15,22 @@ from app.models.repository import Repository
 from app.repositories.investigation_repository import InvestigationRepository
 from app.schemas.investigation import (
     CancelInvestigationResponse,
+    HypothesisEvidenceResponse,
+    HypothesisFeedbackResponse,
+    InvestigationEvidenceItem,
     InvestigationHypothesisSummary,
     InvestigationListItem,
     InvestigationListResponse,
     InvestigationResultResponse,
     InvestigationStageStatusItem,
     InvestigationStatusResponse,
+    InvestigationTransitionItem,
     RequeueInvestigationResponse,
     ResumeInvestigationResponse,
     StartInvestigationRequest,
     StartInvestigationResponse,
 )
+from app.services.investigation.stages.verification import VerificationEngine
 from app.services.investigation.models import InvestigationCheckpoint
 from app.services.investigation.policy import resolve_effective_policy
 from app.services.investigation.queue import wake_workers_nonblocking
@@ -303,3 +308,116 @@ class InvestigationService:
         inv = await run_db(db, _requeue)
         wake_workers_nonblocking()
         return RequeueInvestigationResponse(investigation_id=str(inv.id), status=str(inv.status))
+
+    async def get_hypothesis_evidence(
+        self,
+        *,
+        db: Session,
+        investigation_id: UUID,
+        hypothesis_id: UUID,
+    ) -> HypothesisEvidenceResponse | None:
+        def _fetch() -> tuple[Any, list[Any], list[Any]] | None:
+            inv_repo = InvestigationRepository(db)
+            hyp = inv_repo.load_hypothesis(investigation_id, hypothesis_id)
+            if hyp is None:
+                return None
+            return hyp, inv_repo.list_evidence(hyp.id), inv_repo.list_transitions(hyp.id)
+
+        fetched = await run_db(db, _fetch)
+        if fetched is None:
+            return None
+        hyp, evs, trs = fetched
+        return HypothesisEvidenceResponse(
+            investigation_id=str(investigation_id),
+            hypothesis_id=str(hyp.id),
+            state=hyp.state,
+            confidence=hyp.confidence,
+            priority_score=hyp.priority_score,
+            oracle=hyp.oracle,
+            evidence=[
+                InvestigationEvidenceItem(
+                    evidence_id=str(e.id),
+                    kind=e.kind,
+                    polarity=e.polarity,
+                    decisive=e.decisive,
+                    deterministic=e.deterministic,
+                    static_approximation=e.static_approximation,
+                    weight=e.weight,
+                    file_path=e.file_path,
+                    start_line=e.start_line,
+                    end_line=e.end_line,
+                    snippet=e.snippet,
+                    producer=e.producer,
+                    payload=e.payload or {},
+                    created_at=e.created_at,
+                )
+                for e in evs
+            ],
+            transitions=[
+                InvestigationTransitionItem(
+                    transition_id=str(t.id),
+                    from_state=t.from_state,
+                    to_state=t.to_state,
+                    rule_id=t.rule_id,
+                    actor=t.actor,
+                    evidence_ids=[str(x) for x in (t.evidence_ids or [])],
+                    created_at=t.created_at,
+                )
+                for t in trs
+            ],
+        )
+
+    async def submit_hypothesis_feedback(
+        self,
+        *,
+        db: Session,
+        investigation_id: UUID,
+        hypothesis_id: UUID,
+        user_id: UUID,
+        verdict: str,
+        comment: str | None = None,
+    ) -> HypothesisFeedbackResponse | None:
+        def _apply() -> HypothesisFeedbackResponse | None:
+            inv_repo = InvestigationRepository(db)
+            hyp = inv_repo.load_hypothesis(investigation_id, hypothesis_id)
+            if hyp is None:
+                return None
+            inv_repo.upsert_evidence(
+                hypothesis_id=hyp.id,
+                kind="HUMAN_FEEDBACK",
+                polarity="CONTRADICTS" if verdict == "FALSE_POSITIVE" else "SUPPORTS",
+                decisive=(verdict == "FALSE_POSITIVE"),
+                deterministic=True,
+                static_approximation=False,
+                weight=0.0,
+                file_path=hyp.file_path,
+                start_line=hyp.start_line,
+                end_line=hyp.end_line,
+                revision=None,
+                snippet=comment[:500] if comment else None,
+                producer=f"user:{user_id}",
+                payload={"user_id": str(user_id), "verdict": verdict, "comment": comment},
+                dedup_key=f"feedback-{user_id}-{verdict}",
+            )
+            evs = inv_repo.list_evidence(hyp.id)
+            tr = VerificationEngine().apply(hyp, evs, actor="user")
+            applied_rule: str | None = None
+            if tr is not None:
+                hyp.state = tr.to_state
+                applied_rule = tr.rule_id
+                inv_repo.record_transition(
+                    hypothesis_id=hyp.id,
+                    from_state=tr.from_state,
+                    to_state=tr.to_state,
+                    rule_id=tr.rule_id,
+                    evidence_ids=tr.evidence_ids,
+                    actor="user",
+                )
+            db.commit()
+            return HypothesisFeedbackResponse(
+                hypothesis_id=str(hyp.id),
+                state=hyp.state,
+                rule_id=applied_rule,
+            )
+
+        return await run_db(db, _apply)

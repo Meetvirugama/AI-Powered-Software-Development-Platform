@@ -21,6 +21,9 @@ from app.models.user import UserRole
 from app.repositories.investigation_repository import InvestigationRepository
 from app.schemas.investigation import (
     CancelInvestigationResponse,
+    HypothesisEvidenceResponse,
+    HypothesisFeedbackRequest,
+    HypothesisFeedbackResponse,
     InvestigationListResponse,
     InvestigationResultResponse,
     InvestigationStatusResponse,
@@ -218,3 +221,53 @@ async def requeue_bug_investigation(
 ) -> RequeueInvestigationResponse:
     ensure_min_role(request, UserRole.ADMIN)
     return await _get_service(request).requeue(db=db, investigation_id=investigation_id)
+
+
+@router.get(
+    "/bug-investigations/{investigation_id}/hypotheses/{hypothesis_id}/evidence",
+    response_model=HypothesisEvidenceResponse,
+    responses=ANALYSIS_ERROR_RESPONSES,
+    summary="Get typed evidence, execution path nodes/edges, and state transitions for a hypothesis",
+)
+async def get_hypothesis_evidence(
+    investigation_id: UUID,
+    hypothesis_id: UUID,
+    request: Request,
+    db: Session = Depends(get_db),
+) -> HypothesisEvidenceResponse:
+    await _owned_investigation_repo(investigation_id, request, db)
+    res = await _get_service(request).get_hypothesis_evidence(
+        db=db, investigation_id=investigation_id, hypothesis_id=hypothesis_id
+    )
+    if res is None:
+        raise APIError(404, ErrorCode.RESOURCE_NOT_FOUND, "Bug hypothesis not found.")
+    return res
+
+
+@router.post(
+    "/bug-investigations/{investigation_id}/hypotheses/{hypothesis_id}/feedback",
+    response_model=HypothesisFeedbackResponse,
+    responses=ANALYSIS_ERROR_RESPONSES,
+    summary="Submit developer verdict (e.g., FALSE_POSITIVE) for a hypothesis",
+)
+async def submit_hypothesis_feedback(
+    investigation_id: UUID,
+    hypothesis_id: UUID,
+    payload: HypothesisFeedbackRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+) -> HypothesisFeedbackResponse:
+    ensure_min_role(request, UserRole.DEVELOPER)
+    await _owned_investigation_repo(investigation_id, request, db)
+    user_id = _request_user_id(request)
+    res = await _get_service(request).submit_hypothesis_feedback(
+        db=db,
+        investigation_id=investigation_id,
+        hypothesis_id=hypothesis_id,
+        user_id=user_id,
+        verdict=payload.verdict,
+        comment=payload.comment,
+    )
+    if res is None:
+        raise APIError(404, ErrorCode.RESOURCE_NOT_FOUND, "Bug hypothesis not found.")
+    return res

@@ -145,3 +145,52 @@ class ResumeInvestigationResponse(BaseModel):
 class RequeueInvestigationResponse(BaseModel):
     investigation_id: str
     status: str
+
+
+class InvestigationEvidenceItem(BaseModel):
+    evidence_id: str
+    kind: str
+    polarity: str
+    decisive: bool
+    deterministic: bool
+    static_approximation: bool
+    weight: float
+    file_path: str | None = None
+    start_line: int | None = None
+    end_line: int | None = None
+    snippet: str | None = None
+    producer: str
+    payload: dict[str, Any] = Field(default_factory=dict)
+    created_at: datetime | None = None
+
+
+class InvestigationTransitionItem(BaseModel):
+    transition_id: str
+    from_state: str
+    to_state: str
+    rule_id: str
+    actor: str
+    evidence_ids: list[str] = Field(default_factory=list)
+    created_at: datetime | None = None
+
+
+class HypothesisEvidenceResponse(BaseModel):
+    investigation_id: str
+    hypothesis_id: str
+    state: str
+    confidence: float
+    priority_score: int | None = None
+    oracle: dict[str, Any] | None = None
+    evidence: list[InvestigationEvidenceItem] = Field(default_factory=list)
+    transitions: list[InvestigationTransitionItem] = Field(default_factory=list)
+
+
+class HypothesisFeedbackRequest(BaseModel):
+    verdict: Literal["FALSE_POSITIVE", "CONFIRMED", "WONT_FIX"]
+    comment: str | None = Field(default=None, max_length=1000)
+
+
+class HypothesisFeedbackResponse(BaseModel):
+    hypothesis_id: str
+    state: str
+    rule_id: str | None = None
