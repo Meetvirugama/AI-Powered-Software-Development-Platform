@@ -20,7 +20,18 @@ export function startWebVitals() {
     if (import.meta.env.DEV) {
       console.debug('Web Vitals', payload);
     } else if (endpoint) {
-      navigator.sendBeacon?.(endpoint, JSON.stringify(payload));
+      // Keep the unload-safe delivery without sending the session cookie or page URL.
+      void fetch(endpoint, {
+        method: 'POST',
+        body: JSON.stringify(payload),
+        keepalive: true,
+        mode: 'same-origin',
+        credentials: 'omit',
+        redirect: 'error',
+        referrerPolicy: 'no-referrer',
+      }).catch(() => {
+        // Reporting is best-effort.
+      });
     }
   };
 
