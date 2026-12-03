@@ -69,6 +69,17 @@ make test-frontend     # vitest run
 
 CI runs ruff, bandit, pytest with coverage, oxlint, `tsc -b`, Vitest, a production build, PostgreSQL + pgvector migration checks, Gitleaks and pip-audit. See [Testing guide](documentation/05-testing/TESTING_GUIDE.md).
 
+### Mobile performance audit
+
+From `frontend`, build with `npm run build` and run `npm run preview -- --host 127.0.0.1 --strictPort`.
+In a second terminal in `frontend`, run `npm run --silent perf:mobile` with Chrome installed.
+The command audits `/login` using mobile emulation and 400 ms RTT / 400 Kbps simulated
+throttling and prints a Lighthouse JSON report.
+
+In production, set `VITE_RUM_ENDPOINT` at build time to a same-origin path backed
+by a collector that accepts JSON beacons. Payloads contain the metric name, value,
+delta and rating. Development logs those fields to the browser console.
+
 ## Documentation
 
 Start at [documentation/README.md](documentation/README.md).
