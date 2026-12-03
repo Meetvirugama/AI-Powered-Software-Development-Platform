@@ -30,6 +30,7 @@ from email.utils import parsedate_to_datetime
 from typing import Any
 
 import httpx
+from opentelemetry import trace
 
 from ai.key_pool import RedisAPIKeyPool, key_id_for, parse_retry_after
 
@@ -517,7 +518,10 @@ class JinaEmbeddingProvider(EmbeddingProvider):
             _normalize_task_type(task_type) or self._task_type or self._document_task_type
         )
         text_list = list(texts)
-        if len(text_list) > _MAX_BATCH_INPUTS:
+        with trace.get_tracer(__name__).start_as_current_span(
+            "embedding.batch", attributes={"embedding.batch_size": len(text_list)},
+            record_exception=False, set_status_on_exception=False,
+        ):
             results: list[list[float]] = []
             for i in range(0, len(text_list), _MAX_BATCH_INPUTS):
                 chunk = text_list[i : i + _MAX_BATCH_INPUTS]
@@ -526,8 +530,6 @@ class JinaEmbeddingProvider(EmbeddingProvider):
                 )
                 results.extend(chunk_embeddings)
             return results
-
-        return await self._embed_batch_direct(text_list, task_type=resolved_task_type)
 
     def _log_payload(
         self,

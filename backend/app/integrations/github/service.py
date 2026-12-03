@@ -509,32 +509,32 @@ class GitHubService(GitHubIntegrationBase, GitHubSourceService):
         logger.info("Downloading archive for %s/%s (branch=%s) from GitHub API", owner, repo, branch)
 
         try:
-            async with httpx.AsyncClient(follow_redirects=True, timeout=180.0) as client:
-                resp = await client.get(
-                    url,
-                    headers={
-                        "Authorization": f"Bearer {token}",
-                        "Accept": "application/vnd.github+json",
-                        "X-GitHub-Api-Version": _GITHUB_API_VERSION,
-                    },
+            resp = await get_shared_http_client().get(
+                url,
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "Accept": "application/vnd.github+json",
+                    "X-GitHub-Api-Version": _GITHUB_API_VERSION,
+                },
+                follow_redirects=True,
+                timeout=httpx.Timeout(180.0, connect=10.0, pool=10.0),
+            )
+            if resp.status_code == 404:
+                raise GitHubNotFoundError(f"Repository or branch not found: {owner}/{repo}@{branch}")
+            if resp.status_code == 401:
+                if self._token_manager is not None:
+                    await self._token_manager.invalidate(installation_id)
+                raise GitHubAuthError(f"Authentication failed for {owner}/{repo}: HTTP 401")
+            if resp.status_code == 403:
+                raise GitHubPermissionDeniedError(f"Permission denied for {owner}/{repo}: HTTP 403")
+            if resp.status_code != 200:
+                raise GitHubCloneError(
+                    f"GitHub archive download failed for {owner}/{repo}: HTTP {resp.status_code}",
+                    returncode=resp.status_code,
                 )
-                if resp.status_code == 404:
-                    raise GitHubNotFoundError(f"Repository or branch not found: {owner}/{repo}@{branch}")
-                if resp.status_code == 401:
-                    if self._token_manager is not None:
-                        await self._token_manager.invalidate(installation_id)
-                    raise GitHubAuthError(f"Authentication failed for {owner}/{repo}: HTTP 401")
-                if resp.status_code == 403:
-                    raise GitHubPermissionDeniedError(f"Permission denied for {owner}/{repo}: HTTP 403")
-                if resp.status_code != 200:
-                    raise GitHubCloneError(
-                        f"GitHub archive download failed for {owner}/{repo}: HTTP {resp.status_code}",
-                        returncode=resp.status_code,
-                    )
-                zip_bytes = resp.content
 
             target.mkdir(parents=True, exist_ok=True)
-            with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
+            with zipfile.ZipFile(io.BytesIO(resp.content)) as zf:
                 members = zf.infolist()
                 prefix = members[0].filename.split("/")[0] + "/" if members and "/" in members[0].filename else ""
                 for m in members:

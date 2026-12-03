@@ -3,9 +3,9 @@
 import os
 from functools import lru_cache
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
-from pydantic import field_validator, model_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
@@ -166,9 +166,9 @@ class Settings(BaseSettings):
     otel_environment: str = "development"
     otel_exporter_otlp_endpoint: str | None = None
     otel_exporter_otlp_headers: str | None = None
-    otel_traces_exporter: str = "none"  # "otlp", "console", "none"
+    otel_traces_exporter: Literal["otlp", "console", "none"] = "none"
     otel_metrics_enabled: bool = False
-    otel_trace_sample_rate: float = 1.0
+    otel_trace_sample_rate: float = Field(default=1.0, ge=0.0, le=1.0)
 
     # --- Langfuse LLM Observability ---------------------------------------
     langfuse_enabled: bool = False

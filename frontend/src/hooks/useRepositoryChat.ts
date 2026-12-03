@@ -29,6 +29,7 @@ import {
   listConversations,
   createConversation,
   getConversation,
+  renameConversation as renameConversationApi,
   deleteConversation as deleteConversationApi,
 } from '../services/chat';
 import type {
@@ -143,6 +144,8 @@ export interface UseRepositoryChatReturn {
   selectConversation: (conversationId: string) => void;
   /** Delete a saved conversation. */
   deleteConversation: (conversationId: string) => void;
+  renameConversation: (conversationId: string, title: string) => void;
+  isUpdatingConversations: boolean;
 }
 
 type AbortReason = 'repo_switch' | 'clear' | 'unmount' | 'superseded';
@@ -159,7 +162,12 @@ export function useRepositoryChat(repositoryId: string | undefined): UseReposito
   const [conversationIds, setConversationIds] = useState<Record<string, string | null>>({});
   const [conversationLists, setConversationLists] = useState<Record<string, ChatConversationSummary[]>>({});
   const [loadingHistory, setLoadingHistory] = useState<Record<string, boolean>>({});
+  const [updatingConversations, setUpdatingConversations] = useState<Record<string, boolean>>({});
 
+  const conversationListRequests = useRef<Record<string, AbortController>>({});
+  const conversationUpdates = useRef(new Set<string>());
+  const activeIds = useRef<Record<string, string | null>>({});
+  const pendingHistoryIds = useRef<Record<string, string | undefined>>({});
   const abortControllersRef = useRef<Record<string, AbortController>>({});
   const abortReasonsRef = useRef<Record<string, AbortReason>>({});
   // Repositories whose saved state was already restored in this hook instance.
@@ -181,33 +189,49 @@ export function useRepositoryChat(repositoryId: string | undefined): UseReposito
   const isLoadingHistory = Boolean(repositoryId && loadingHistory[repositoryId]);
 
   const setActiveConversation = useCallback((repoId: string, conversationId: string | null) => {
+    activeIds.current[repoId] = conversationId;
     setConversationIds((prev) => ({ ...prev, [repoId]: conversationId }));
     writeActiveConversation(repoId, conversationId);
   }, []);
 
   const refreshConversationList = useCallback(async (repoId: string) => {
-    if (!conversationsSupportedRef.current) return;
+    if (!conversationsSupportedRef.current || conversationUpdates.current.has(repoId)) return;
+    conversationListRequests.current[repoId]?.abort();
+    const controller = new AbortController();
+    conversationListRequests.current[repoId] = controller;
     try {
-      const items = await listConversations(repoId);
-      setConversationLists((prev) => ({ ...prev, [repoId]: items }));
+      const items = await listConversations(repoId, controller.signal);
+      if (!controller.signal.aborted) {
+        setConversationLists((prev) => ({ ...prev, [repoId]: items }));
+      }
     } catch {
       // History list is a convenience; chat keeps working without it.
+    } finally {
+      if (conversationListRequests.current[repoId] === controller) {
+        delete conversationListRequests.current[repoId];
+      }
     }
   }, []);
 
   const loadConversation = useCallback(
     async (repoId: string, conversationId: string) => {
+      if (pendingHistoryIds.current[repoId] === conversationId) return;
+      pendingHistoryIds.current[repoId] = conversationId;
       setLoadingHistory((prev) => ({ ...prev, [repoId]: true }));
       try {
         const detail = await getConversation(repoId, conversationId);
+        if (pendingHistoryIds.current[repoId] !== conversationId) return;
         setThreads((prev) => ({ ...prev, [repoId]: detail.messages.map(fromStored) }));
         setActiveConversation(repoId, detail.id);
         setErrorMap((prev) => ({ ...prev, [repoId]: null }));
       } catch {
         // Deleted or not ours any more: forget it and start fresh.
-        setActiveConversation(repoId, null);
+        if (pendingHistoryIds.current[repoId] === conversationId) setActiveConversation(repoId, null);
       } finally {
-        setLoadingHistory((prev) => ({ ...prev, [repoId]: false }));
+        if (pendingHistoryIds.current[repoId] === conversationId) {
+          delete pendingHistoryIds.current[repoId];
+          setLoadingHistory((prev) => ({ ...prev, [repoId]: false }));
+        }
       }
     },
     [setActiveConversation],
@@ -425,6 +449,8 @@ export function useRepositoryChat(repositoryId: string | undefined): UseReposito
   /** Start a new chat. The previous conversation stays saved and can be reopened. */
   const clearConversation = useCallback(() => {
     if (!repositoryId) return;
+    delete pendingHistoryIds.current[repositoryId];
+    setLoadingHistory((prev) => ({ ...prev, [repositoryId]: false }));
     abortCurrent(repositoryId, 'clear');
     setThreads((prev) => ({ ...prev, [repositoryId]: [] }));
     setErrorMap((prev) => ({ ...prev, [repositoryId]: null }));
@@ -440,29 +466,51 @@ export function useRepositoryChat(repositoryId: string | undefined): UseReposito
     [repositoryId, conversationIds, abortCurrent, loadConversation],
   );
 
-  const deleteConversation = useCallback(
-    (conversationId: string) => {
-      if (!repositoryId) return;
+  const updateConversation = useCallback(
+    (conversationId: string, title: string | null) => {
+      if (!repositoryId || conversationUpdates.current.has(repositoryId)) return;
       const repoId = repositoryId;
+      const previous = conversations;
+      conversationUpdates.current.add(repoId);
+      conversationListRequests.current[repoId]?.abort();
+      setUpdatingConversations((prev) => ({ ...prev, [repoId]: true }));
+      setErrorMap((prev) => ({ ...prev, [repoId]: null }));
+      const optimistic = title === null
+        ? previous.filter((item) => item.id !== conversationId)
+        : previous.map((item) => item.id === conversationId ? { ...item, title } : item);
+      setConversationLists((prev) => ({ ...prev, [repoId]: optimistic }));
+
       void (async () => {
         try {
-          await deleteConversationApi(repoId, conversationId);
+          if (title === null) {
+            await deleteConversationApi(repoId, conversationId);
+            if (pendingHistoryIds.current[repoId] === conversationId) {
+              delete pendingHistoryIds.current[repoId];
+              setLoadingHistory((prev) => ({ ...prev, [repoId]: false }));
+            }
+            if (activeIds.current[repoId] === conversationId) {
+              abortCurrent(repoId, 'clear');
+              setThreads((prev) => ({ ...prev, [repoId]: [] }));
+              setActiveConversation(repoId, null);
+            }
+          } else {
+            const saved = await renameConversationApi(repoId, conversationId, title);
+            setConversationLists((prev) => ({
+              ...prev,
+              [repoId]: (prev[repoId] ?? []).map((item) => item.id === conversationId ? saved : item),
+            }));
+          }
         } catch (err) {
+          setConversationLists((prev) => ({ ...prev, [repoId]: previous }));
           setErrorMap((prev) => ({ ...prev, [repoId]: errorMessage(err) }));
-          return;
-        }
-        setConversationLists((prev) => ({
-          ...prev,
-          [repoId]: (prev[repoId] ?? []).filter((c) => c.id !== conversationId),
-        }));
-        if (conversationIds[repoId] === conversationId) {
-          abortCurrent(repoId, 'clear');
-          setThreads((prev) => ({ ...prev, [repoId]: [] }));
-          setActiveConversation(repoId, null);
+        } finally {
+          conversationUpdates.current.delete(repoId);
+          setUpdatingConversations((prev) => ({ ...prev, [repoId]: false }));
+          void refreshConversationList(repoId);
         }
       })();
     },
-    [repositoryId, conversationIds, abortCurrent, setActiveConversation],
+    [repositoryId, conversations, abortCurrent, setActiveConversation, refreshConversationList],
   );
 
   return {
@@ -477,6 +525,8 @@ export function useRepositoryChat(repositoryId: string | undefined): UseReposito
     activeConversationId,
     isLoadingHistory,
     selectConversation,
-    deleteConversation,
+    deleteConversation: (conversationId) => updateConversation(conversationId, null),
+    renameConversation: (conversationId, title) => updateConversation(conversationId, title),
+    isUpdatingConversations: Boolean(repositoryId && updatingConversations[repositoryId]),
   };
 }

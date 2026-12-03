@@ -18,6 +18,7 @@ import {
   useTaskPlan,
   useApprovePlan,
   useRejectPlan,
+  useIsUpdatingTaskStatus,
   useGeneratePlan,
   taskKeys,
 } from '../../hooks/useTasks';
@@ -48,6 +49,7 @@ export function PlanReviewPanel({ task, className }: PlanReviewPanelProps) {
   // Approval & Rejection mutations
   const approveMutation = useApprovePlan(task.task_id);
   const rejectMutation = useRejectPlan(task.task_id);
+  const isUpdatingTaskStatus = useIsUpdatingTaskStatus(task.task_id);
   const generatePlanMutation = useGeneratePlan(task.task_id);
 
   // Approval/Rejection input state
@@ -526,7 +528,7 @@ export function PlanReviewPanel({ task, className }: PlanReviewPanelProps) {
             <button
               type="button"
               data-testid="approve-button"
-              disabled={!canApproveOrReject || approveMutation.isPending}
+              disabled={!canApproveOrReject || isUpdatingTaskStatus}
               onClick={handleApprove}
               className={cn(
                 'inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-md shadow-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
@@ -574,7 +576,7 @@ export function PlanReviewPanel({ task, className }: PlanReviewPanelProps) {
               <button
                 type="button"
                 data-testid="reject-button"
-                disabled={rejectMutation.isPending}
+                disabled={isUpdatingTaskStatus}
                 onClick={handleReject}
                 className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold rounded-md bg-rose-700 text-white hover:bg-rose-600 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >

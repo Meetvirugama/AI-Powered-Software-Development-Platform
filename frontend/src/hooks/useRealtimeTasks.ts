@@ -4,13 +4,9 @@ import { realtimeClient, type SseConnectionStatus } from '../realtime/index';
 import {
   MCP_ELICITATION_REQUESTED,
   MCP_ELICITATION_RESOLVED,
-  TASK_STATUS_UPDATED,
-  TASK_STEP_UPDATED,
   TOOL_APPROVAL_REQUESTED,
   TOOL_APPROVAL_RESOLVED,
   type McpNotificationPayload,
-  type TaskStatusUpdatedPayload,
-  type TaskStepUpdatedPayload,
   type ToolApprovalPayload,
 } from '../realtime/events';
 import { taskKeys, useTaskApprovals } from './useTasks';
@@ -64,35 +60,12 @@ export function useRealtimeTasks(taskId?: string) {
   const [dismissedIds, setDismissedIds] = useState<Set<string>>(() => new Set());
   const { data: fetchedPendingApprovals } = useTaskApprovals(taskId || '', undefined, 'pending');
 
-  const invalidateTaskQueries = useCallback(
-    (targetTaskId: string) => {
-      if (!targetTaskId) return;
-      queryClient.invalidateQueries({ queryKey: taskKeys.detail(targetTaskId) });
-      queryClient.invalidateQueries({ queryKey: taskKeys.events(targetTaskId) });
-      queryClient.invalidateQueries({ queryKey: [...taskKeys.detail(targetTaskId), 'workflow'] });
-      queryClient.invalidateQueries({ queryKey: taskKeys.workspace(targetTaskId) });
-      queryClient.invalidateQueries({ queryKey: taskKeys.verification(targetTaskId) });
-      queryClient.invalidateQueries({ queryKey: taskKeys.lists() });
-    },
-    [queryClient]
-  );
-
   useEffect(() => {
     const unsubStatus = realtimeClient.onStatusChange((status) => {
       setConnectionStatus(status);
     });
 
     const unsubEvents = realtimeClient.subscribe({
-      [TASK_STATUS_UPDATED]: (payload: TaskStatusUpdatedPayload) => {
-        if (!payload?.task_id) return;
-        if (taskId && payload.task_id !== taskId) return;
-        invalidateTaskQueries(payload.task_id);
-      },
-      [TASK_STEP_UPDATED]: (payload: TaskStepUpdatedPayload) => {
-        if (!payload?.task_id) return;
-        if (taskId && payload.task_id !== taskId) return;
-        invalidateTaskQueries(payload.task_id);
-      },
       [TOOL_APPROVAL_REQUESTED]: (payload: ToolApprovalPayload) => {
         if (!payload?.task_id || !payload?.approval_id) return;
         if (taskId && payload.task_id !== taskId) return;
@@ -149,7 +122,7 @@ export function useRealtimeTasks(taskId?: string) {
       unsubEvents();
       unsubStatus();
     };
-  }, [taskId, invalidateTaskQueries, queryClient]);
+  }, [taskId, queryClient]);
 
   const dismissApproval = useCallback((approvalId: string) => {
     setLiveApprovals((prev) => prev.filter((a) => a.approval_id !== approvalId));

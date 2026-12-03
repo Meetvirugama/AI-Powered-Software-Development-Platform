@@ -20,7 +20,10 @@ import { useAuthStore } from '../stores/useAuthStore';
  *   logout()        — calls POST /api/v1/auth/logout, then clears the store
  */
 export function useAuth() {
-  const { user, isAuthenticated, setUser, clearUser } = useAuthStore();
+  const user = useAuthStore((state) => state.user);
+  const isAuthenticated = useAuthStore((state) => state.isAuthenticated);
+  const setUser = useAuthStore((state) => state.setUser);
+  const clearUser = useAuthStore((state) => state.clearUser);
   const [sessionError, setSessionError] = useState<string | null>(null);
 
   // If the store already has a resolved user, we have already checked.

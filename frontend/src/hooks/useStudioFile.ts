@@ -11,7 +11,7 @@
  * switches the code viewer file without wiping the active analysis result!
  */
 
-import { useState, useMemo } from 'react';
+import { useCallback, useState, useMemo } from 'react';
 import { useParams, useSearchParams } from 'react-router-dom';
 import type { RepositoryFile } from '../types/api';
 import type { AnalysisTarget, AnalysisTargetType } from '../types/analysis';
@@ -176,7 +176,7 @@ export function useStudioFile(
     [activeTarget]
   );
 
-  const handleSelectFile = (file: RepositoryFile, options?: SelectFileOptions) => {
+  const handleSelectFile = useCallback((file: RepositoryFile, options?: SelectFileOptions) => {
     setFileOverride({ repoId, file });
     if (repoId) {
       setStoredFilePath(repoId, file.path);
@@ -191,9 +191,9 @@ export function useStudioFile(
     if (!options?.preserveResults) {
       onFileChange?.();
     }
-  };
+  }, [onFileChange, repoId, setSearchParams, setStoredFilePath]);
 
-  const handleTargetChange = (target: AnalysisTarget) => {
+  const handleTargetChange = useCallback((target: AnalysisTarget) => {
     if (target.type === 'symbol') {
       setStoredTarget({
         type: 'symbol',
@@ -219,7 +219,7 @@ export function useStudioFile(
     } else {
       setStoredTarget({ type: 'file' });
     }
-  };
+  }, []);
 
   const resetTargetRange = () => setStoredTarget({ type: 'file' });
 

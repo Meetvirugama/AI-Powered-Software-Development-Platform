@@ -749,7 +749,9 @@ export async function listRepositoryIssues(
     }));
     const list = [...normalized] as any;
     list.items = normalized;
-    list.total = normalized.length;
+    const totalHeader = response.headers['x-total-count'];
+    const total = totalHeader == null ? Number.NaN : Number(totalHeader);
+    list.total = Number.isSafeInteger(total) && total >= 0 ? total : normalized.length;
     list.page = params?.page ?? 1;
     list.page_size = params?.page_size ?? 20;
     return list as GitHubIssueListResponse;

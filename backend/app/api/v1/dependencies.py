@@ -175,6 +175,8 @@ def get_owned_task(
     db: Session,
     task_repo_cls: Any = None,
     min_role: str | UserRole | None = None,
+    *,
+    load_relations: bool = True,
 ) -> tuple[Any, UUID]:
     """
     Ensure the task exists and belongs to the authenticated user.
@@ -196,7 +198,11 @@ def get_owned_task(
         from app.repositories.task_repository import TaskRepository
         task_repo_cls = TaskRepository
     user_id = get_request_user_id(request)
-    task = task_repo_cls(db).get_task(task_id, user_id=user_id)
+    task_repo = task_repo_cls(db)
+    if load_relations:
+        task = task_repo.get_task(task_id, user_id=user_id)
+    else:
+        task = task_repo.get_task(task_id, user_id=user_id, load_relations=False)
     if task is None:
         raise APIError(
             404,

@@ -14,7 +14,8 @@ from fastapi import FastAPI
 
 logger = logging.getLogger(__name__)
 
-_EXCLUDED_URLS = "health,health/live,health/ready,docs,redoc,openapi.json"
+_EXCLUDED_URLS = r"/(?:health(?:/live|/ready)?|docs|redoc|openapi\.json)(?:\?|$)"
+_NO_HEADERS = ["(?!)"]
 
 
 def instrument_fastapi(app: FastAPI) -> bool:
@@ -25,6 +26,9 @@ def instrument_fastapi(app: FastAPI) -> bool:
         FastAPIInstrumentor.instrument_app(
             app,
             excluded_urls=_EXCLUDED_URLS,
+            http_capture_headers_server_request=_NO_HEADERS,
+            http_capture_headers_server_response=_NO_HEADERS,
+            http_capture_headers_sanitize_fields=[".*"],
         )
         logger.info("opentelemetry_fastapi_instrumented")
         return True

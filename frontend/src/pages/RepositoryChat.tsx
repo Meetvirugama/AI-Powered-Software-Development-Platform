@@ -1,9 +1,11 @@
 import { useParams, Link, useSearchParams } from 'react-router-dom';
-import { useRef, useEffect, useState, useCallback, type KeyboardEvent } from 'react';
+import { memo, useRef, useEffect, useState, useCallback, type KeyboardEvent } from 'react';
 import { useRepository } from '../hooks/useRepositories';
 import { useRepositoryChat } from '../hooks/useRepositoryChat';
 import { LoadingSpinner } from '../components/shared/LoadingSpinner';
+import { ChatTranscriptSkeleton } from '../components/shared/Skeletons';
 import { cn } from '../lib/utils';
+import { WindowedRow } from '../components/shared/WindowedRow';
 import {
   ArrowLeft,
   Send,
@@ -24,6 +26,7 @@ import {
   ChevronRight,
   History,
   Plus,
+  Pencil,
 } from 'lucide-react';
 import type {
   ChatMessage,
@@ -65,6 +68,8 @@ export function RepositoryChat() {
     isLoadingHistory,
     selectConversation,
     deleteConversation,
+    renameConversation,
+    isUpdatingConversations,
   } = useRepositoryChat(id);
 
   const fileParam = searchParams.get('file');
@@ -240,12 +245,14 @@ export function RepositoryChat() {
             </button>
           )}
 
-          {conversations.length > 0 && (
+          {(conversations.length > 0 || isUpdatingConversations) && (
             <ConversationMenu
               conversations={conversations}
               activeId={activeConversationId}
               onSelect={selectConversation}
               onDelete={deleteConversation}
+              onRename={renameConversation}
+              updating={isUpdatingConversations}
             />
           )}
 
@@ -287,9 +294,7 @@ export function RepositoryChat() {
       >
         <div className="max-w-3xl mx-auto w-full space-y-6 h-full">
         {isLoadingHistory && messages.length === 0 ? (
-          <div className="flex h-full items-center justify-center">
-            <LoadingSpinner size="sm" label="Loading conversation…" />
-          </div>
+          <ChatTranscriptSkeleton />
         ) : messages.length === 0 && !isPending ? (
           <EmptyState
             repoName={repoName}
@@ -301,12 +306,15 @@ export function RepositoryChat() {
           />
         ) : (
           <>
-            {messages.map((msg) => (
-              <MessageBubble
+            {messages.map((msg, index) => (
+              <WindowedRow
                 key={msg.id}
-                message={msg}
-                onSelectSource={(src) => setActiveSource(src)}
-              />
+                enabled={messages.length > 50}
+                estimatedHeight={msg.role === 'assistant' ? 160 : 64}
+                keepMounted={index >= messages.length - 8 || msg.isStreaming}
+              >
+                {() => <MessageBubble message={msg} onSelectSource={setActiveSource} />}
+              </WindowedRow>
             ))}
 
             {/* Inline error beneath the last message */}
@@ -511,7 +519,7 @@ function EmptyState({
 // MessageBubble — renders a single user or assistant message
 // ---------------------------------------------------------------------------
 
-function MessageBubble({
+const MessageBubble = memo(function MessageBubble({
   message,
   onSelectSource,
 }: {
@@ -604,7 +612,7 @@ function MessageBubble({
       </div>
     </div>
   );
-}
+});
 
 const STAGE_LABELS: Record<ChatStreamStage, string> = {
   retrieving: 'Searching the repository…',
@@ -627,14 +635,19 @@ function ConversationMenu({
   activeId,
   onSelect,
   onDelete,
+  onRename,
+  updating,
 }: {
   conversations: ChatConversationSummary[];
   activeId: string | null;
   onSelect: (id: string) => void;
   onDelete: (id: string) => void;
+  onRename: (id: string, title: string) => void;
+  updating: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [renaming, setRenaming] = useState<{ id: string; title: string } | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -643,12 +656,14 @@ function ConversationMenu({
       if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
         setOpen(false);
         setConfirmDeleteId(null);
+        setRenaming(null);
       }
     };
     const onKey = (e: globalThis.KeyboardEvent) => {
       if (e.key === 'Escape') {
         setOpen(false);
         setConfirmDeleteId(null);
+        setRenaming(null);
       }
     };
     document.addEventListener('mousedown', onPointer);
@@ -666,6 +681,7 @@ function ConversationMenu({
         onClick={() => {
           setOpen((v) => !v);
           setConfirmDeleteId(null);
+          setRenaming(null);
         }}
         aria-haspopup="menu"
         aria-expanded={open}
@@ -681,6 +697,27 @@ function ConversationMenu({
           className="absolute right-0 top-full mt-1 w-72 max-h-80 overflow-y-auto rounded-lg border border-border bg-popover text-popover-foreground shadow-xl z-40 p-1"
         >
           {conversations.map((conv) => {
+            if (renaming?.id === conv.id) {
+              return (
+                <form key={conv.id} className="flex gap-1 p-2 text-xs" onSubmit={(event) => {
+                  event.preventDefault();
+                  const title = renaming.title.trim();
+                  if (!title) return;
+                  onRename(conv.id, title);
+                  setRenaming(null);
+                }}>
+                  <input
+                    aria-label="Conversation title"
+                    className="min-w-0 flex-1 rounded border border-border bg-background px-2"
+                    value={renaming.title}
+                    maxLength={255}
+                    onChange={(event) => setRenaming({ id: conv.id, title: event.target.value })}
+                  />
+                  <button type="submit" disabled={!renaming.title.trim() || updating}>Save</button>
+                  <button type="button" onClick={() => setRenaming(null)}>Cancel</button>
+                </form>
+              );
+            }
             const isConfirming = confirmDeleteId === conv.id;
             return (
               <div
@@ -729,14 +766,26 @@ function ConversationMenu({
                     </button>
                   </div>
                 ) : (
-                  <button
+                  <div className="flex shrink-0">
+                    <button
+                      type="button"
+                      disabled={updating}
+                      onClick={() => setRenaming({ id: conv.id, title: conv.title })}
+                      className="p-1 rounded text-muted-foreground opacity-0 group-hover:opacity-100 focus:opacity-100 hover:text-foreground cursor-pointer"
+                      aria-label={`Rename conversation ${conv.title}`}
+                    >
+                      <Pencil className="h-3 w-3" />
+                    </button>
+                    <button
                     type="button"
+                    disabled={updating}
                     onClick={() => setConfirmDeleteId(conv.id)}
                     className="p-1 rounded text-muted-foreground opacity-0 group-hover:opacity-100 focus:opacity-100 hover:text-destructive cursor-pointer"
                     aria-label={`Delete conversation ${conv.title}`}
                   >
                     <Trash2 className="h-3 w-3" />
-                  </button>
+                    </button>
+                  </div>
                 )}
               </div>
             );

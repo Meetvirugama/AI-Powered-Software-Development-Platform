@@ -12,10 +12,17 @@ Covers:
 
 from __future__ import annotations
 
+import os
+import socket
 import uuid
+from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
 
+import pytest
 from fastapi.testclient import TestClient
+from redis import Redis
+from redis.exceptions import ConnectionError as RedisConnectionError
+from sqlalchemy import event, inspect
 
 from app.core.security import create_access_token
 from app.models.code_symbol import CodeSymbol
@@ -23,8 +30,10 @@ from app.models.github_installation import GitHubInstallation
 from app.models.repository import Repository, SyncStatus
 from app.models.repository_file import RepositoryFile
 from app.models.sync_job import SyncJob, SyncJobStage, SyncJobStatus
+from app.models.task import GitHubIssue, Task
 from app.models.user import User
 from app.repositories.repository_repository import RepositoryRepository, normalize_repo_path
+from app.repositories.task_repository import TaskRepository
 from scanner.walker import FileWalker, classify_file, is_secret_file
 
 
@@ -72,6 +81,40 @@ def test_list_repositories_reports_true_total_in_header(client: TestClient, db_s
 
     page2 = client.get("/api/v1/repositories?page=2&page_size=6", headers=headers)
     assert len(page2.json()) == 1
+
+
+def test_default_repository_list_is_bounded(client: TestClient, db_session) -> None:
+    _, repos, headers = _seed_user_with_repos(db_session, count=105)
+    created_at = datetime.now(timezone.utc)
+    for repo in repos:
+        repo.created_at = created_at
+    db_session.commit()
+    first = client.get("/api/v1/repositories", headers=headers)
+    second = client.get("/api/v1/repositories?page=2", headers=headers)
+    assert first.status_code == second.status_code == 200
+    assert first.headers["x-total-count"] == second.headers["x-total-count"] == "105"
+    first_ids = [item["id"] for item in first.json()]
+    second_ids = [item["id"] for item in second.json()]
+    assert len(first_ids) == 100 and len(second_ids) == 5
+    assert first_ids + second_ids == sorted((str(repo.id) for repo in repos), reverse=True)
+
+
+def test_repository_issues_paginate_after_filtering(client: TestClient, db_session) -> None:
+    _, (repo,), headers = _seed_user_with_repos(db_session)
+    db_session.add_all([
+        GitHubIssue(
+            repository_id=repo.id, issue_number=number, title=f"Issue {number}",
+            html_url=f"https://github.com/owner/repo/issues/{number}",
+            state="open" if number <= 52 else "closed",
+        )
+        for number in range(1, 55)
+    ])
+    db_session.commit()
+    path = f"/api/v1/repositories/{repo.id}/issues"
+    response = client.get(path, headers=headers, params={"state": "open", "page": 2})
+    assert response.status_code == 200
+    assert response.headers["x-total-count"] == "52"
+    assert [issue["issue_number"] for issue in response.json()] == [2, 1]
 
 
 def test_sync_jobs_endpoint_exposes_stage_and_failure_reason(client: TestClient, db_session) -> None:
@@ -147,6 +190,108 @@ def test_metrics_and_symbol_filters(client: TestClient, db_session) -> None:
     assert [s["name"] for s in only_classes.json()["items"]] == ["Service"]
     by_name = client.get(f"/api/v1/repositories/{repo.id}/symbols?q=mai", headers=headers)
     assert [s["name"] for s in by_name.json()["items"]] == ["main"]
+
+
+def test_task_search_paginates_matches_beyond_first_200_rows(client: TestClient, db_session) -> None:
+    user, (repo,), headers = _seed_user_with_repos(db_session)
+    old = datetime.now(timezone.utc) - timedelta(days=2)
+    tasks = [
+        Task(repository_id=repo.id, user_id=user.id, title="Deploy_100%", created_at=old),
+        Task(repository_id=repo.id, user_id=user.id, title="Description match", description="DEPLOY_100%",
+             created_at=old - timedelta(days=1)),
+    ]
+    db_session.add_all(tasks + [
+        Task(repository_id=repo.id, user_id=user.id, title="DeployX100x") for _ in range(201)
+    ])
+    db_session.commit()
+    response = client.get("/api/v1/tasks", headers=headers,
+                          params={"search": " deploy_100% ", "page": 2, "page_size": 1})
+    assert response.status_code == 200
+    assert response.json()["total"] == 2
+    assert [item["task_id"] for item in response.json()["items"]] == [str(tasks[1].id)]
+
+    response = client.get("/api/v1/tasks", headers=headers, params={"search": str(tasks[0].id)[5:16]})
+    assert response.status_code == 200
+    assert [item["task_id"] for item in response.json()["items"]] == [str(tasks[0].id)]
+    db_session.expire_all()
+    task = TaskRepository(db_session).get_task(tasks[0].id, user_id=user.id, load_relations=False)
+    assert {"plans", "approvals", "workspace", "events"} <= inspect(task).unloaded
+
+
+@pytest.fixture(params=["fake", "live"])
+def metrics_caches(request, fake_redis, monkeypatch):
+    if request.param == "fake":
+        class OfflineCache:
+            def get(self, *_args):
+                raise RedisConnectionError("Redis unavailable")
+
+            setex = get
+
+        yield fake_redis, OfflineCache()
+        return
+
+    redis_url = os.environ.get("PERF_TEST_REDIS_URL")
+    if not redis_url:
+        pytest.skip("PERF_TEST_REDIS_URL is not configured")
+    with ExitStack() as stack:
+        cache = stack.enter_context(Redis.from_url(redis_url, decode_responses=True, socket_timeout=1))
+        assert cache.ping()
+        # Reserve a loopback port without listening so the real Redis client gets a refused connection.
+        port = stack.enter_context(socket.socket())
+        port.bind(("127.0.0.1", 0))
+        offline = stack.enter_context(Redis(
+            host="127.0.0.1", port=port.getsockname()[1], socket_connect_timeout=0.5, socket_timeout=0.5,
+        ))
+        monkeypatch.setattr("app.api.v1.repositories.get_redis", lambda: cache)
+        yield cache, offline
+
+
+def test_metrics_cache_and_etag_skip_aggregate_queries(client: TestClient, db_session, metrics_caches, monkeypatch) -> None:
+    cache, offline = metrics_caches
+    _, (repo,), headers = _seed_user_with_repos(db_session)
+    repo.last_indexed_commit_sha = "a" * 40
+    db_session.commit()
+    url = f"/api/v1/repositories/{repo.id}/metrics"
+    statements = []
+
+    def count_aggregate_queries(_conn, _cursor, statement, _params, _context, _many):
+        if "count(" in statement.lower():
+            statements.append(statement)
+
+    connection = db_session.connection()
+    event.listen(connection, "before_cursor_execute", count_aggregate_queries)
+    try:
+        fresh = client.get(url, headers=headers)
+        assert fresh.status_code == 200
+        assert len(statements) == 4
+        key = f"repo:metrics:{repo.id}:{fresh.headers['etag']}"
+        assert cache.get(key) is not None
+        if isinstance(cache, Redis):
+            assert 0 < cache.ttl(key) <= 300
+
+        statements.clear()
+        cached = client.get(url, headers=headers)
+        assert cached.json() == fresh.json()
+        conditional = client.get(url, headers={**headers, "If-None-Match": fresh.headers["etag"]})
+        assert conditional.status_code == 304 and not conditional.content
+        assert conditional.headers["etag"] == fresh.headers["etag"]
+        assert statements == []
+
+        repo.last_indexed_commit_sha = "b" * 40
+        db_session.commit()
+        changed = client.get(url, headers={**headers, "If-None-Match": fresh.headers["etag"]})
+        assert changed.status_code == 200
+        assert changed.headers["etag"] != fresh.headers["etag"]
+        assert changed.json()["last_indexed_commit_sha"] == "b" * 40
+        assert len(statements) == 4
+
+        monkeypatch.setattr("app.api.v1.repositories.get_redis", lambda: offline)
+        statements.clear()
+        fallback = client.get(url, headers=headers)
+        assert fallback.json() == changed.json()
+        assert len(statements) == 4
+    finally:
+        event.remove(connection, "before_cursor_execute", count_aggregate_queries)
 
 
 def test_dot_file_paths_are_not_mangled(db_session) -> None:

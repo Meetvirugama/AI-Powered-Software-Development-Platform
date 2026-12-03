@@ -6,7 +6,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, List, Optional, Sequence, Tuple
 
-from sqlalchemy import desc, func, select
+from sqlalchemy import String, cast, desc, func, or_, select
 from sqlalchemy.orm import selectinload
 
 from app.models.analysis_finding import AnalysisFinding
@@ -159,6 +159,8 @@ class TaskCoreMixin(TaskRepositoryBase):
         task_id: uuid.UUID | str,
         repository_id: Optional[uuid.UUID | str] = None,
         user_id: Optional[uuid.UUID | str] = None,
+        *,
+        load_relations: bool = True,
     ) -> Optional[Task]:
         """Fetch task enforcing strict multi-tenant isolation when repository_id or user_id is supplied."""
         t_uuid = _ensure_uuid(task_id)
@@ -177,17 +179,18 @@ class TaskCoreMixin(TaskRepositoryBase):
                 return None
             stmt = stmt.where(Task.user_id == u_uuid)
 
-        stmt = stmt.options(
-            selectinload(Task.plans),
-            selectinload(Task.approvals),
-            selectinload(Task.workspace),
-            selectinload(Task.repair_attempts),
-            selectinload(Task.verification_results),
-            selectinload(Task.pull_request),
-            selectinload(Task.finding),
-            selectinload(Task.events),
-            selectinload(Task.executions),
-        )
+        if load_relations:
+            stmt = stmt.options(
+                selectinload(Task.plans),
+                selectinload(Task.approvals),
+                selectinload(Task.workspace),
+                selectinload(Task.repair_attempts),
+                selectinload(Task.verification_results),
+                selectinload(Task.pull_request),
+                selectinload(Task.finding),
+                selectinload(Task.events),
+                selectinload(Task.executions),
+            )
         return self.session.execute(stmt).scalar_one_or_none()
 
     def get(
@@ -421,6 +424,7 @@ class TaskCoreMixin(TaskRepositoryBase):
         *,
         repository_id: uuid.UUID | str | None = None,
         status: Optional[TaskStatus | str] = None,
+        search: str | None = None,
         limit: int = 20,
         offset: int = 0,
     ) -> tuple[list[Task], int]:
@@ -437,6 +441,22 @@ class TaskCoreMixin(TaskRepositoryBase):
         if status is not None:
             status_val = status.value if isinstance(status, TaskStatus) else str(status)
             filters.append(Task.status == status_val)
+        if search and (term := search.strip()):
+            task_id = cast(Task.id, String)
+            if self.session.get_bind().dialect.name == "sqlite":
+                # SQLite stores UUIDs as 32 hex digits. Search their public form.
+                task_id = (
+                    func.substr(task_id, 1, 8, type_=String)
+                    + "-" + func.substr(task_id, 9, 4)
+                    + "-" + func.substr(task_id, 13, 4)
+                    + "-" + func.substr(task_id, 17, 4)
+                    + "-" + func.substr(task_id, 21, 12)
+                )
+            filters.append(or_(
+                Task.title.icontains(term, autoescape=True),
+                Task.description.icontains(term, autoescape=True),
+                task_id.icontains(term, autoescape=True),
+            ))
 
         count_stmt = select(func.count(Task.id)).where(*filters)
         total = self.session.scalar(count_stmt) or 0
@@ -444,7 +464,7 @@ class TaskCoreMixin(TaskRepositoryBase):
         stmt = (
             select(Task)
             .where(*filters)
-            .order_by(Task.created_at.desc())
+            .order_by(Task.created_at.desc(), Task.id.desc())
             .offset(offset)
             .limit(limit)
             .options(
@@ -649,19 +669,31 @@ class TaskCoreMixin(TaskRepositoryBase):
         *,
         limit: int = 50,
         offset: int = 0,
-    ) -> list[GitHubIssue]:
-        """List persisted GitHub issues for a repository, ordered by issue_number desc."""
+        state: str = "all",
+    ) -> tuple[list[tuple[GitHubIssue, uuid.UUID | None]], int]:
+        """Page through issues with their newest linked task and the filtered total."""
         repo_uuid = _ensure_uuid(repository_id)
         if repo_uuid is None:
-            return []
+            return [], 0
+        filters = [GitHubIssue.repository_id == repo_uuid]
+        if state != "all":
+            filters.append(func.lower(func.coalesce(GitHubIssue.state, "open")) == state)
+        task_id = (
+            select(Task.id)
+            .where(Task.repository_id == repo_uuid, Task.github_issue_id == GitHubIssue.id)
+            .order_by(Task.created_at.desc(), Task.id.desc())
+            .limit(1)
+            .scalar_subquery()
+        )
         stmt = (
-            select(GitHubIssue)
-            .where(GitHubIssue.repository_id == repo_uuid)
+            select(GitHubIssue, task_id)
+            .where(*filters)
             .order_by(GitHubIssue.issue_number.desc())
             .offset(offset)
             .limit(limit)
         )
-        return list(self.session.scalars(stmt).all())
+        total = self.session.scalar(select(func.count()).select_from(GitHubIssue).where(*filters)) or 0
+        return [(issue, linked_task_id) for issue, linked_task_id in self.session.execute(stmt)], total
 
     def get_task_by_issue(
         self,

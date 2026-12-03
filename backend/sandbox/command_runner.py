@@ -25,6 +25,8 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from opentelemetry import trace
+
 from app.core.config import settings
 from app.core.secret_redaction import redact
 from app.schemas.workspace import WorkspaceCommandResult
@@ -285,6 +287,9 @@ class WorkspaceCommandRunner:
 
         return env
 
+    @trace.get_tracer(__name__).start_as_current_span(
+        "sandbox.command", record_exception=False, set_status_on_exception=False,
+    )
     def run_command(
         self,
         workspace_root: Path,

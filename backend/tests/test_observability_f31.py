@@ -7,10 +7,14 @@ from __future__ import annotations
 
 import json
 import logging
+from types import SimpleNamespace
 import pytest
 from unittest.mock import MagicMock
 import httpx
 import respx
+from fastapi import FastAPI, Response
+from fastapi.testclient import TestClient
+from pydantic import ValidationError
 
 from opentelemetry import trace
 from opentelemetry.trace import StatusCode
@@ -21,6 +25,8 @@ from app.core.logging import (
     analysis_run_id_context,
     request_id_context,
 )
+from app.core.config import Settings
+from app.observability.instrumentation import instrument_fastapi
 from app.observability.agent import trace_agent_execution, trace_tool_invocation
 from app.observability.genai import (
     GEN_AI_FALLBACK_ATTEMPTED,
@@ -87,6 +93,104 @@ def test_telemetry_manager_disabled_behavior():
     mgr = TelemetryManager(enabled=False, use_in_memory_exporter=False)
     assert mgr.setup() is False
     assert mgr.is_initialized is False
+
+
+def test_otel_configuration_bounds_and_exporter_failure(monkeypatch, caplog):
+    from opentelemetry.exporter.otlp.proto.http import trace_exporter
+
+    for rate in (-0.01, 1.01, float("nan")):
+        with pytest.raises(ValidationError, match="otel_trace_sample_rate"):
+            Settings(otel_trace_sample_rate=rate)
+    assert Settings(otel_trace_sample_rate=0.2).otel_trace_sample_rate == 0.2
+
+    def unavailable(**kwargs):
+        assert kwargs["timeout"] == 5
+        raise OSError("collector initialization detail")
+
+    monkeypatch.setattr(trace_exporter, "OTLPSpanExporter", unavailable)
+    settings = SimpleNamespace(
+        otel_enabled=True, otel_traces_exporter="otlp",
+        otel_exporter_otlp_endpoint="https://collector.invalid/v1/traces",
+    )
+    manager = setup_telemetry(settings)
+    assert manager.is_initialized
+    assert "telemetry_otlp_exporter_init_failed" in caplog.text
+    assert "collector initialization detail" not in caplog.text
+
+    settings.otel_exporter_otlp_endpoint = " "
+    caplog.clear()
+    assert setup_telemetry(settings).is_initialized
+    assert "telemetry_otlp_exporter_init_failed" not in caplog.text
+
+
+@pytest.mark.parametrize("endpoint", [
+    "/v1/traces",
+    "grpc://collector.invalid/v1/traces",
+    "https:///v1/traces",
+    "https://collector.invalid:65536/v1/traces",
+    "https://collector.invalid:0/v1/traces",
+    "https://collector.invalid/v1/traces?credential=dummy-query",
+    "https://dummy-user@collector.invalid/v1/traces",
+])
+def test_invalid_otlp_endpoint_keeps_telemetry_running(endpoint, monkeypatch, caplog):
+    from opentelemetry.exporter.otlp.proto.http import trace_exporter
+
+    exporter = MagicMock()
+    monkeypatch.setattr(trace_exporter, "OTLPSpanExporter", exporter)
+    manager = setup_telemetry(SimpleNamespace(
+        otel_enabled=True, otel_traces_exporter="otlp", otel_exporter_otlp_endpoint=endpoint,
+    ))
+    assert manager.is_initialized
+    exporter.assert_not_called()
+    assert "telemetry_otlp_exporter_init_failed" in caplog.text
+    assert endpoint not in caplog.text
+
+
+def test_fastapi_spans_exclude_health_and_sensitive_headers(monkeypatch):
+    monkeypatch.setenv("OTEL_INSTRUMENTATION_HTTP_CAPTURE_HEADERS_SERVER_REQUEST", ".*")
+    monkeypatch.setenv("OTEL_INSTRUMENTATION_HTTP_CAPTURE_HEADERS_SERVER_RESPONSE", ".*")
+    manager = setup_telemetry(SimpleNamespace(otel_enabled=True), use_in_memory_exporter=True)
+    app = FastAPI()
+
+    @app.get("/health/live")
+    @app.get("/health/ready")
+    @app.get("/api/v1/items")
+    def handler(response: Response):
+        response.headers["Set-Cookie"] = "dummy-cookie"
+        return {"ok": True}
+
+    assert instrument_fastapi(app)
+    with TestClient(app) as client:
+        assert client.get("/health/live").status_code == 200
+        assert client.get("/health/ready").status_code == 200
+        assert client.get("/api/v1/items?query=synthetic-search", headers={
+            "Authorization": "dummy-authorization",
+            "Cookie": "dummy-cookie",
+            "X-Runner-Token": "dummy-runner",
+        }).status_code == 200
+
+    spans = manager.in_memory_exporter.get_finished_spans()
+    assert any(span.attributes.get("http.route") == "/api/v1/items" for span in spans)
+    assert all("health" not in span.name for span in spans)
+    assert all(not any("header" in key or "dummy-" in str(value) or "synthetic-" in str(value)
+                       for key, value in span.attributes.items()) for span in spans)
+
+
+def test_redis_statement_and_exception_details_are_not_exported():
+    manager = setup_telemetry(SimpleNamespace(otel_enabled=True), use_in_memory_exporter=True)
+    with trace.get_tracer("test").start_as_current_span("SET") as span:
+        span.set_attributes({
+            "db.system": "redis", "db.statement": "SET synthetic-key synthetic-value",
+            "db.redis.args_length": 3,
+        })
+        span.record_exception(RuntimeError("synthetic credential"))
+        span.set_status(trace.Status(StatusCode.ERROR, "synthetic credential"))
+    (exported,) = manager.in_memory_exporter.get_finished_spans()
+    assert exported.attributes["db.redis.args_length"] == 3
+    assert "db.statement" not in exported.attributes
+    assert exported.status.status_code == StatusCode.ERROR and exported.status.description is None
+    assert exported.events[0].attributes["exception.type"] == "RuntimeError"
+    assert "exception.message" not in exported.events[0].attributes
 
 
 # ---------------------------------------------------------------------------
