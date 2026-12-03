@@ -345,6 +345,8 @@ class Settings(BaseSettings):
     sync_worker_max_retries: int = 3
     sync_worker_retry_base_delay_seconds: float = 2.0
     sync_worker_repo_lock_ttl_seconds: int = 120
+    sync_worker_max_concurrent_jobs: int = 2
+    indexer_pipeline_prefetch_batches: int = 2
     sync_job_timeout_seconds: int = 600
     retention_purge_interval_seconds: float = 3600.0
     retention_days: int = 30
@@ -437,13 +439,17 @@ class Settings(BaseSettings):
         if self.db_pool_timeout <= 0:
             raise ValueError("DB_POOL_TIMEOUT must be greater than 0.")
 
-        # Validate sync-worker timing settings
+        # Validate sync-worker timing & concurrency settings
         if self.sync_worker_heartbeat_interval_seconds <= 0:
             raise ValueError("SYNC_WORKER_HEARTBEAT_INTERVAL_SECONDS must be greater than 0.")
         if self.sync_worker_heartbeat_interval_seconds * 2 >= self.sync_worker_lease_ttl_seconds:
             raise ValueError(
                 "SYNC_WORKER_LEASE_TTL_SECONDS must be more than twice SYNC_WORKER_HEARTBEAT_INTERVAL_SECONDS."
             )
+        if self.sync_worker_max_concurrent_jobs < 1:
+            raise ValueError("SYNC_WORKER_MAX_CONCURRENT_JOBS must be at least 1.")
+        if self.indexer_pipeline_prefetch_batches < 1:
+            raise ValueError("INDEXER_PIPELINE_PREFETCH_BATCHES must be at least 1.")
 
         # Validate embedding reliability & agent GitHub tool timeout settings
         if self.agent_github_tool_timeout_seconds <= 0:
