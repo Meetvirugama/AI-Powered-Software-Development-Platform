@@ -658,7 +658,7 @@ export function CodeReviewView({
 
           <span
             className={cn(
-              'px-2.5 py-1 rounded-[4px] border text-xs font-semibold shrink-0 flex items-center gap-1.5',
+              'px-2.5 py-1 rounded-md border text-xs font-semibold shrink-0 flex items-center gap-1.5',
               riskMeta.badgeClass
             )}
           >

@@ -22,11 +22,11 @@ typography:
   mono: "JetBrains Mono Variable"
   display: "Inter Variable"
 rounded:
-  tag: "4px"
-  code: "6px"
-  button: "6px"
-  card: "8px"
-  panel: "12px"
+  tag: "6px"
+  code: "10px"
+  button: "10px"
+  card: "14px"
+  panel: "18px"
 spacing:
   unit: "4px"
   gutter: "24px"

@@ -22,7 +22,7 @@ export function Badge({ tone = 'neutral', className, children, ...props }: Badge
   return (
     <span
       className={cn(
-        'inline-flex items-center gap-1 rounded-[4px] px-1.5 py-[3px] text-xs font-medium leading-none tabular-nums',
+        'inline-flex items-center gap-1 rounded-md px-1.5 py-[3px] text-xs font-medium leading-none tabular-nums',
         TONE_CLASSES[tone],
         className
       )}

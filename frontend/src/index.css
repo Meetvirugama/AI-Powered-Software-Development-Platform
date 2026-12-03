@@ -30,7 +30,7 @@
     --border: 38 13% 88%;
     --input: 38 10% 82%;
     --ring: 8 76% 48%;
-    --radius: 0.375rem;
+    --radius: 14px;
     --scrollbar-thumb: rgba(17, 17, 17, 0.18);
     --scrollbar-thumb-hover: rgba(17, 17, 17, 0.36);
   }

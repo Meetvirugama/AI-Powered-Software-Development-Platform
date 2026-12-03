@@ -340,7 +340,7 @@ export function TestGenerationView({
 
           <span
             className={cn(
-              'px-2 py-0.5 rounded-[4px] text-xs font-semibold border',
+              'px-2 py-0.5 rounded-md text-xs font-semibold border',
               verificationStatus === 'VERIFIED'
                 ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
                 : verificationStatus === 'REJECTED'
@@ -647,7 +647,7 @@ export function TestGenerationView({
           </div>
 
           {proposedPathStatus === 'EXISTS' ? (
-            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[4px] text-xs font-medium bg-amber-500/15 text-amber-400 border border-amber-500/30">
+            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-xs font-medium bg-amber-500/15 text-amber-400 border border-amber-500/30">
               <AlertTriangle className="h-2.5 w-2.5" />
               File Exists (Collision Detected)
             </span>
@@ -881,7 +881,7 @@ export function TestGenerationView({
               type="button"
               onClick={() => setActiveCategoryFilter('ALL')}
               data-active={activeCategoryFilter === 'ALL'}
-              className="px-2 py-0.5 rounded-[4px] text-xs border border-border/60 text-muted-foreground hover:text-foreground data-[active=true]:bg-primary/20 data-[active=true]:text-primary data-[active=true]:border-primary/40 transition-colors"
+              className="px-2 py-0.5 rounded-md text-xs border border-border/60 text-muted-foreground hover:text-foreground data-[active=true]:bg-primary/20 data-[active=true]:text-primary data-[active=true]:border-primary/40 transition-colors"
             >
               All ({covered_scenarios.length})
             </button>
@@ -890,7 +890,7 @@ export function TestGenerationView({
               onClick={() => setActiveCategoryFilter('normal')}
               data-active={activeCategoryFilter === 'normal'}
               className={cn(
-                'px-2 py-0.5 rounded-[4px] text-xs border border-border/60 text-muted-foreground transition-colors',
+                'px-2 py-0.5 rounded-md text-xs border border-border/60 text-muted-foreground transition-colors',
                 CATEGORY_CONFIG.normal.pillClass
               )}
             >
@@ -901,7 +901,7 @@ export function TestGenerationView({
               onClick={() => setActiveCategoryFilter('edge_case')}
               data-active={activeCategoryFilter === 'edge_case'}
               className={cn(
-                'px-2 py-0.5 rounded-[4px] text-xs border border-border/60 text-muted-foreground transition-colors',
+                'px-2 py-0.5 rounded-md text-xs border border-border/60 text-muted-foreground transition-colors',
                 CATEGORY_CONFIG.edge_case.pillClass
               )}
             >
@@ -912,7 +912,7 @@ export function TestGenerationView({
               onClick={() => setActiveCategoryFilter('failure_path')}
               data-active={activeCategoryFilter === 'failure_path'}
               className={cn(
-                'px-2 py-0.5 rounded-[4px] text-xs border border-border/60 text-muted-foreground transition-colors',
+                'px-2 py-0.5 rounded-md text-xs border border-border/60 text-muted-foreground transition-colors',
                 CATEGORY_CONFIG.failure_path.pillClass
               )}
             >

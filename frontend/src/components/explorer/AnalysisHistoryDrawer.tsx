@@ -262,7 +262,7 @@ export function AnalysisHistoryDrawer({
             <h3 className="text-sm font-semibold text-foreground">
               Analysis History & Reopen
             </h3>
-            <span className="text-xs px-2 py-0.5 rounded-[4px] bg-muted text-muted-foreground border border-border">
+            <span className="text-xs px-2 py-0.5 rounded-md bg-muted text-muted-foreground border border-border">
               {totalRuns} {totalRuns === 1 ? 'run' : 'runs'}
             </span>
           </div>

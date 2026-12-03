@@ -909,7 +909,7 @@ function ConfidenceBadge({ confidence }: { confidence: ChatConfidence }) {
   const { label, className } = confidenceConfig[confidence];
   return (
     <span
-      className={`inline-flex items-center rounded-[4px] px-1.5 py-[3px] text-xs font-medium leading-none ${className}`}
+      className={`inline-flex items-center rounded-md px-1.5 py-[3px] text-xs font-medium leading-none ${className}`}
       title={`Answer confidence: ${confidence}`}
       aria-label={label}
     >

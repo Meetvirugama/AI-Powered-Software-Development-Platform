@@ -160,7 +160,7 @@ export function TaskStatusBadge({
       data-status={safeStatus}
       title={`Task status: ${displayLabel}`}
       className={cn(
-        'inline-flex items-center gap-1.5 font-medium rounded-[4px] tabular-nums whitespace-nowrap',
+        'inline-flex items-center gap-1.5 font-medium rounded-md tabular-nums whitespace-nowrap',
         size === 'sm' ? 'px-1.5 py-[3px] text-xs' : 'px-2 py-1 text-xs',
         config.classes,
         badgeClass,

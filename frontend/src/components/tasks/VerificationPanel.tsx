@@ -240,7 +240,7 @@ export function VerificationPanel({
               <span
                 data-testid="verification-status-badge"
                 className={cn(
-                  'inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-[4px] text-xs font-semibold border',
+                  'inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-xs font-semibold border',
                   getOverallStatusBadge(verification.status).bg
                 )}
               >

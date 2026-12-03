@@ -224,13 +224,13 @@ export function PlanReviewPanel({ task, className }: PlanReviewPanelProps) {
               <span>Implementation Plan</span>
             </div>
 
-            <span className="inline-flex items-center gap-1 text-xs font-semibold px-2.5 py-0.5 rounded-[4px] border border-primary/20 bg-primary/10 text-primary">
+            <span className="inline-flex items-center gap-1 text-xs font-semibold px-2.5 py-0.5 rounded-md border border-primary/20 bg-primary/10 text-primary">
               v{plan.plan_version}
             </span>
 
             <span
               className={cn(
-                'inline-flex items-center gap-1 text-xs px-2.5 py-0.5 rounded-[4px] border',
+                'inline-flex items-center gap-1 text-xs px-2.5 py-0.5 rounded-md border',
                 plan.status === 'APPROVED'
                   ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/20'
                   : plan.status === 'REJECTED'
