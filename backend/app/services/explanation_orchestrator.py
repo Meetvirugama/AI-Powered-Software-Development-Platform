@@ -120,6 +120,7 @@ class ResolvedExplanationTarget:
     source_resolution_status: str | None = None
     source_error_message: str | None = None
     static_scan_content: str | None = None
+    _full_text_unredacted: str | None = field(default=None, repr=False)
 
 
 def raise_api_error_for_source_resolution(

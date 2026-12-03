@@ -117,7 +117,15 @@ async def test_bug_detection_engine_drops_findings_without_evidence() -> None:
 
     engine = BugDetectionEngine(llm_gateway=gateway)
     req = BugDetectionRequest(target=AnalysisTarget(path="app.py"), include_static=False, include_ai=True)
-    res = await engine.detect_bugs(uuid.uuid4(), req, code_content="def f(items): pass")
+    source = (
+        "def f(items):\n"
+        "    total = 0\n"
+        "    # loop next\n"
+        "    for i in range(len(items) + 1):\n"
+        "        total += items[i]\n"
+        "    return total\n"
+    )
+    res = await engine.detect_bugs(uuid.uuid4(), req, code_content=source)
 
     assert len(res["findings"]) == 1
     assert res["findings"][0].id == "with-ev"

@@ -54,6 +54,7 @@ class BugValidationService:
         category: str,
         evidence: str,
         source_type: str,
+        rule_id: str | None = None,
         guards: Sequence[str] | None = None,
         sanitizers: Sequence[str] | None = None,
         associated_tests: Sequence[Any] | None = None,
@@ -70,12 +71,21 @@ class BugValidationService:
         counterevidence: list[str] = []
         cat_lower = (category or "").lower()
         title_lower = (title or "").lower()
+        rule_upper = str(rule_id or "").upper()
 
-        # 1. Check for protective defensive guards (try/except, None checks, early returns)
+        # 1. Check for protective defensive guards (try/except, mitigating None checks with early exit / is not None)
+        # AST-NULL-001 specifically detects dereferences *inside* an `is None` branch, so bare header lines
+        # extracted nearby must never refute it without dominator CFG analysis.
+        _EARLY_EXIT_TOKENS = ("return", "raise", "continue", "break", "throw")
+        _AFFIRMATIVE_SAFE_TOKENS = ("is not none", "!= none", "!== null", "!== undefined")
         for g in guards:
             g_lower = g.lower()
-            if "null" in cat_lower or "none" in title_lower:
-                if any(k in g_lower for k in ("is none", "is not none", "== null", "=== null", "if not")):
+            if ("null" in cat_lower or "none" in title_lower) and rule_upper != "AST-NULL-001":
+                has_null_cond = any(k in g_lower for k in ("is none", "is not none", "== null", "=== null", "if not"))
+                is_mitigating = any(t in g_lower for t in _AFFIRMATIVE_SAFE_TOKENS) or any(
+                    t in g_lower for t in _EARLY_EXIT_TOKENS
+                )
+                if has_null_cond and is_mitigating:
                     counterevidence.append(f"Defensive guard detected in scope: `{g[:80]}`")
             if "exception" in cat_lower or "unhandled" in title_lower:
                 if any(k in g_lower for k in ("try:", "except", "catch")):

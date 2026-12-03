@@ -279,9 +279,21 @@ class ContextBuilder:
             revision=revision,
         )
 
-    def render_intelligence_data(self, ctx: IntelligenceContext) -> str:
+    def render_intelligence_data(
+        self,
+        ctx: IntelligenceContext,
+        *,
+        numbered: bool = True,
+        static_findings: Sequence[Any] | None = None,
+        execution_path: Sequence[str] | str | None = None,
+    ) -> str:
         """Render the complete intelligence context into structured prompt data sections."""
-        return render_intelligence_data(ctx)
+        return render_intelligence_data(
+            ctx,
+            numbered=numbered,
+            static_findings=static_findings,
+            execution_path=execution_path,
+        )
 
     # ------------------------------------------------------------------
     # Backwards-compatibility internal static helper aliases

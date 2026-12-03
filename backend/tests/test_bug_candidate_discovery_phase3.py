@@ -96,3 +96,26 @@ def handle_records(records):
     assert risk_cands[0].rule_id == "RISK-UNRESOLVED-001"
     assert "FIXME" in risk_cands[0].evidence
 
+
+def test_discover_candidates_with_status_and_line_offset():
+    """Verify discover_candidates_with_status reports per-analyzer status and honors line_offset."""
+    slice_code = (
+        "def risky(user_id):\n"
+        "    sql = f'SELECT * FROM t WHERE id={user_id}'\n"
+    )
+    service = BugCandidateDiscoveryService()
+    candidates, statuses = service.discover_candidates_with_status(
+        file_path="app/db.py",
+        code_content=slice_code,
+        language="python",
+        scan_mode="standard",
+        line_offset=20,
+    )
+    by_name = {s.analyzer: s for s in statuses}
+    assert by_name["ASTBugAnalyzer"].status == "SUCCEEDED"
+    assert by_name["TaintAnalyzer"].status == "SUCCEEDED"
+    assert by_name["MultiLangSecurityScanner"].status == "SKIPPED"
+    assert by_name["ChangeRiskAnalyzer"].status == "SKIPPED"
+    assert all(c.start_line >= 20 for c in candidates)
+
+
