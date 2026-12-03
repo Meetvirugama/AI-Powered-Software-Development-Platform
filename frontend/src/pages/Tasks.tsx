@@ -15,7 +15,7 @@ import { useTasks } from '../hooks/useTasks';
 import { useRepositories } from '../hooks/useRepositories';
 import { TaskStatus } from '../types/task';
 import { TaskCard } from '../components/tasks/TaskCard';
-import { LoadingSpinner } from '../components/shared/LoadingSpinner';
+import { TaskListSkeleton } from '../components/shared/Skeletons';
 import { ErrorMessage } from '../components/shared/ErrorMessage';
 
 const ALL_STATUS_OPTIONS: TaskStatus[] = [
@@ -242,10 +242,7 @@ export function Tasks() {
       {/* Main Content Area */}
       <div className="flex-1 min-h-0">
         {isLoading ? (
-          <div className="flex flex-col items-center justify-center py-24">
-            <LoadingSpinner size="lg" label="Loading tasks..." />
-            <p className="mt-4 text-sm text-muted-foreground">Fetching workflow tasks...</p>
-          </div>
+          <TaskListSkeleton count={pageSize} />
         ) : isError ? (
           <div className="rounded-lg border border-destructive/30 bg-destructive/10 p-6 text-center space-y-4">
             <ErrorMessage error={error} />

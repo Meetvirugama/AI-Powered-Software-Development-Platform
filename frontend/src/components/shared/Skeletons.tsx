@@ -1,7 +1,55 @@
 import { cn } from '../../lib/utils';
 
 function SkeletonBlock({ className }: { className?: string }) {
-  return <div className={cn('animate-pulse rounded-md bg-muted/60', className)} aria-hidden="true" />;
+  return <div className={cn('motion-safe:animate-pulse rounded-md bg-muted/60', className)} aria-hidden="true" />;
+}
+
+export function TaskListSkeleton({ count }: { count: number }) {
+  return (
+    <div role="status" aria-label="Loading tasks..." className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
+      {Array.from({ length: count }, (_, index) => (
+        <div key={index} className="rounded-xl border border-border bg-card p-4">
+          <div className="flex justify-between gap-2 mb-3">
+            <SkeletonBlock className="h-6 w-1/2" />
+            <SkeletonBlock className="h-6 w-20" />
+          </div>
+          <SkeletonBlock className="h-6 w-3/4" />
+          <SkeletonBlock className="mt-1.5 h-10 w-full" />
+          <div className="mt-4 border-t border-border/60 pt-3">
+            <SkeletonBlock className="h-4 w-1/2" />
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+export function TaskDetailSkeleton() {
+  return (
+    <div role="status" aria-label="Loading task details..." className="mx-auto w-full max-w-6xl space-y-8 pb-12">
+      <div className="space-y-3 rounded-xl border border-border bg-card p-6">
+        <SkeletonBlock className="h-4 w-24" />
+        <SkeletonBlock className="h-6 w-44" />
+        <SkeletonBlock className="h-8 w-2/3" />
+        <SkeletonBlock className="h-4 w-1/3" />
+      </div>
+      <SkeletonBlock className="h-10 w-full" />
+      <div className="grid gap-6 lg:grid-cols-3">
+        <SkeletonBlock className="h-64 lg:col-span-2" />
+        <SkeletonBlock className="h-64" />
+      </div>
+    </div>
+  );
+}
+
+export function ChatTranscriptSkeleton() {
+  return (
+    <div role="status" aria-label="Loading conversation…" className="space-y-6 py-4">
+      <SkeletonBlock className="ml-auto h-12 w-2/3 max-w-xl" />
+      <SkeletonBlock className="h-32 w-5/6 max-w-3xl" />
+      <SkeletonBlock className="ml-auto h-12 w-1/2 max-w-lg" />
+    </div>
+  );
 }
 
 /** Route-level Suspense shell matching the app sidebar + content layout. */

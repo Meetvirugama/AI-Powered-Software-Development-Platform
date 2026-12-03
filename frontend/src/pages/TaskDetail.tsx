@@ -20,6 +20,7 @@ import {
   useTask,
   useExecuteTask,
   useCancelTask,
+  useIsUpdatingTaskStatus,
   useTaskPlan,
   useTaskEvents,
   useTaskWorkspace,
@@ -44,6 +45,7 @@ import { ToolApprovalModal } from '../components/tasks/ToolApprovalModal';
 import { SecurityAlertBanner } from '../components/tasks/SecurityAlertBanner';
 import { RecoveryPanel } from '../components/tasks/RecoveryPanel';
 import { LoadingSpinner } from '../components/shared/LoadingSpinner';
+import { TaskDetailSkeleton } from '../components/shared/Skeletons';
 import { ErrorMessage } from '../components/shared/ErrorMessage';
 import { cn } from '../lib/utils';
 
@@ -114,6 +116,7 @@ export function TaskDetail() {
 
   const executeMutation = useExecuteTask(task?.task_id || '');
   const cancelMutation = useCancelTask(task?.task_id || '');
+  const isUpdatingTaskStatus = useIsUpdatingTaskStatus(task?.task_id || '');
   const { data: plan } = useTaskPlan(task?.task_id, task?.plan_version);
   const { data: eventsData } = useTaskEvents(task?.task_id);
   const { data: workspace } = useTaskWorkspace(task?.task_id);
@@ -129,7 +132,7 @@ export function TaskDetail() {
   }
 
   async function handleStartExecution() {
-    if (!task || task.status !== TaskStatus.APPROVED) return;
+    if (!task || task.status !== TaskStatus.APPROVED || isUpdatingTaskStatus) return;
     setExecutionError(null);
     setCancelError(null);
     try {
@@ -140,7 +143,7 @@ export function TaskDetail() {
   }
 
   async function handleCancelTask() {
-    if (!task || !canCancelTask(task.status)) return;
+    if (!task || !canCancelTask(task.status) || isUpdatingTaskStatus) return;
     setExecutionError(null);
     setCancelError(null);
     try {
@@ -151,12 +154,7 @@ export function TaskDetail() {
   }
 
   if (isLoading) {
-    return (
-      <div className="flex flex-col items-center justify-center py-28 space-y-4">
-        <LoadingSpinner size="lg" label="Loading task details..." />
-        <p className="text-sm text-muted-foreground">Loading task and lifecycle state...</p>
-      </div>
-    );
+    return <TaskDetailSkeleton />;
   }
 
   if (isError || !task) {
@@ -279,7 +277,7 @@ export function TaskDetail() {
               <button
                 type="button"
                 data-testid="start-execution-button"
-                disabled={executeMutation.isPending}
+                disabled={executeMutation.isPending || isUpdatingTaskStatus}
                 onClick={handleStartExecution}
                 className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-md bg-emerald-700 text-white hover:bg-emerald-600 transition-colors shadow-xs disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
@@ -297,11 +295,11 @@ export function TaskDetail() {
               </button>
             )}
 
-            {canCancelTask(task.status) && (
+            {(canCancelTask(task.status) || cancelMutation.isPending) && (
               <button
                 type="button"
                 data-testid="cancel-task-button"
-                disabled={cancelMutation.isPending}
+                disabled={isUpdatingTaskStatus}
                 onClick={handleCancelTask}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-md border border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-400 hover:bg-rose-500/20 transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
