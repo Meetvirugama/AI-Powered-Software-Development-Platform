@@ -1,6 +1,7 @@
 # Engineering & Verification Workflow
 
 ## 1. Deep Context & Architecture First
+- Before building or changing UI, read `DESIGN.md` and `PRODUCT.md`.
 - Trace the full end-to-end call chain across layers (UI, API, services, data/migrations, workers) before editing; never patch symptoms in isolation.
 - Prefer clean, cohesive modules and shared abstractions over duplicated logic or special-case workarounds.
 - When resolving merge conflicts or reviewing incoming branches/PRs, inspect the logic critically: keep genuinely stronger implementations, discard half-finished or broken code, and verify full integration afterward.

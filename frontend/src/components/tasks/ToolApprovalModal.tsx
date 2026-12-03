@@ -158,7 +158,7 @@ function ToolApprovalModalBody({
       data-testid="tool-approval-modal"
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
     >
-      <div className="w-full max-w-lg rounded-xl border border-amber-500/40 bg-card shadow-2xl p-5 space-y-4">
+      <div className="w-full max-w-lg rounded-lg border border-amber-500/40 border-l-[3px] border-l-amber-500 bg-card shadow-lg p-5 space-y-4">
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="h-9 w-9 rounded-lg bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-600 dark:text-amber-400 shrink-0">
@@ -239,7 +239,7 @@ function ToolApprovalModalBody({
                             [fieldKey]: isNum ? Number(e.target.value) : e.target.value,
                           }))
                         }
-                        className="w-full px-2.5 py-1.5 text-xs rounded border border-border bg-background text-foreground"
+                        className="w-full px-3 py-2 text-base sm:text-xs rounded-md border border-border bg-background text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                       />
                     )}
                   </div>
@@ -247,7 +247,7 @@ function ToolApprovalModalBody({
               })}
             </div>
           ) : (
-            <pre className="max-h-40 overflow-auto rounded bg-muted/40 p-2 font-mono text-[11px] text-foreground whitespace-pre-wrap break-all">
+            <pre className="max-h-40 overflow-auto rounded-md border border-border bg-muted/30 p-2.5 font-mono text-[11px] text-foreground whitespace-pre-wrap break-all">
               {JSON.stringify(approval.arguments_preview ?? approval.elicitation_payload ?? {}, null, 2)}
             </pre>
           )}
@@ -263,22 +263,22 @@ function ToolApprovalModalBody({
             value={notes}
             onChange={(e) => setNotes(e.target.value)}
             placeholder="Add justification or rejection reason..."
-            className="w-full px-3 py-1.5 text-xs rounded-lg border border-border bg-background text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="w-full px-3 py-2 text-base sm:text-xs rounded-md border border-border bg-background text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           />
         </div>
 
         {errorMsg && (
-          <div className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+          <div className="rounded-md border border-rose-500/30 border-l-[3px] border-l-rose-600 bg-rose-500/[0.06] px-3 py-2 text-xs text-rose-800 dark:text-rose-200">
             {errorMsg}
           </div>
         )}
 
-        <div className="flex items-center justify-end gap-2 pt-2 border-t border-border/60">
+        <div className="flex items-center justify-end gap-2 pt-3 border-t border-border/80">
           <button
             type="button"
             disabled={isBusy}
             onClick={handleReject}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300 text-xs font-semibold hover:bg-rose-500/20 cursor-pointer disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md border border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300 text-xs font-semibold hover:bg-rose-500/20 cursor-pointer disabled:opacity-50 min-h-[38px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             {rejectMutation.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <X className="h-3.5 w-3.5" />}
             <span>{isElicitation ? 'Decline' : 'Deny'}</span>
@@ -287,7 +287,7 @@ function ToolApprovalModalBody({
             type="button"
             disabled={isBusy}
             onClick={handleApprove}
-            className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md bg-[var(--cta)] hover:brightness-95 text-[var(--cta-ink)] text-xs font-semibold cursor-pointer disabled:opacity-50 min-h-[38px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             {approveMutation.isPending || elicitationMutation.isPending ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />

@@ -52,38 +52,38 @@ const FEATURE_CONFIG: Record<
   explain: {
     label: 'Explain',
     icon: BookOpen,
-    color: 'text-blue-400',
-    badge: 'bg-blue-500/10 text-blue-400 border-blue-500/30',
+    color: 'text-[var(--signal)]',
+    badge: 'bg-muted text-[var(--signal)] border-border',
   },
   detect_bugs: {
     label: 'Bugs',
     icon: Bug,
-    color: 'text-amber-400',
-    badge: 'bg-amber-500/10 text-amber-400 border-amber-500/30',
+    color: 'text-amber-700 dark:text-amber-400',
+    badge: 'bg-amber-500/10 text-amber-700 dark:text-amber-400 border-amber-500/25',
   },
   bugs: {
     label: 'Bugs',
     icon: Bug,
-    color: 'text-amber-400',
-    badge: 'bg-amber-500/10 text-amber-400 border-amber-500/30',
+    color: 'text-amber-700 dark:text-amber-400',
+    badge: 'bg-amber-500/10 text-amber-700 dark:text-amber-400 border-amber-500/25',
   },
   generate_tests: {
     label: 'Tests',
     icon: FlaskConical,
-    color: 'text-emerald-400',
-    badge: 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30',
+    color: 'text-emerald-700 dark:text-emerald-400',
+    badge: 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/25',
   },
   tests: {
     label: 'Tests',
     icon: FlaskConical,
-    color: 'text-emerald-400',
-    badge: 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30',
+    color: 'text-emerald-700 dark:text-emerald-400',
+    badge: 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/25',
   },
   review: {
     label: 'Review',
     icon: FileCheck,
-    color: 'text-teal-700 dark:text-teal-400',
-    badge: 'bg-teal-500/10 text-teal-700 dark:text-teal-400 border-teal-500/25',
+    color: 'text-foreground',
+    badge: 'bg-accent text-foreground border-border',
   },
 };
 
@@ -253,7 +253,7 @@ export function AnalysisHistoryDrawer({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-2xl max-h-[85vh] rounded-xl border border-border bg-card shadow-2xl flex flex-col overflow-hidden"
+        className="w-full max-w-2xl max-h-[85dvh] rounded-lg border border-border bg-card shadow-lg flex flex-col overflow-hidden"
       >
         {/* Drawer Header */}
         <div className="px-4 py-3 border-b border-border bg-muted/20 flex items-center justify-between shrink-0">

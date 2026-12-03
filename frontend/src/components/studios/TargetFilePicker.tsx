@@ -130,13 +130,13 @@ export function TargetFilePicker({
       role="dialog"
       aria-label="Target file picker"
       className={cn(
-        'flex flex-col bg-card text-card-foreground border border-border rounded-xl shadow-xl overflow-hidden',
+        'flex flex-col bg-card text-card-foreground border border-border rounded-lg overflow-hidden',
         className
       )}
     >
       {/* Search Input */}
       <div className="relative p-2 border-b border-border bg-muted/20">
-        <Search className="absolute left-4 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground pointer-events-none" />
+        <Search className="absolute left-4 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground pointer-events-none" aria-hidden="true" />
         <input
           type="text"
           value={searchInput}
@@ -144,7 +144,7 @@ export function TargetFilePicker({
           onKeyDown={handleKeyDown}
           placeholder={placeholder}
           aria-label="Search repository files"
-          className="w-full pl-7 pr-7 py-1.5 text-xs bg-background border border-border rounded-lg text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring transition-colors"
+          className="w-full pl-7 pr-7 py-1.5 text-base sm:text-xs bg-background border border-border rounded-md text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring transition-colors"
         />
         {searchInput && (
           <button

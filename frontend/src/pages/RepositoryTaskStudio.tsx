@@ -31,7 +31,6 @@ import {
   Search,
   ShieldCheck,
   Slash,
-  Sparkles,
   Terminal,
   Wrench,
   X,
@@ -85,7 +84,9 @@ import type {
   TaskSummary,
 } from '../types/task';
 import { isExecutionActive } from '../types/task';
-import { ExecutionTimeline } from '../components/tasks/ExecutionTimeline';
+import { Button } from '../components/ui/Button';
+import { NewTaskModal, ImportIssueModal } from '../components/taskStudio/TaskStudioModals';
+import { TaskStudioActivityDrawer } from '../components/taskStudio/TaskStudioActivityDrawer';
 import {
   RepositoryTaskChangesTab,
   RepositoryTaskPlanTab,
@@ -106,7 +107,7 @@ const STATUS_BADGE_MAP: Record<
   },
   PLANNING: {
     label: 'Planning…',
-    className: 'bg-sky-500/10 text-sky-700 dark:text-sky-400 border-sky-500/25',
+    className: 'bg-muted text-[var(--signal)] border-border',
     icon: Bot,
   },
   PENDING_APPROVAL: {
@@ -126,17 +127,17 @@ const STATUS_BADGE_MAP: Record<
   },
   WORKSPACE_SETUP: {
     label: 'Setting Up Sandbox',
-    className: 'bg-sky-500/10 text-sky-700 dark:text-sky-400 border-sky-500/25',
+    className: 'bg-muted text-[var(--signal)] border-border',
     icon: Terminal,
   },
   EXECUTING: {
     label: 'Agent Executing',
-    className: 'bg-sky-500/10 text-sky-700 dark:text-sky-400 border-sky-500/25',
+    className: 'bg-muted text-[var(--signal)] border-border',
     icon: Zap,
   },
   TESTING: {
     label: 'Running Tests',
-    className: 'bg-teal-500/10 text-teal-700 dark:text-teal-400 border-teal-500/25',
+    className: 'bg-muted text-[var(--signal)] border-border',
     icon: FlaskConical,
   },
   REPAIRING: {
@@ -146,7 +147,7 @@ const STATUS_BADGE_MAP: Record<
   },
   VERIFYING: {
     label: 'Verifying Quality',
-    className: 'bg-teal-500/10 text-teal-700 dark:text-teal-400 border-teal-500/25',
+    className: 'bg-muted text-[var(--signal)] border-border',
     icon: ShieldCheck,
   },
   READY_FOR_PUBLICATION: {
@@ -156,7 +157,7 @@ const STATUS_BADGE_MAP: Record<
   },
   PUBLISHING: {
     label: 'Publishing PR…',
-    className: 'bg-teal-500/10 text-teal-700 dark:text-teal-400 border-teal-500/25',
+    className: 'bg-muted text-[var(--signal)] border-border',
     icon: GitPullRequest,
   },
   DRAFT_PR_CREATED: {
@@ -197,13 +198,6 @@ function getRecommendedTabForStatus(status?: string): StudioTab {
   if (status === 'READY_FOR_PUBLICATION' || status === 'PUBLISHING' || status === 'DRAFT_PR_CREATED') return 'pr';
   return 'changes';
 }
-
-const STARTER_PROMPTS = [
-  { label: 'Refine theme & styling', text: 'Update page background colors and refine light/dark mode styling' },
-  { label: 'Fix validation bug', text: 'Fix negative amount validation in checkout and add unit test coverage' },
-  { label: 'Add rate limiting', text: 'Add token bucket rate limiting middleware for public endpoints' },
-  { label: 'Generate unit tests', text: 'Generate comprehensive unit tests for core validation services' },
-];
 
 function resolveTestRunner(
   language?: string | null,
@@ -1053,14 +1047,15 @@ export function RepositoryTaskStudio() {
             <RefreshCw className={cn('h-3.5 w-3.5', actionBusy && 'animate-spin')} />
           </button>
 
-          <button
+          <Button
             type="button"
+            variant="cta"
+            size="sm"
             onClick={() => setShowNewTaskModal(true)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md bg-primary text-primary-foreground hover:bg-primary/90 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
-            <Plus className="h-3.5 w-3.5" />
+            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
             <span>New Task</span>
-          </button>
+          </Button>
         </div>
       </header>
 
@@ -1105,8 +1100,8 @@ export function RepositoryTaskStudio() {
         <aside
           id="task-studio-sidebar"
           className={cn(
-            'absolute inset-y-0 left-0 z-40 w-72 sm:w-80 shrink-0 border-r border-border bg-card flex flex-col min-h-0 transition-transform duration-200 ease-out shadow-xl',
-            'lg:static lg:z-auto lg:translate-x-0 lg:bg-card/30 lg:shadow-none',
+            'absolute inset-y-0 left-0 z-40 w-72 sm:w-80 shrink-0 border-r border-border bg-card flex flex-col min-h-0 transition-transform duration-200 ease-out',
+            'lg:static lg:z-auto lg:translate-x-0 lg:bg-card/40',
             mobileTaskListOpen ? 'translate-x-0' : '-translate-x-full'
           )}
         >
@@ -1116,24 +1111,24 @@ export function RepositoryTaskStudio() {
               type="button"
               onClick={() => setMobileTaskListOpen(false)}
               aria-label="Close task list"
-              className="p-1 rounded text-muted-foreground hover:text-foreground hover:bg-accent cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="p-1.5 rounded-md text-muted-foreground hover:text-foreground hover:bg-accent cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
-              <X className="h-3.5 w-3.5" />
+              <X className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
           </div>
-          <div className="p-3 border-b border-border/60 flex items-center gap-2">
+          <div className="p-3 border-b border-border/80 flex items-center gap-2">
             <div className="relative flex-1">
-              <Search className="h-3.5 w-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground" />
+              <Search className="h-3.5 w-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
               <input
                 type="text"
                 aria-label="Search tasks"
                 placeholder="Search tasks..."
                 value={taskSearchFilter}
                 onChange={(e) => setTaskSearchFilter(e.target.value)}
-                className="w-full pl-8 pr-2.5 py-1 text-xs rounded-md border border-border bg-background text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className="w-full pl-8 pr-2.5 py-1.5 text-base sm:text-xs rounded-md border border-border bg-background text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               />
             </div>
-            <span className="text-[10px] font-mono text-muted-foreground px-1.5 py-0.5 rounded bg-muted">
+            <span className="text-[10px] font-mono text-muted-foreground px-1.5 py-0.5 rounded bg-muted tabular-nums">
               {filteredTasks.length}
             </span>
           </div>
@@ -1141,20 +1136,21 @@ export function RepositoryTaskStudio() {
           <div className="flex-1 min-h-0 overflow-y-auto p-2 space-y-1.5">
             {loadingTasks && tasks.length === 0 ? (
               <div className="p-8 text-center text-xs text-muted-foreground space-y-2">
-                <Loader2 className="h-5 w-5 animate-spin mx-auto text-primary" />
+                <Loader2 className="h-5 w-5 animate-spin mx-auto text-[var(--signal)]" aria-hidden="true" />
                 <p>Loading agent tasks…</p>
               </div>
             ) : filteredTasks.length === 0 ? (
               <div className="p-8 text-center text-xs text-muted-foreground space-y-3">
-                <Bot className="h-8 w-8 text-muted-foreground/40 mx-auto" />
+                <Bot className="h-8 w-8 text-muted-foreground/40 mx-auto" aria-hidden="true" />
                 <p>No tasks found.</p>
-                <button
+                <Button
                   type="button"
+                  variant="secondary"
+                  size="sm"
                   onClick={() => setShowNewTaskModal(true)}
-                  className="px-3 py-1.5 rounded-md bg-primary/10 hover:bg-primary/20 text-primary text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   Create First Task
-                </button>
+                </Button>
               </div>
             ) : (
               filteredTasks.map((t) => {
@@ -1167,10 +1163,10 @@ export function RepositoryTaskStudio() {
                     type="button"
                     onClick={() => handleSelectTask(t.task_id)}
                     className={cn(
-                      'w-full text-left p-2.5 rounded-lg border transition-all cursor-pointer space-y-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                      'w-full text-left p-2.5 rounded-md border transition-colors cursor-pointer space-y-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
                       isSelected
-                        ? 'bg-primary/10 border-primary/50 shadow-xs'
-                        : 'bg-card/40 border-border/50 hover:bg-muted/40 hover:border-border'
+                        ? 'bg-accent border-foreground/25 border-l-2 border-l-[var(--signal)]'
+                        : 'bg-card/40 border-border/70 hover:bg-muted/50 hover:border-border'
                     )}
                   >
                     <div className="flex items-center justify-between gap-1.5">
@@ -1207,23 +1203,23 @@ export function RepositoryTaskStudio() {
         <main className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden bg-background/50">
           {!taskDetail ? (
             <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-4">
-              <div className="h-14 w-14 rounded-2xl bg-primary/10 border border-primary/20 flex items-center justify-center text-primary shadow-inner">
-                <Sparkles className="h-7 w-7" />
+              <div className="h-12 w-12 rounded-lg bg-muted border border-border flex items-center justify-center text-foreground">
+                <Bot className="h-6 w-6" aria-hidden="true" />
               </div>
-              <div className="space-y-1 max-w-sm">
-                <h3 className="text-base font-bold text-foreground">Select or Launch an AI Task</h3>
-                <p className="text-xs text-muted-foreground leading-relaxed">
-                  The AI Autonomous Studio plans, sandboxes, executes, and verifies code changes with zero manual friction.
+              <div className="space-y-1.5 max-w-sm">
+                <h3 className="text-base font-semibold text-foreground">Select or Launch a Task</h3>
+                <p className="text-sm text-muted-foreground leading-relaxed">
+                  Queue a task or import a GitHub issue to generate an audited plan, run tests, and review code changes in an isolated worktree.
                 </p>
               </div>
-              <button
+              <Button
                 type="button"
+                variant="cta"
                 onClick={() => setShowNewTaskModal(true)}
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-primary text-primary-foreground text-xs font-semibold shadow-md shadow-primary/20 hover:bg-primary/90 transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
-                <Plus className="h-4 w-4" />
+                <Plus className="h-4 w-4" aria-hidden="true" />
                 <span>Launch New Task</span>
-              </button>
+              </Button>
             </div>
           ) : (
             <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-6 space-y-5">
@@ -1235,20 +1231,20 @@ export function RepositoryTaskStudio() {
                   <div className="flex items-center gap-2 flex-wrap">
                     <span
                       className={cn(
-                        'inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full border text-xs font-mono font-bold',
+                        'inline-flex items-center gap-1 px-2 py-0.5 rounded border text-xs font-mono font-semibold',
                         (STATUS_BADGE_MAP[taskDetail.status] || STATUS_BADGE_MAP.CREATED).className
                       )}
                     >
                       <span>{(STATUS_BADGE_MAP[taskDetail.status] || STATUS_BADGE_MAP.CREATED).label}</span>
                     </span>
 
-                    <span className="text-[11px] font-mono text-muted-foreground bg-muted/40 px-2 py-0.5 rounded border border-border/50">
+                    <span className="text-[11px] font-mono text-muted-foreground bg-muted/40 px-2 py-0.5 rounded border border-border/80">
                       ID: <strong className="text-foreground">{taskDetail.task_id.slice(0, 12)}</strong>
                     </span>
 
                     {workspaceMeta?.branch_name && (
                       <span className="inline-flex items-center gap-1 text-[11px] font-mono text-foreground bg-muted px-2 py-0.5 rounded border border-border">
-                        <GitBranch className="h-3 w-3 text-muted-foreground" />
+                        <GitBranch className="h-3 w-3 text-muted-foreground" aria-hidden="true" />
                         <span>{workspaceMeta.branch_name}</span>
                       </span>
                     )}
@@ -1258,11 +1254,11 @@ export function RepositoryTaskStudio() {
                         href={draftPR.pr_url}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/25 text-xs font-mono text-emerald-700 dark:text-emerald-400 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/25 text-xs font-mono text-emerald-700 dark:text-emerald-400 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                       >
-                        <GitPullRequest className="h-3 w-3" />
+                        <GitPullRequest className="h-3 w-3" aria-hidden="true" />
                         <span>Draft PR #{draftPR.pr_number}</span>
-                        <ExternalLink className="h-3 w-3" />
+                        <ExternalLink className="h-3 w-3" aria-hidden="true" />
                       </a>
                     )}
                   </div>
@@ -1272,54 +1268,56 @@ export function RepositoryTaskStudio() {
                     {taskDetail.status !== 'CANCELLED' &&
                       taskDetail.status !== 'FAILED' &&
                       taskDetail.status !== 'DRAFT_PR_CREATED' && (
-                        <button
+                        <Button
                           type="button"
+                          variant="destructive"
+                          size="sm"
                           disabled={actionBusy !== null}
                           onClick={handleCancelTask}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-border hover:bg-destructive/10 hover:border-destructive/30 text-muted-foreground hover:text-destructive text-xs font-medium transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                         >
-                          <Slash className="h-3 w-3" />
+                          <Slash className="h-3 w-3" aria-hidden="true" />
                           <span>Cancel Task</span>
-                        </button>
+                        </Button>
                       )}
 
                     {(taskDetail.status === 'RECOVERY_REQUIRED' || taskDetail.status === 'FAILED') && (
-                      <button
+                      <Button
                         type="button"
+                        variant="secondary"
+                        size="sm"
                         disabled={actionBusy !== null}
                         onClick={handleRecoverTask}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-400 text-xs font-medium hover:bg-amber-500/20 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                       >
-                        <RotateCcw className="h-3 w-3" />
+                        <RotateCcw className="h-3 w-3" aria-hidden="true" />
                         <span>Recover</span>
-                      </button>
+                      </Button>
                     )}
                   </div>
                 </div>
 
                 {loadingDetail && (
                   <div className="flex items-center gap-2 text-xs text-muted-foreground font-mono">
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
                     <span>Synchronizing task details...</span>
                   </div>
                 )}
 
-                <h2 className="text-lg font-semibold tracking-tight text-foreground break-words leading-snug">
+                <h2 className="text-lg font-semibold tracking-tight text-foreground break-words leading-snug max-w-[65ch]">
                   {taskDetail.title}
                 </h2>
               </div>
 
               {/* Next-Step Action Card */}
               {nextStepInfo && (
-                <div className="rounded-xl border border-border bg-card p-4 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-4">
+                <div className="ci-card-surface border-l-[3px] border-l-[var(--signal)] p-4 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-4">
                   <div className="space-y-1 min-w-0">
                     <div className="flex items-center gap-2">
-                      <span className="text-[10px] font-mono uppercase font-semibold tracking-wider px-2 py-0.5 rounded bg-muted text-muted-foreground">
+                      <span className="text-[10px] font-mono uppercase font-semibold tracking-[0.06em] px-2 py-0.5 rounded bg-muted text-muted-foreground border border-border">
                         Next: {nextStepInfo.stage}
                       </span>
                       {nextStepInfo.inProgress && (
-                        <span className="inline-flex items-center gap-1 text-[11px] font-medium text-sky-700 dark:text-sky-400">
-                          <Loader2 className="h-3 w-3 animate-spin" />
+                        <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--signal)]">
+                          <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
                           <span>In progress</span>
                         </span>
                       )}
@@ -1327,28 +1325,29 @@ export function RepositoryTaskStudio() {
                     <div className="text-sm font-semibold text-foreground leading-snug">
                       {nextStepInfo.headline}
                     </div>
-                    <div className="text-xs text-muted-foreground leading-relaxed">
+                    <div className="text-xs text-muted-foreground leading-relaxed max-w-[65ch]">
                       {nextStepInfo.description}
                     </div>
                   </div>
 
                   {/* Primary CTA Button */}
                   <div className="flex items-center gap-2 shrink-0 flex-wrap">
-                    <button
+                    <Button
                       type="button"
+                      variant="cta"
+                      size="sm"
                       disabled={nextStepInfo.actionType === 'review_plan'
                         ? planQuery.isFetching && !latestPlan
                         : actionBusy !== null || (nextStepInfo.actionType === 'execute' && Boolean(executionBlocker))}
                       onClick={handlePrimaryStepAction}
-                      className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg text-xs font-medium bg-primary hover:bg-primary/90 text-primary-foreground transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     >
                       {(nextStepInfo.actionType === 'review_plan' ? planQuery.isFetching : actionBusy) ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
                       ) : (
-                        <nextStepInfo.actionIcon className="h-3.5 w-3.5" />
+                        <nextStepInfo.actionIcon className="h-3.5 w-3.5" aria-hidden="true" />
                       )}
                       <span>{nextStepInfo.actionLabel}</span>
-                    </button>
+                    </Button>
                   </div>
                 </div>
               )}
@@ -1567,228 +1566,32 @@ export function RepositoryTaskStudio() {
         </main>
 
         {/* Right Sidebar: Activity Timeline (collapsible) */}
-        {showActivityFeed && (
-          <>
-            <div
-              className="absolute inset-0 z-30 bg-background/80 backdrop-blur-sm lg:hidden"
-              aria-hidden="true"
-              onClick={() => setShowActivityFeed(false)}
-            />
-            <aside
-              aria-label="Activity Feed"
-              className="absolute inset-y-0 right-0 z-40 w-full max-w-xs sm:w-80 shrink-0 border-l border-border bg-card shadow-xl flex flex-col min-h-0 lg:static lg:z-auto lg:shadow-none lg:bg-card/40"
-            >
-              <div className="p-3 border-b border-border flex items-center justify-between">
-                <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
-                  <History className="h-3.5 w-3.5 text-muted-foreground" />
-                  <span>Activity Feed</span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setShowActivityFeed(false)}
-                  className="p-1 rounded text-muted-foreground hover:text-foreground hover:bg-accent cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                  aria-label="Close activity feed"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              </div>
-
-              <div className="flex-1 min-h-0 overflow-y-auto p-3">
-                {activeTaskId ? (
-                  <ExecutionTimeline taskId={activeTaskId} events={events} />
-                ) : (
-                  <div className="p-6 text-center text-xs text-muted-foreground">
-                    Select a task to inspect timeline.
-                  </div>
-                )}
-              </div>
-            </aside>
-          </>
-        )}
+        <TaskStudioActivityDrawer
+          open={showActivityFeed}
+          onClose={() => setShowActivityFeed(false)}
+          activeTaskId={activeTaskId}
+          events={events}
+        />
       </div>
 
-      {/* -------------------------------------------------------------------- */}
-      {/* 3. Sleek "New Task" Creation Modal                                   */}
-      {/* -------------------------------------------------------------------- */}
-      {showNewTaskModal && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="new-task-modal-title"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setShowNewTaskModal(false);
-          }}
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-background/80 backdrop-blur-sm animate-in fade-in duration-150"
-        >
-          <div className="w-full max-w-lg rounded-2xl border border-border bg-card p-6 shadow-2xl space-y-4">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 min-w-0">
-                <div className="h-8 w-8 rounded-lg bg-primary/10 border border-primary/20 flex items-center justify-center text-primary shrink-0">
-                  <Bot className="h-4 w-4" />
-                </div>
-                <div className="min-w-0">
-                  <h3 id="new-task-modal-title" className="text-sm font-bold text-foreground">
-                    Launch Autonomous AI Task
-                  </h3>
-                  <p className="text-[11px] text-muted-foreground">Write only what you want done. The agent handles planning and execution.</p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowNewTaskModal(false)}
-                aria-label="Close new task modal"
-                className="p-1 rounded-md text-muted-foreground hover:text-foreground hover:bg-muted cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
+      <NewTaskModal
+        open={showNewTaskModal}
+        prompt={newTaskPrompt}
+        onPromptChange={setNewTaskPrompt}
+        onClose={() => setShowNewTaskModal(false)}
+        onSubmit={handleCreateNewTask}
+        actionBusy={actionBusy}
+        promptReview={promptReview}
+      />
 
-            <form onSubmit={handleCreateNewTask} className="space-y-4">
-              <div>
-                <label htmlFor="new-task-prompt" className="text-xs font-semibold text-foreground block mb-1.5">
-                  What do you want the AI to build or fix?
-                </label>
-                <textarea
-                  id="new-task-prompt"
-                  rows={4}
-                  minLength={3}
-                  maxLength={10000}
-                  required
-                  autoFocus
-                  value={newTaskPrompt}
-                  onChange={(e) => setNewTaskPrompt(e.target.value)}
-                  placeholder="e.g. Change page background color to white and update CSS styling..."
-                  className="w-full px-3.5 py-2.5 text-xs rounded-xl border border-border bg-background text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring leading-relaxed font-normal"
-                />
-              </div>
-
-              {promptReview?.ambiguity_detected && (
-                <ul aria-label="Clarification questions" className="list-disc pl-4 text-xs text-amber-300">
-                  {promptReview.clarifications.map((question) => <li key={question}>{question}</li>)}
-                </ul>
-              )}
-
-              {/* Starter Quick Tags */}
-              <div className="space-y-1.5">
-                <span className="text-[10px] font-mono text-muted-foreground uppercase font-bold">
-                  Quick Starter Examples:
-                </span>
-                <div className="flex items-center gap-1.5 flex-wrap">
-                  {STARTER_PROMPTS.map((starter) => (
-                    <button
-                      key={starter.label}
-                      type="button"
-                      onClick={() => setNewTaskPrompt(starter.text)}
-                      className="px-2 py-1 rounded-md bg-muted/40 hover:bg-primary/10 hover:text-primary text-[11px] text-muted-foreground border border-border/50 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                    >
-                      {starter.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="pt-2 border-t border-border/60 flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                  <ShieldCheck className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                  <span>Mandatory Review: Plan will be presented for your approval</span>
-                </div>
-
-                <div className="flex items-center gap-2 ml-auto">
-                  <button
-                    type="button"
-                    onClick={() => setShowNewTaskModal(false)}
-                    className="px-3 py-1.5 text-xs font-medium rounded-lg border border-border hover:bg-accent cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    disabled={actionBusy !== null || !newTaskPrompt.trim()}
-                    className="px-4 py-1.5 text-xs font-bold rounded-lg bg-primary text-primary-foreground hover:bg-primary/90 transition-all shadow-sm cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                  >
-                    {actionBusy === 'create' ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <span>Launch Agent</span>
-                    )}
-                  </button>
-                </div>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* -------------------------------------------------------------------- */}
-      {/* 4. Import GitHub Issue Modal                                         */}
-      {/* -------------------------------------------------------------------- */}
-      {showImportIssueModal && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="import-issue-modal-title"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setShowImportIssueModal(false);
-          }}
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-background/80 backdrop-blur-sm animate-in fade-in duration-150"
-        >
-          <div className="w-full max-w-sm rounded-2xl border border-border bg-card p-5 shadow-2xl space-y-4">
-            <div className="flex items-center justify-between gap-2">
-              <h3 id="import-issue-modal-title" className="text-sm font-bold text-foreground">
-                Import GitHub Issue
-              </h3>
-              <button
-                type="button"
-                onClick={() => setShowImportIssueModal(false)}
-                aria-label="Close import issue modal"
-                className="p-1 rounded-md text-muted-foreground hover:text-foreground hover:bg-muted cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <form onSubmit={handleImportIssue} className="space-y-3">
-              <div>
-                <label htmlFor="import-issue-number" className="text-xs font-semibold text-foreground block mb-1">
-                  GitHub Issue Number
-                </label>
-                <input
-                  id="import-issue-number"
-                  type="number"
-                  min={1}
-                  required
-                  autoFocus
-                  placeholder="e.g. 42"
-                  value={issueNumberInput}
-                  onChange={(e) => setIssueNumberInput(e.target.value)}
-                  className="w-full px-3 py-2 text-xs rounded-lg border border-border bg-background text-foreground font-mono focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                />
-              </div>
-
-              <div className="flex items-center justify-end gap-2 pt-2 border-t border-border/60">
-                <button
-                  type="button"
-                  onClick={() => setShowImportIssueModal(false)}
-                  className="px-3 py-1.5 text-xs font-medium rounded-lg border border-border hover:bg-accent cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={actionBusy !== null || !issueNumberInput.trim()}
-                  className="px-4 py-1.5 text-xs font-bold rounded-lg bg-primary text-primary-foreground hover:bg-primary/90 transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                >
-                  {actionBusy === 'import' ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <span>Import &amp; Plan</span>
-                  )}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+      <ImportIssueModal
+        open={showImportIssueModal}
+        issueNumber={issueNumberInput}
+        onIssueNumberChange={setIssueNumberInput}
+        onClose={() => setShowImportIssueModal(false)}
+        onSubmit={handleImportIssue}
+        actionBusy={actionBusy}
+      />
 
       {taskDetail && (
         <ToolApprovalModal

@@ -28,9 +28,8 @@ describe('SyncProgressIndicator', () => {
 
   it('renders failed stage indicator when isFailed is true', () => {
     render(<SyncProgressIndicator currentStage="INDEXING" isFailed={true} />);
-    // Scanning and Indexing are present, and text-destructive class is applied to failed stage label
     const failedLabel = screen.getByText('Indexing');
-    expect(failedLabel).toHaveClass('text-destructive');
+    expect(failedLabel).toHaveAttribute('data-stage-state', 'failed');
   });
 });
 

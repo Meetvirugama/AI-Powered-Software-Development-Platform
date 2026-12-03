@@ -2,28 +2,16 @@ import { memo, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { cn } from '../../lib/utils';
 import { useNavigate } from 'react-router-dom';
-import {
-  CheckCircle2,
-  RefreshCw,
-  XCircle,
-  Clock,
-  AlertTriangle,
-  MessageSquare,
-  FolderOpen,
-  Trash2,
-} from 'lucide-react';
+import { RefreshCw, MessageSquare, FolderOpen, Trash2 } from 'lucide-react';
 import type { IndexStatus, Repository } from '../../types/api';
 import { getRepository } from '../../services/repositories';
 import { repositoryKeys, useSyncRepository, useDeleteRepository } from '../../hooks/useRepositories';
-
-// ---------------------------------------------------------------------------
-// Index readiness & sync status presentation
-// ---------------------------------------------------------------------------
+import { Button } from '../ui/Button';
 
 interface StatusConfig {
   label: string;
-  icon: React.ReactNode;
-  className: string;
+  dotClass: string;
+  textClass: string;
   defaultReason: string;
 }
 
@@ -49,52 +37,48 @@ function indexStatusConfig(status: IndexStatus | 'SYNCING'): StatusConfig {
     case 'SYNCING':
       return {
         label: 'Syncing…',
-        icon: <RefreshCw className="h-3 w-3 animate-spin" />,
-        className: 'text-amber-700 dark:text-amber-400 bg-amber-500/10 border-amber-500/25',
+        dotClass: 'bg-amber-500',
+        textClass: 'text-amber-700 dark:text-amber-400',
         defaultReason: 'Repository synchronization in progress.',
       };
     case 'READY':
       return {
         label: 'Ready',
-        icon: <CheckCircle2 className="h-3 w-3" />,
-        className: 'text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 border-emerald-500/25',
+        dotClass: 'bg-emerald-500',
+        textClass: 'text-emerald-700 dark:text-emerald-400',
         defaultReason: 'Repository index is ready for AI retrieval.',
       };
     case 'EMPTY':
       return {
         label: 'Empty Index',
-        icon: <AlertTriangle className="h-3 w-3" />,
-        className: 'text-amber-700 dark:text-amber-400 bg-amber-500/10 border-amber-500/25',
+        dotClass: 'bg-amber-500',
+        textClass: 'text-amber-700 dark:text-amber-400',
         defaultReason: 'Repository has 0 persisted code chunks and requires re-indexing.',
       };
     case 'PARTIAL':
       return {
         label: 'Partial Index',
-        icon: <AlertTriangle className="h-3 w-3" />,
-        className: 'text-amber-700 dark:text-amber-400 bg-amber-500/10 border-amber-500/25',
+        dotClass: 'bg-amber-500',
+        textClass: 'text-amber-700 dark:text-amber-400',
         defaultReason: 'Repository is partially indexed; some files lack chunks.',
       };
     case 'FAILED':
       return {
         label: 'Failed',
-        icon: <XCircle className="h-3 w-3" />,
-        className: 'text-destructive bg-destructive/10 border-destructive/25',
+        dotClass: 'bg-destructive',
+        textClass: 'text-destructive',
         defaultReason: 'Repository synchronization failed.',
       };
     case 'NOT_INDEXED':
     default:
       return {
         label: 'Not Indexed',
-        icon: <Clock className="h-3 w-3" />,
-        className: 'text-muted-foreground bg-muted border-border',
+        dotClass: 'bg-muted-foreground/60',
+        textClass: 'text-muted-foreground',
         defaultReason: 'Repository has not been indexed yet.',
       };
   }
 }
-
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
 
 function formatLastSynced(isoString: string | null): string {
   if (!isoString) return 'Never';
@@ -109,10 +93,6 @@ function formatLastSynced(isoString: string | null): string {
   const diffDays = Math.floor(diffHours / 24);
   return `${diffDays}d ago`;
 }
-
-// ---------------------------------------------------------------------------
-// RepositoryCard
-// ---------------------------------------------------------------------------
 
 interface RepositoryCardProps {
   repo: Repository;
@@ -163,73 +143,67 @@ export const RepositoryCard = memo(function RepositoryCard({ repo }: RepositoryC
     <article
       onMouseEnter={handlePrefetch}
       onFocus={handlePrefetch}
-      className="group relative flex flex-col gap-3.5 rounded-xl border border-border bg-card p-4 transition-colors hover:border-foreground/20"
+      className="group relative flex flex-col gap-3 min-w-0 rounded-lg border border-border bg-card ci-card-surface p-4 transition-colors hover:border-foreground/20"
       aria-label={`Repository ${repo.full_name}`}
     >
-      {/* Top Header: name, language, quick actions */}
+      {/* Header row */}
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0 flex-1">
           <button
             type="button"
             onClick={() => navigate(`/app/repositories/${repo.id}`)}
-            className="block max-w-full text-left font-semibold text-foreground hover:underline transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded cursor-pointer"
+            className="block max-w-full text-left font-medium text-foreground hover:underline rounded cursor-pointer"
             title={repo.full_name}
           >
-            <h3 className="truncate text-sm">{repo.name}</h3>
+            <h3 className="truncate text-[15px]">{repo.name}</h3>
           </button>
-          <p className="truncate text-xs text-muted-foreground mt-0.5">{repo.owner}</p>
+          <p className="truncate text-xs text-muted-foreground mt-0.5">
+            {repo.owner}
+            {repo.language ? ` · ${repo.language}` : ''}
+          </p>
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
-          {repo.language && (
-            <span className="rounded-md bg-muted px-2 py-0.5 text-[11px] text-muted-foreground font-mono">
-              {repo.language}
-            </span>
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            setShowConfirmDelete(true);
+          }}
+          className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-75 sm:opacity-55 sm:group-hover:opacity-100 focus-visible:opacity-100 hover:text-destructive hover:bg-destructive/10 transition-colors cursor-pointer"
+          title="Disconnect repository"
+          aria-label={`Disconnect ${repo.name}`}
+        >
+          <Trash2 className="h-3.5 w-3.5" />
+        </button>
+      </div>
+
+      {/* Inline status + timestamp without pill soup */}
+      <div className="flex items-center gap-2 text-xs">
+        <span
+          className={cn('inline-flex items-center gap-1.5 font-medium', status.textClass)}
+          title={statusTooltip}
+          aria-label={`Index status: ${status.label}`}
+        >
+          {isSyncing ? (
+            <RefreshCw className="h-3 w-3 animate-spin" aria-hidden="true" />
+          ) : (
+            <span className={cn('h-1.5 w-1.5 rounded-full', status.dotClass)} aria-hidden="true" />
           )}
-
-          {/* Quick Delete / Disconnect button */}
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              setShowConfirmDelete(true);
-            }}
-            className="inline-flex items-center justify-center min-h-8 min-w-8 p-1.5 rounded-md text-muted-foreground opacity-80 sm:opacity-65 sm:group-hover:opacity-100 focus-visible:opacity-100 hover:text-destructive hover:bg-destructive/10 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer"
-            title="Disconnect repository"
-            aria-label={`Disconnect ${repo.name}`}
-          >
-            <Trash2 className="h-3.5 w-3.5" />
-          </button>
-        </div>
+          <span>{status.label}</span>
+        </span>
+        <span className="text-muted-foreground/50">·</span>
+        <span
+          className="text-muted-foreground tabular-nums"
+          aria-label={`Last synced: ${formatLastSynced(repo.last_synced_at)}`}
+        >
+          {formatLastSynced(repo.last_synced_at)}
+        </span>
       </div>
 
-      {/* Sync / index readiness badge + timestamp */}
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <span
-            className={cn(
-              'inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-medium',
-              status.className,
-            )}
-            title={statusTooltip}
-            aria-label={`Index status: ${status.label}`}
-          >
-            {status.icon}
-            {status.label}
-          </span>
-          <span
-            className="text-xs text-muted-foreground"
-            aria-label={`Last synced: ${formatLastSynced(repo.last_synced_at)}`}
-          >
-            {formatLastSynced(repo.last_synced_at)}
-          </span>
-        </div>
-      </div>
-
-      {/* Why the last sync failed or index is incomplete */}
+      {/* Error / incomplete readiness reason */}
       {isFailed && (repo.last_sync_error || repo.index_readiness_reason) ? (
         <p
-          className="rounded-md border border-destructive/20 bg-destructive/5 px-2.5 py-1.5 text-[11px] text-destructive line-clamp-2"
+          className="border-l-2 border-l-destructive bg-destructive/6 px-2.5 py-1.5 text-xs text-destructive line-clamp-2 [overflow-wrap:anywhere]"
           title={repo.last_sync_error || repo.index_readiness_reason || undefined}
         >
           {repo.last_sync_error || repo.index_readiness_reason}
@@ -238,110 +212,111 @@ export const RepositoryCard = memo(function RepositoryCard({ repo }: RepositoryC
         (effectiveIndexStatus === 'EMPTY' || effectiveIndexStatus === 'PARTIAL') &&
         repo.index_readiness_reason ? (
         <p
-          className="rounded-md border border-amber-500/20 bg-amber-500/5 px-2.5 py-1.5 text-[11px] text-amber-700 dark:text-amber-400 line-clamp-2"
+          className="border-l-2 border-l-amber-500 bg-amber-500/6 px-2.5 py-1.5 text-xs text-amber-700 dark:text-amber-400 line-clamp-2 [overflow-wrap:anywhere]"
           title={repo.index_readiness_reason}
         >
           {repo.index_readiness_reason}
         </p>
       ) : null}
 
-      {/* Confirmation banner for deletion */}
+      {/* Inline delete confirmation */}
       {showConfirmDelete && (
         <div
           role="alert"
-          className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-xs space-y-2"
+          className="rounded-md border border-destructive/30 border-l-2 border-l-destructive bg-destructive/6 p-3 text-xs space-y-2"
         >
           <p className="text-foreground font-medium">Disconnect this repository?</p>
-          <p className="text-muted-foreground">This removes all indexed files and vector embeddings.</p>
+          <p className="text-muted-foreground">Removes all indexed files and vector embeddings.</p>
           {deleteError && (
             <p className="text-destructive">{deleteError.message || 'Could not disconnect the repository.'}</p>
           )}
-          <div className="flex items-center gap-2 justify-end pt-1">
-            <button
-              type="button"
-              onClick={() => setShowConfirmDelete(false)}
-              className="px-2.5 py-1.5 rounded border border-border bg-background text-foreground hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer"
-            >
+          <div className="flex items-center justify-between gap-2 pt-1">
+            <Button size="sm" variant="secondary" onClick={() => setShowConfirmDelete(false)}>
               Cancel
-            </button>
-            <button
-              type="button"
+            </Button>
+            <Button
+              size="sm"
+              variant="destructive"
+              isLoading={isDeletePending}
               onClick={handleDelete}
-              disabled={isDeletePending}
-              className="px-2.5 py-1.5 rounded bg-destructive text-destructive-foreground hover:bg-destructive/90 disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring font-medium cursor-pointer"
             >
               {isDeletePending ? 'Removing…' : 'Disconnect'}
-            </button>
+            </Button>
           </div>
         </div>
       )}
 
-      {/* Action Buttons: strictly 2 consistent enterprise actions */}
-      <div className="mt-auto flex flex-wrap gap-2 pt-1">
-        <button
-          type="button"
+      {/* Action footer */}
+      <div className="mt-auto flex items-center gap-2 pt-1">
+        <Button
+          size="sm"
+          variant="secondary"
           onClick={() => navigate(`/app/repositories/${repo.id}`)}
-          className="flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-border bg-background px-3 py-2 text-xs font-medium text-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer"
           aria-label={`View ${repo.name}`}
+          className="flex-1 h-8"
         >
           <FolderOpen className="h-3.5 w-3.5" />
-          View
-        </button>
+          <span>View</span>
+        </Button>
 
         {isSyncing ? (
-          <button
-            type="button"
+          <Button
+            size="sm"
+            variant="secondary"
             disabled
-            className="flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-amber-500/10 border border-amber-500/25 px-3 py-2 text-xs font-medium text-amber-700 dark:text-amber-400 cursor-not-allowed"
             aria-label={`Syncing ${repo.name}`}
+            className="flex-1 h-8 text-amber-700 dark:text-amber-400"
           >
             <RefreshCw className="h-3.5 w-3.5 animate-spin" />
             <span>Syncing…</span>
-          </button>
+          </Button>
         ) : isFailed ? (
-          <button
-            type="button"
+          <Button
+            size="sm"
+            variant="destructive"
             onClick={handleSync}
-            className="flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-destructive px-3 py-2 text-xs font-medium text-destructive-foreground transition-colors hover:bg-destructive/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring shadow-xs cursor-pointer"
             aria-label={`Retry sync for ${repo.name}`}
+            className="flex-1 h-8"
           >
             <RefreshCw className="h-3.5 w-3.5" />
             <span>Retry Sync</span>
-          </button>
+          </Button>
         ) : effectiveIndexStatus === 'EMPTY' || effectiveIndexStatus === 'PARTIAL' ? (
-          <button
-            type="button"
+          <Button
+            size="sm"
+            variant="secondary"
             onClick={handleSync}
-            className="flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-amber-500/15 border border-amber-500/30 px-3 py-2 text-xs font-medium text-amber-700 dark:text-amber-300 transition-colors hover:bg-amber-500/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer"
             title={statusTooltip}
             aria-label={`Re-sync ${repo.name}`}
+            className="flex-1 h-8 border-amber-500/35 text-amber-700 dark:text-amber-300"
           >
             <RefreshCw className="h-3.5 w-3.5" />
             <span>Re-sync</span>
-          </button>
+          </Button>
         ) : isNotIndexed ? (
-          <button
-            type="button"
+          <Button
+            size="sm"
+            variant="cta"
             onClick={handleSync}
-            className="flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-primary px-3 py-2 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring shadow-xs cursor-pointer"
             aria-label={`Sync ${repo.name}`}
+            className="flex-1 h-8"
           >
             <RefreshCw className="h-3.5 w-3.5" />
             <span>Sync Now</span>
-          </button>
+          </Button>
         ) : (
-          <button
-            type="button"
+          <Button
+            size="sm"
+            variant="primary"
             onClick={() => navigate(`/app/repositories/${repo.id}/chat`)}
-            className="flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-primary px-3 py-2 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring shadow-xs cursor-pointer"
             aria-label={`Ask about ${repo.name}`}
+            className="flex-1 h-8"
           >
             <MessageSquare className="h-3.5 w-3.5" />
             <span>Ask AI</span>
-          </button>
+          </Button>
         )}
       </div>
     </article>
   );
 });
-

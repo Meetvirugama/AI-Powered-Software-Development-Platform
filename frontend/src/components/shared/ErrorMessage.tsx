@@ -27,7 +27,7 @@ export function ErrorMessage({ message, error, className }: ErrorMessageProps) {
     <div
       role="alert"
       className={cn(
-        'rounded-md border border-destructive/30 bg-destructive/10 px-4 py-3 text-sm text-destructive',
+        'rounded-md border border-rose-500/30 border-l-[3px] border-l-rose-600 bg-rose-500/[0.06] px-4 py-3 text-sm text-rose-800 dark:text-rose-200',
         className
       )}
     >

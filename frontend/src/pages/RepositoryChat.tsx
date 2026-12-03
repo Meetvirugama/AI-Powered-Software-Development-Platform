@@ -200,7 +200,7 @@ export function RepositoryChat() {
         <div className="ml-auto flex items-center gap-2 shrink-0">
           {/* Mode Selector */}
           <div
-            className="flex items-center gap-0.5 bg-muted/60 p-0.5 rounded-lg border border-border text-xs"
+            className="flex items-center gap-0.5 bg-muted/60 p-0.5 rounded-md border border-border text-xs"
             role="group"
             aria-label="Chat Mode"
           >
@@ -208,9 +208,9 @@ export function RepositoryChat() {
               type="button"
               onClick={() => setMode('normal')}
               className={cn(
-                'px-2.5 py-1 rounded-md font-medium transition-all text-xs',
+                'px-2.5 py-1 rounded-sm font-medium transition-all text-xs cursor-pointer',
                 mode === 'normal'
-                  ? 'bg-background text-foreground shadow-sm'
+                  ? 'bg-background text-foreground font-semibold'
                   : 'text-muted-foreground hover:text-foreground',
               )}
               aria-pressed={mode === 'normal'}
@@ -221,15 +221,15 @@ export function RepositoryChat() {
               type="button"
               onClick={() => setMode('agentic')}
               className={cn(
-                'flex items-center gap-1.5 px-2.5 py-1 rounded-md font-medium transition-all text-xs',
+                'flex items-center gap-1.5 px-2.5 py-1 rounded-sm font-medium transition-all text-xs cursor-pointer',
                 mode === 'agentic'
-                  ? 'bg-primary text-primary-foreground shadow-sm'
+                  ? 'bg-[var(--cta)] text-[var(--cta-ink)] font-semibold'
                   : 'text-muted-foreground hover:text-foreground',
               )}
               aria-pressed={mode === 'agentic'}
               title="Autonomous repository investigation with code search, symbol lookup, and caller graphs"
             >
-              <Sparkles className="h-3 w-3" />
+              <Sparkles className="h-3 w-3" aria-hidden="true" />
               <span>Agentic Chat</span>
             </button>
           </div>
@@ -347,7 +347,7 @@ export function RepositoryChat() {
           role="dialog"
           aria-modal="true"
           aria-label="Cited Evidence"
-          className="absolute right-0 top-14 bottom-0 w-full sm:w-96 bg-card border-l border-border shadow-2xl z-30 flex flex-col"
+          className="absolute right-0 top-14 bottom-0 w-full sm:w-96 bg-card border-l border-border z-30 flex flex-col"
         >
           <div className="flex items-center justify-between px-4 py-3 border-b border-border">
             <div className="flex items-center gap-2">
@@ -561,10 +561,10 @@ const MessageBubble = memo(function MessageBubble({
       >
         <div
           className={cn(
-            'rounded-2xl px-4 py-2.5 text-sm leading-relaxed',
+            'rounded-lg px-4 py-2.5 text-sm leading-relaxed',
             isUser
-              ? 'bg-primary text-primary-foreground rounded-tr-sm'
-              : 'bg-card border border-border text-foreground rounded-tl-sm shadow-sm',
+              ? 'bg-[var(--cta)] text-[var(--cta-ink)] rounded-tr-xs'
+              : 'ci-card-surface text-foreground rounded-tl-xs',
           )}
         >
           {message.content ? (
@@ -1053,16 +1053,16 @@ function TypingIndicator({ mode }: { mode?: ChatMode }) {
     >
       <div
         className={cn(
-          'flex h-8 w-8 shrink-0 items-center justify-center rounded-full border',
+          'flex h-8 w-8 shrink-0 items-center justify-center rounded-md border',
           isAgentic
-            ? 'bg-primary/10 text-primary border-primary/30'
+            ? 'bg-muted text-[var(--signal)] border-border'
             : 'bg-muted text-muted-foreground border-border',
         )}
         aria-hidden="true"
       >
         {isAgentic ? <Sparkles className="h-4 w-4 animate-pulse" /> : <Bot className="h-4 w-4" />}
       </div>
-      <div className="bg-card border border-border rounded-2xl rounded-tl-sm px-4 py-3 flex flex-col gap-1.5 shadow-sm">
+      <div className="ci-card-surface rounded-tl-xs px-4 py-3 flex flex-col gap-1.5">
         <div className="flex items-center gap-2">
           <div className="flex items-center gap-1">
             <span

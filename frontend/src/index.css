@@ -4,53 +4,63 @@
 @layer base {
   :root {
     color-scheme: light;
-    --background: 0 0% 98.5%;
-    --foreground: 240 10% 9%;
+    /* Warm Bone Stone Light (design-taste-frontend system) */
+    --background: 60 14% 96%;
+    --foreground: 140 6% 11%;
     --card: 0 0% 100%;
-    --card-foreground: 240 10% 9%;
+    --card-foreground: 140 6% 11%;
     --popover: 0 0% 100%;
-    --popover-foreground: 240 10% 9%;
-    --primary: 240 6% 12%;
-    --primary-foreground: 0 0% 98%;
-    --secondary: 240 5% 95%;
-    --secondary-foreground: 240 6% 14%;
-    --muted: 240 5% 94.5%;
-    --muted-foreground: 240 4% 44%;
-    --accent: 240 5% 93%;
-    --accent-foreground: 240 6% 12%;
-    --destructive: 0 72% 48%;
+    --popover-foreground: 140 6% 11%;
+    --primary: 140 6% 11%;
+    --primary-foreground: 48 20% 96%;
+    /* Single forest-mineral accent (9.0:1 AAA with #f7f6f2 ink) */
+    --cta: 166 43% 21%;
+    --cta-foreground: 48 20% 96%;
+    --signal: 166 43% 21%;
+    --secondary: 60 8% 92%;
+    --secondary-foreground: 140 6% 13%;
+    --muted: 60 8% 92%;
+    --muted-foreground: 144 3% 37%;
+    --accent: 60 7% 90%;
+    --accent-foreground: 140 6% 11%;
+    --destructive: 0 65% 44%;
     --destructive-foreground: 0 0% 98%;
-    --border: 240 6% 89%;
-    --input: 240 6% 88%;
-    --ring: 240 6% 24%;
-    --radius: 0.5rem;
-    --scrollbar-thumb: rgba(113, 113, 122, 0.25);
-    --scrollbar-thumb-hover: rgba(113, 113, 122, 0.45);
+    --border: 60 6% 86%;
+    --input: 60 6% 84%;
+    --ring: 166 43% 21%;
+    --radius: 0.375rem;
+    --scrollbar-thumb: rgba(26, 29, 27, 0.22);
+    --scrollbar-thumb-hover: rgba(26, 29, 27, 0.42);
   }
 
   .dark {
     color-scheme: dark;
-    --background: 240 6% 6.5%;
-    --foreground: 0 0% 95%;
-    --card: 240 5% 9.5%;
-    --card-foreground: 0 0% 95%;
-    --popover: 240 5% 10.5%;
-    --popover-foreground: 0 0% 95%;
-    --primary: 0 0% 95%;
-    --primary-foreground: 240 6% 8%;
-    --secondary: 240 4% 14.5%;
-    --secondary-foreground: 0 0% 94%;
-    --muted: 240 4% 13.5%;
-    --muted-foreground: 240 5% 59%;
-    --accent: 240 4% 16%;
-    --accent-foreground: 0 0% 96%;
-    --destructive: 0 66% 52%;
+    /* Green-Black & Bone Dark (dealt via design-taste-frontend) */
+    --background: 160 12% 10%;
+    --foreground: 53 16% 87%;
+    --card: 165 11% 14%;
+    --card-foreground: 53 16% 87%;
+    --popover: 165 11% 16%;
+    --popover-foreground: 53 16% 87%;
+    --primary: 53 16% 87%;
+    --primary-foreground: 160 12% 10%;
+    /* Single muted celadon-sage accent (9.1:1 AAA with #161c1a ink) */
+    --cta: 158 26% 70%;
+    --cta-foreground: 160 12% 10%;
+    --signal: 158 26% 70%;
+    --secondary: 165 10% 17%;
+    --secondary-foreground: 53 16% 86%;
+    --muted: 165 10% 16.5%;
+    --muted-foreground: 130 6% 67%;
+    --accent: 165 10% 21%;
+    --accent-foreground: 53 16% 90%;
+    --destructive: 0 76% 70%;
     --destructive-foreground: 0 0% 98%;
-    --border: 240 4% 17.5%;
-    --input: 240 4% 19%;
-    --ring: 240 5% 74%;
-    --scrollbar-thumb: rgba(161, 161, 170, 0.2);
-    --scrollbar-thumb-hover: rgba(161, 161, 170, 0.38);
+    --border: 53 16% 87% / 0.11;
+    --input: 53 16% 87% / 0.14;
+    --ring: 158 26% 70%;
+    --scrollbar-thumb: rgba(227, 226, 218, 0.18);
+    --scrollbar-thumb-hover: rgba(227, 226, 218, 0.36);
   }
 }
 
@@ -60,10 +70,11 @@
   }
 
   html {
-    font-family: 'Inter Variable', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-family: 'IBM Plex Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     text-rendering: optimizeLegibility;
+    -webkit-tap-highlight-color: transparent;
   }
 
   code,
@@ -76,17 +87,72 @@
   body {
     background-color: hsl(var(--background));
     color: hsl(var(--foreground));
-    transition: background-color 160ms ease, color 160ms ease;
+  }
+
+  button,
+  a,
+  [role="button"] {
+    touch-action: manipulation;
+  }
+
+  :focus-visible {
+    outline: 2px solid hsl(var(--ring));
+    outline-offset: 2px;
   }
 }
 
-/* Streaming cursor blink animation — used by RepositoryChat */
-@keyframes blink {
-  0%, 100% { opacity: 1; }
-  50%       { opacity: 0; }
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
 }
 
-/* Hide scrollbars cleanly where horizontal tab rails are used */
+/* design-taste-frontend dark surface inner top edge + subtle lit studio frame */
+.ci-card-surface {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.045);
+}
+
+:root:not(.dark) .ci-card-surface {
+  box-shadow: 0 1px 2px rgba(26, 29, 27, 0.04);
+}
+
+.ci-studio-stage {
+  background-color: hsl(var(--card));
+  background-image:
+    radial-gradient(75% 85% at 18% 8%, color-mix(in oklab, hsl(var(--signal)) 13%, transparent), transparent 72%),
+    radial-gradient(65% 75% at 92% 92%, color-mix(in oklab, hsl(var(--foreground)) 4%, transparent), transparent 74%);
+}
+
+/* One-shot subtle entrance honoring reduced motion */
+@keyframes ciStageEnter {
+  0% {
+    opacity: 0;
+    transform: translateY(8px) scale(0.99);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.ci-stage-enter {
+  animation: ciStageEnter 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes blink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
 .no-scrollbar::-webkit-scrollbar,
 .scrollbar-none::-webkit-scrollbar {
   display: none;
@@ -97,7 +163,6 @@
   scrollbar-width: none;
 }
 
-/* Subtle, theme-aware scrollbars */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;

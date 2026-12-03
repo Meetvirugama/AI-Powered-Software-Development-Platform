@@ -244,12 +244,12 @@ export function CodeViewer({
   const { data: fileData, isLoading, isError, error, refetch } = useRepositoryFileContent(repositoryId, file.id);
   const [copied, setCopied] = useState(false);
   const copyTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [anchorLine, setAnchorLine] = useState<number | null>(null);
+  const [anchorSelection, setAnchorSelection] = useState<{ fileId: string; line: number } | null>(null);
+  const anchorLine = anchorSelection?.fileId === file.id ? anchorSelection.line : null;
   const codeContainerRef = useRef<HTMLDivElement>(null);
 
-  // Reset scroll offset and line selection anchor whenever the active file changes
+  // Reset scroll offset whenever the active file changes
   useEffect(() => {
-    setAnchorLine(null);
     if (codeContainerRef.current) {
       codeContainerRef.current.scrollTop = 0;
     }
@@ -325,7 +325,7 @@ export function CodeViewer({
       start_line: sym.start_line,
       end_line: sym.end_line,
     });
-    setAnchorLine(null);
+    setAnchorSelection(null);
   }
 
   // Handle line click for range selection
@@ -343,7 +343,7 @@ export function CodeViewer({
       });
     } else {
       // Set new anchor line
-      setAnchorLine(lineNum);
+      setAnchorSelection({ fileId: file.id, line: lineNum });
       onTargetChange({
         type: 'range',
         path: file.path,
@@ -356,7 +356,7 @@ export function CodeViewer({
 
   // Reset target back to entire file
   function handleResetTarget() {
-    setAnchorLine(null);
+    setAnchorSelection(null);
     onTargetChange({
       type: 'file',
       path: file.path,
@@ -410,7 +410,7 @@ export function CodeViewer({
 
           {/* Active Cited Source Badge */}
           {isCitedSourceActive && highlightedSource && (
-            <span className="inline-flex items-center gap-1 text-sky-700 dark:text-sky-400 font-medium bg-sky-500/10 px-2 py-0.5 rounded border border-sky-500/25 text-[10px]">
+            <span className="inline-flex items-center gap-1 text-[var(--signal)] font-medium bg-muted px-2 py-0.5 rounded border border-border text-[10px]">
               <span>Cited: L{highlightedSource.start_line}–L{highlightedSource.end_line}</span>
               {onClearHighlightedSource && (
                 <button
@@ -581,9 +581,9 @@ export function CodeViewer({
                     className={cn(
                       'block w-full px-3 text-right hover:text-foreground hover:bg-accent/40 cursor-pointer transition-colors',
                       isInTarget
-                        ? 'bg-primary/20 text-primary font-bold'
+                        ? 'bg-accent text-foreground font-bold'
                         : isInCited
-                        ? 'bg-sky-500/20 text-sky-700 dark:text-sky-300 font-bold border-r-2 border-sky-500'
+                        ? 'bg-[var(--signal)]/15 text-[var(--signal)] font-bold border-r-2 border-[var(--signal)]'
                         : undefined
                     )}
                     title={`Click to select line ${lineNum} (Shift+click for range)`}
@@ -619,9 +619,9 @@ export function CodeViewer({
                     className={cn(
                       'px-1 -mx-1 rounded-xs transition-colors',
                       isInTarget
-                        ? 'bg-primary/10 border-l-2 border-primary text-foreground'
+                        ? 'bg-accent/50 border-l-2 border-foreground text-foreground'
                         : isInCited
-                        ? 'bg-sky-500/10 border-l-2 border-sky-500 text-foreground'
+                        ? 'bg-[var(--signal)]/10 border-l-2 border-[var(--signal)] text-foreground'
                         : 'hover:bg-accent/20'
                     )}
                   >
@@ -700,8 +700,8 @@ export function CodeViewerEmptyState({
   if (fileParam && !filesLoading) {
     return (
       <div className="flex-1 flex flex-col items-center justify-center p-8 text-center text-muted-foreground">
-        <div className="rounded-xl border border-blue-500/30 bg-blue-500/10 p-6 max-w-md">
-          <FileCode className="h-8 w-8 mb-2 mx-auto text-blue-400" />
+        <div className="ci-card-surface border-l-[3px] border-l-[var(--signal)] p-6 max-w-md">
+          <FileCode className="h-8 w-8 mb-2 mx-auto text-[var(--signal)]" aria-hidden="true" />
           <h4 className="text-sm font-semibold text-foreground">Cited File Not in Loaded Preview</h4>
           <p className="text-xs text-muted-foreground mt-1 break-all">
             The cited file <code className="font-mono text-primary px-1 bg-muted/60 rounded">{fileParam}</code> was not found in the first {loadedFilesCount} loaded files (total: {totalFiles ?? 'unknown'}).

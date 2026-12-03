@@ -5,6 +5,8 @@ import { ProtectedRoute } from './layouts/ProtectedRoute';
 import { PageShellSkeleton } from './components/shared/Skeletons';
 import { Login } from './pages/Login';
 
+const Toaster = lazy(() => import('./components/ui/Toaster').then((m) => ({ default: m.Toaster })));
+
 const AppLayout = lazy(() => import('./layouts/AppLayout').then((m) => ({ default: m.AppLayout })));
 const AuthCallback = lazy(() => import('./pages/AuthCallback').then((m) => ({ default: m.AuthCallback })));
 const Dashboard = lazy(() => import('./pages/Dashboard').then((m) => ({ default: m.Dashboard })));
@@ -62,7 +64,7 @@ export function App() {
                 <Route path="tasks/:taskId" element={<TaskDetail />} />
                 <Route path="tools" element={<ToolsIntegrationsAdminPage />} />
 
-                {/* Dedicated Antigravity-Style Repository Workspace Studios */}
+                {/* Dedicated Repository Workspace Studios */}
                 <Route path="repositories/:id" element={<RepositoryStudioLayout />}>
                   <Route index element={<RepositoryDetail />} />
                   <Route path="chat" element={<RepositoryChat />} />
@@ -84,6 +86,9 @@ export function App() {
             {/* Catch-all 404 */}
             <Route path="*" element={<NotFound />} />
           </Routes>
+        </Suspense>
+        <Suspense fallback={null}>
+          <Toaster />
         </Suspense>
       </BrowserRouter>
     </ErrorBoundary>
