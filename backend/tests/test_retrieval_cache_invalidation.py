@@ -9,8 +9,8 @@ from uuid import uuid4
 
 import pytest
 
-from backend.ai.retrieval.cache import RetrievalResultCache
-from backend.ai.retrieval.cache_keys import build_retrieval_cache_key, normalize_retrieval_query
+from ai.retrieval.cache import RetrievalResultCache
+from ai.retrieval.cache_keys import build_retrieval_cache_key, normalize_retrieval_query
 
 
 def test_normalize_retrieval_query() -> None:

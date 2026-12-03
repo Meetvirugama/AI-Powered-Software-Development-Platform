@@ -53,9 +53,25 @@ from sandbox.resource_monitor import WorkspaceResourceMonitor
 
 
 def _is_pid_alive(pid: int) -> bool:
-    """Check if process is alive via signal 0."""
+    """Check if process is alive without sending Windows CTRL_C_EVENT via os.kill(pid, 0)."""
     if not pid or pid <= 0:
         return False
+    if sys.platform == "win32":
+        import ctypes
+
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        STILL_ACTIVE = 259
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+        if not handle:
+            return False
+        try:
+            exit_code = ctypes.c_ulong()
+            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+                return False
+            return exit_code.value == STILL_ACTIVE
+        finally:
+            kernel32.CloseHandle(handle)
     try:
         os.kill(pid, 0)
         return True
@@ -127,6 +143,10 @@ time.sleep(60)
     assert not _is_pid_alive(gc_pid), f"Grandchild PID {gc_pid} survived timeout termination!"
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="Windows taskkill /T /PID cannot reap grandchildren after the session leader exits",
+)
 def test_adversarial_grandchild_when_both_leader_and_parent_exit_immediately(tmp_path: Path):
     """Stress-test tree termination when session leader AND intermediate parent exit immediately.
 

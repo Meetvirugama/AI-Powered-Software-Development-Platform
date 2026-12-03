@@ -18,12 +18,12 @@ import respx
 import httpx
 from pydantic import BaseModel, Field
 
-from backend.ai.llm.client import LLMGateway
-from backend.ai.llm.groq_provider import (
+from ai.llm.client import LLMGateway
+from ai.llm.groq_provider import (
     GroqProvider,
     build_strict_groq_json_schema,
 )
-from backend.ai.llm.schemas import (
+from ai.llm.schemas import (
     LLMRequest,
     LLMResponse,
     LLMResponseChunk,
@@ -33,7 +33,7 @@ from backend.ai.llm.schemas import (
     Message,
     LLMUnavailableError,
 )
-from backend.app.core.stage_metrics import (
+from app.core.stage_metrics import (
     StageExecutionTimer,
     get_token_pricing,
 )

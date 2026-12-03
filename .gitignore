@@ -22,6 +22,8 @@ coverage.xml
 coverage.json
 backend_function_coverage.json
 htmlcov/
+coverage/
+frontend/reports/
 .pytest_cache/
 .ruff_cache/
 

@@ -10,9 +10,9 @@ from uuid import uuid4
 
 import pytest
 
-from backend.ai.retrieval.base import CodeChunk
-from backend.ai.retrieval.cache import RetrievalResultCache
-from backend.ai.retrieval.cache_serialization import (
+from ai.retrieval.base import CodeChunk
+from ai.retrieval.cache import RetrievalResultCache
+from ai.retrieval.cache_serialization import (
     CURRENT_SCHEMA_VERSION,
     deserialize_chunks,
     serialize_chunks,
