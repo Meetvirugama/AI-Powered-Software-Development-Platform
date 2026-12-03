@@ -49,7 +49,10 @@ WORKDIR /app
 
 COPY --from=builder /opt/venv /opt/venv
 COPY --from=builder --chown=appuser:appuser /opt/models /opt/models
-COPY --chown=appuser:appuser . .
+# Copy only what the container runs (SEC-07): the backend package plus the root ASGI entry point and
+# startup script. `.commit_sh[a]` picks up CI's optional .commit_sha marker and matches nothing locally.
+COPY --chown=appuser:appuser backend ./backend
+COPY --chown=appuser:appuser main.py startup.sh .commit_sh[a] ./
 
 RUN chmod +x /app/startup.sh && \
     mkdir -p /app/.workspaces /opt/hf_cache && \

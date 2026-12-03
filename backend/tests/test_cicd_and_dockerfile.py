@@ -133,8 +133,46 @@ class TestDockerfileAndDependencyHardening:
     def test_dockerignore_excludes_secrets_tests_and_caches(self) -> None:
         assert DOCKERIGNORE_PATH.is_file()
         entries = {line.strip() for line in DOCKERIGNORE_PATH.read_text(encoding="utf-8").splitlines() if line.strip() and not line.strip().startswith("#")}
-        for expected in (".git", ".env", ".env.*", "backend/tests/", "frontend/", "node_modules/"):
-            assert expected in entries
+        # SEC-07: secret patterns are recursive (**/) so a stray .env or key inside backend/ is excluded too.
+        for expected in (
+            ".git",
+            "**/.env",
+            "**/.env.*",
+            "**/*.pem",
+            "**/*.key",
+            "**/*.db",
+            "**/*.sqlite*",
+            "azure-env-production.json",
+            ".secrets.baseline",
+            ".workspaces/",
+            ".agents/",
+            "backend/tests/",
+            "frontend/",
+            "node_modules/",
+        ):
+            assert expected in entries, f".dockerignore must exclude {expected}"
+        assert "!**/.env.example" in entries
+
+    def test_runtime_stage_copies_only_runtime_files(self) -> None:
+        """SEC-07: the runtime image must not copy the whole build context."""
+        runtime_section = re.split(
+            r"\bAS\s+runtime\b", DOCKERFILE_PATH.read_text(encoding="utf-8"), maxsplit=1, flags=re.IGNORECASE
+        )[1]
+        copy_lines = [
+            line.strip() for line in runtime_section.splitlines()
+            if line.strip().upper().startswith("COPY ") and "--from=" not in line
+        ]
+        assert copy_lines, "runtime stage must copy the application"
+        for line in copy_lines:
+            sources = line.split()[1:-1]
+            sources = [s for s in sources if not s.startswith("--")]
+            assert "." not in sources, f"runtime stage must not copy the whole context: {line}"
+            assert "--chown=appuser:appuser" in line, f"copied files must be owned by appuser: {line}"
+        copied = " ".join(copy_lines)
+        for required in ("backend", "main.py", "startup.sh"):
+            assert required in copied, f"runtime stage must copy {required}"
+        for path in ("main.py", "startup.sh", "backend/alembic.ini"):
+            assert (REPO_ROOT / path).is_file(), f"{path} is required at runtime and must exist"
 
     def test_production_requirements_exclude_dev_and_scanner_tools(self) -> None:
         root_reqs = ROOT_REQS_PATH.read_text(encoding="utf-8").strip()
