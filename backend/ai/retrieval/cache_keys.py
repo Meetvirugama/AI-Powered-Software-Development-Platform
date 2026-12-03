@@ -24,6 +24,7 @@ __all__ = [
     "set_repository_index_version",
     "set_repository_index_version_async",
     "bump_repository_index_version_async",
+    "clear_repository_index_version",
 ]
 
 DEFAULT_VERSIONS = {
@@ -182,3 +183,17 @@ async def bump_repository_index_version_async(
     import time
     new_ver = f"v{int(time.time() * 1000)}"
     return await set_repository_index_version_async(repo_id, new_ver, redis_client)
+
+
+def clear_repository_index_version(
+    repo_id: str | UUID,
+    redis_client: Any = None,
+) -> None:
+    """Remove cached index version for a disconnected or purged repository."""
+    repo_str = str(repo_id)
+    _LOCAL_REPO_INDEX_VERSIONS.pop(repo_str, None)
+    if redis_client is not None and hasattr(redis_client, "delete"):
+        try:
+            redis_client.delete(f"retrieval:index_version:{repo_str}")
+        except Exception as exc:
+            logger.debug("Redis error deleting index version sync for %s: %s", repo_str, exc)

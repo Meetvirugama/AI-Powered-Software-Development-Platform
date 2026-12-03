@@ -28,9 +28,47 @@ from app.models.sync_job import SyncJob, SyncJobStatus
 from app.models.task import GitHubIssue
 from app.models.webhook_event import GitHubWebhookEvent
 from app.repositories.github_installation_repository import GitHubInstallationRepository
+from app.repositories.repository_repository import (
+    cleanup_repository_filesystem_resources,
+    cleanup_repository_redis_resources,
+    purge_repository_indexing_data,
+)
 from app.repositories.user_repository import UserRepository
 
 logger = logging.getLogger(__name__)
+
+
+def _disconnect_repository_indexing(db: Session, repo: Repository) -> None:
+    """Mark a repository disconnected/failed, cancel active sync jobs, and purge vector indexing."""
+    repo.sync_status = SyncStatus.FAILED
+    repo.file_count = 0
+    repo.symbol_count = 0
+    repo.chunk_count = 0
+    repo.last_indexed_commit_sha = None
+    repo.active_commit_sha = None
+    repo.active_index_generation = None
+    db.execute(
+        update(SyncJob)
+        .where(
+            SyncJob.repository_id == repo.id,
+            SyncJob.status.in_([SyncJobStatus.QUEUED, SyncJobStatus.RUNNING]),
+        )
+        .values(status=SyncJobStatus.FAILED)
+    )
+    purge_repository_indexing_data(db, repo.id, include_memories=False)
+
+
+def _post_commit_cleanup_purged_repos(repo_ids: list[uuid.UUID]) -> None:
+    """Best-effort filesystem and Redis/L1 retrieval cache cleanup after indexing purge commits."""
+    for repo_id in repo_ids:
+        try:
+            cleanup_repository_filesystem_resources(repo_id)
+        except Exception as fs_exc:
+            logger.debug("webhook_purge_fs_cleanup_skipped", extra={"repo_id": str(repo_id), "error": str(fs_exc)})
+        try:
+            cleanup_repository_redis_resources(repo_id)
+        except Exception as redis_exc:
+            logger.debug("webhook_purge_redis_cleanup_skipped", extra={"repo_id": str(repo_id), "error": str(redis_exc)})
 
 
 class WebhookHandlerError(Exception):
@@ -256,24 +294,31 @@ class InstallationEventHandler:
                 repos = db.scalars(
                     select(Repository).where(Repository.installation_id == installation.id)
                 ).all()
+                purged_repo_ids: list[uuid.UUID] = []
                 for r in repos:
-                    r.sync_status = SyncStatus.FAILED
-                    db.execute(
-                        update(SyncJob)
-                        .where(
-                            SyncJob.repository_id == r.id,
-                            SyncJob.status.in_([SyncJobStatus.QUEUED, SyncJobStatus.RUNNING]),
+                    if action in ("deleted", "removed"):
+                        _disconnect_repository_indexing(db, r)
+                        purged_repo_ids.append(r.id)
+                    else:
+                        r.sync_status = SyncStatus.FAILED
+                        db.execute(
+                            update(SyncJob)
+                            .where(
+                                SyncJob.repository_id == r.id,
+                                SyncJob.status.in_([SyncJobStatus.QUEUED, SyncJobStatus.RUNNING]),
+                            )
+                            .values(status=SyncJobStatus.FAILED)
                         )
-                        .values(status=SyncJobStatus.FAILED)
-                    )
 
-                # Revoke permissions while preserving historical user tasks, analysis, and files
+                # Revoke permissions while preserving historical user tasks, analysis, and memories
                 installation.permissions = {
                     "revoked": True,
                     "revoked_at": datetime.now(timezone.utc).isoformat(),
                     "action": action,
                 }
                 db.commit()
+                if purged_repo_ids:
+                    _post_commit_cleanup_purged_repos(purged_repo_ids)
                 logger.info(
                     "webhook_installation_revoked",
                     extra={"installation_id": inst_id, "repos_affected": len(repos)},
@@ -364,6 +409,7 @@ class InstallationRepositoriesEventHandler:
         elif action == "removed":
             repos_removed = payload.get("repositories_removed", [])
             removed_count = 0
+            purged_repo_ids: list[uuid.UUID] = []
             for r_data in repos_removed:
                 gh_repo_id = str(r_data.get("id"))
                 repo = db.scalar(
@@ -373,19 +419,13 @@ class InstallationRepositoriesEventHandler:
                     )
                 )
                 if repo:
-                    # Mark disconnected and cancel active sync jobs
-                    repo.sync_status = SyncStatus.FAILED
-                    db.execute(
-                        update(SyncJob)
-                        .where(
-                            SyncJob.repository_id == repo.id,
-                            SyncJob.status.in_([SyncJobStatus.QUEUED, SyncJobStatus.RUNNING]),
-                        )
-                        .values(status=SyncJobStatus.FAILED)
-                    )
+                    _disconnect_repository_indexing(db, repo)
+                    purged_repo_ids.append(repo.id)
                     removed_count += 1
 
             db.commit()
+            if purged_repo_ids:
+                _post_commit_cleanup_purged_repos(purged_repo_ids)
             await self._invalidate_discovery_cache(installation.user_id, inst_id)
             logger.info(
                 "webhook_installation_repositories_removed",
@@ -595,9 +635,15 @@ class PullRequestEventHandler:
             review_request = CodeReviewRequest(
                 target=ReviewTarget(type="pr", pr_number=pr_number, head_revision=head_sha),
             )
+            app_state = kwargs.get("app_state")
+            llm_gateway = kwargs.get("llm_gateway") or (
+                getattr(app_state, "llm_gateway", None) if app_state is not None else None
+            )
             orchestrator = CodeReviewOrchestrator(
                 db_session=db,
                 github_source_service=getattr(github_service, "source_service", getattr(github_service, "_source_service", None)),
+                llm_gateway=llm_gateway,
+                app_state=app_state,
             )
             report = await orchestrator.execute_code_review(
                 repository=repo,

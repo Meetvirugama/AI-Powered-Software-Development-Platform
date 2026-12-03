@@ -48,7 +48,10 @@ from app.models.repository_file import RepositoryFile
 from app.core.secret_redaction import redact
 from app.core.stage_metrics import PipelinePerformanceTracker
 from app.models.sync_job import SYNC_ERROR_MAX_CHARS, SyncJob, SyncJobStage, SyncJobStatus
-from app.repositories.repository_repository import RepositoryRepository
+from app.repositories.repository_repository import (
+    RepositoryRepository,
+    is_repository_deleted_tombstone_async,
+)
 from app.services.repository_sync import reconcile_stale_sync_jobs
 from indexer.incremental import IncrementalIndexer, IndexingError
 from scanner.walker import FileWalker
@@ -430,6 +433,13 @@ async def process_sync_job(
         except Exception as redis_exc:
             logger.debug("sync_worker_redis_init_skipped", extra={"error": str(redis_exc)})
             redis = None
+
+    if await is_repository_deleted_tombstone_async(repository_id, redis_client=redis):
+        logger.warning(
+            "sync_aborted_repository_tombstoned",
+            extra={"job_id": str(job_id), "repo_id": str(repository_id)},
+        )
+        return True
 
     # Step 1: Validate entity existence and soft/hard deletion (Issue #183)
     with SessionLocal() as db:
@@ -913,7 +923,16 @@ async def process_sync_job(
                     rate_limiter=rate_limiter,
                 )
 
-        # Re-check repository existence before running indexer (Issue #183)
+        # Re-check repository existence & tombstone before running indexer (Issue #183)
+        if await is_repository_deleted_tombstone_async(repository_id, redis_client=redis):
+            logger.warning(
+                "sync_worker_aborted_repository_tombstoned", extra={"repo_id": str(repository_id)}
+            )
+            if clone_dir and clone_dir.exists():
+                shutil.rmtree(clone_dir, ignore_errors=True)
+            await embedding_service.aclose()
+            return True
+
         with SessionLocal() as db:
             if not db.get(Repository, repository_id):
                 logger.warning(
@@ -1232,9 +1251,12 @@ async def process_sync_job(
         user_error = _user_facing_error(exc)
         exc_stats = getattr(exc, "stats", None)
         superseded = False
+        repo_deleted = await is_repository_deleted_tombstone_async(repository_id, redis_client=redis)
         with SessionLocal() as db:
             repo = db.get(Repository, repository_id)
             job = db.get(SyncJob, job_id)
+            if not repo:
+                repo_deleted = True
             if repo and job:
                 is_superseded = (
                     job.status == SyncJobStatus.COMPLETED
@@ -1290,7 +1312,7 @@ async def process_sync_job(
                         )
                     db.commit()
 
-        if superseded:
+        if superseded or repo_deleted:
             return True
 
         try:
@@ -1406,8 +1428,22 @@ async def recover_stale_processing_jobs(
                         continue
 
                     job = db.get(SyncJob, job_id)
-                    # If job doesn't exist, is completed, or is failed, remove from processing queue
-                    if not job or job.status in (SyncJobStatus.COMPLETED, SyncJobStatus.FAILED):
+                    repo_id_raw = payload.get("repository_id")
+                    tombstoned = False
+                    if repo_id_raw:
+                        try:
+                            tombstoned = await is_repository_deleted_tombstone_async(
+                                UUID(str(repo_id_raw)), redis_client=redis
+                            )
+                        except Exception:
+                            tombstoned = False
+                    # If job/repo doesn't exist, is tombstoned, completed, or failed, remove from processing queue
+                    if (
+                        tombstoned
+                        or not job
+                        or job.status in (SyncJobStatus.COMPLETED, SyncJobStatus.FAILED)
+                        or db.get(Repository, job.repository_id) is None
+                    ):
                         if hasattr(redis, "lrem"):
                             await redis.lrem("sync_jobs:processing", 1, raw_item)
                         continue
