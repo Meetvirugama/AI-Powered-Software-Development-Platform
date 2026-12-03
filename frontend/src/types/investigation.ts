@@ -100,3 +100,47 @@ export interface ResumeInvestigationResponse {
   status: string;
   stages_to_rerun: string[];
 }
+
+export interface InvestigationEvidenceItem {
+  evidence_id: string;
+  kind: string;
+  polarity: 'SUPPORTS' | 'CONTRADICTS' | 'NEUTRAL' | string;
+  decisive: boolean;
+  deterministic: boolean;
+  static_approximation: boolean;
+  weight: number;
+  file_path?: string | null;
+  start_line?: number | null;
+  end_line?: number | null;
+  snippet?: string | null;
+  producer: string;
+  payload: Record<string, unknown>;
+  created_at?: string | null;
+}
+
+export interface InvestigationTransitionItem {
+  transition_id: string;
+  from_state: string;
+  to_state: string;
+  rule_id: string;
+  actor: string;
+  evidence_ids: string[];
+  created_at?: string | null;
+}
+
+export interface HypothesisEvidenceResponse {
+  investigation_id: string;
+  hypothesis_id: string;
+  state: string;
+  confidence: number;
+  priority_score?: number | null;
+  oracle?: Record<string, unknown> | null;
+  evidence: InvestigationEvidenceItem[];
+  transitions: InvestigationTransitionItem[];
+}
+
+export interface HypothesisFeedbackResponse {
+  hypothesis_id: string;
+  state: string;
+  rule_id?: string | null;
+}

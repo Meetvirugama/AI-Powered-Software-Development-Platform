@@ -2,10 +2,12 @@ import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   cancelInvestigation,
+  getHypothesisEvidence,
   getInvestigationResult,
   getInvestigationStatus,
   resumeInvestigation,
   startInvestigation,
+  submitHypothesisFeedback,
 } from '../services/investigations';
 import { RealtimeClient, type SseConnectionStatus } from '../realtime';
 import type { StartInvestigationRequest } from '../types/investigation';
@@ -102,4 +104,32 @@ export function useInvestigationEvents(investigationId?: string, active = false)
   }, [investigationId, active, queryClient]);
 
   return investigationId && active ? sseStatus : 'DISCONNECTED';
+}
+
+export function useHypothesisEvidence(
+  investigationId?: string,
+  hypothesisId?: string,
+  enabled = false
+) {
+  return useQuery({
+    queryKey: ['bug-investigation', investigationId, 'evidence', hypothesisId],
+    queryFn: () => getHypothesisEvidence(investigationId!, hypothesisId!),
+    enabled: Boolean(investigationId && hypothesisId && enabled),
+  });
+}
+
+export function useHypothesisFeedback(investigationId?: string, hypothesisId?: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      verdict,
+      comment,
+    }: {
+      verdict: 'FALSE_POSITIVE' | 'CONFIRMED' | 'WONT_FIX';
+      comment?: string;
+    }) => submitHypothesisFeedback(investigationId!, hypothesisId!, verdict, comment),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['bug-investigation', investigationId] });
+    },
+  });
 }

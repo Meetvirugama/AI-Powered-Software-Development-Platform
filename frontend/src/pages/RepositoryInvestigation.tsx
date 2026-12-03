@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { ArrowLeft, ShieldAlert, CheckCircle2 } from 'lucide-react';
+import { ArrowLeft, ShieldAlert, CheckCircle2, ChevronDown, ChevronRight } from 'lucide-react';
 import { InvestigationProgress } from '../components/investigation/InvestigationProgress';
+import { HypothesisEvidencePanel } from '../components/investigation/HypothesisEvidencePanel';
 import {
   TERMINAL_INVESTIGATION_STATUSES,
   useInvestigationActions,
@@ -19,6 +20,7 @@ export function RepositoryInvestigation() {
     investigationId: string;
   }>();
   const [includeRefuted, setIncludeRefuted] = useState(false);
+  const [expandedId, setExpandedId] = useState<string | null>(null);
 
   const statusQuery = useInvestigationStatus(investigationId);
   const investigation = statusQuery.data;
@@ -121,10 +123,32 @@ export function RepositoryInvestigation() {
                   </div>
                   <p className="text-sm font-medium">{h.claim}</p>
                   {typeof h.location?.file_path === 'string' && (
-                    <div className="text-xs font-mono text-muted-foreground">
-                      {h.location.file_path}
-                      {h.location.start_line ? `:L${String(h.location.start_line)}` : ''}
+                    <div className="flex items-center justify-between gap-2 text-xs font-mono text-muted-foreground">
+                      <span>
+                        {h.location.file_path}
+                        {h.location.start_line ? `:L${String(h.location.start_line)}` : ''}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setExpandedId((prev) => (prev === h.hypothesis_id ? null : h.hypothesis_id))
+                        }
+                        className="inline-flex items-center gap-1 text-primary hover:underline"
+                      >
+                        {expandedId === h.hypothesis_id ? (
+                          <ChevronDown className="h-3.5 w-3.5" />
+                        ) : (
+                          <ChevronRight className="h-3.5 w-3.5" />
+                        )}
+                        <span>Evidence &amp; Path</span>
+                      </button>
                     </div>
+                  )}
+                  {expandedId === h.hypothesis_id && (
+                    <HypothesisEvidencePanel
+                      investigationId={investigationId}
+                      hypothesisId={h.hypothesis_id}
+                    />
                   )}
                 </div>
               ))}

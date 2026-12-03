@@ -1,6 +1,8 @@
 import { apiClient } from './api';
 import type {
   CancelInvestigationResponse,
+  HypothesisEvidenceResponse,
+  HypothesisFeedbackResponse,
   InvestigationResultResponse,
   InvestigationStatusResponse,
   ResumeInvestigationResponse,
@@ -56,6 +58,29 @@ export async function resumeInvestigation(
 ): Promise<ResumeInvestigationResponse> {
   const resp = await apiClient.post<ResumeInvestigationResponse>(
     `/bug-investigations/${encodeURIComponent(investigationId)}/resume`
+  );
+  return resp.data;
+}
+
+export async function getHypothesisEvidence(
+  investigationId: string,
+  hypothesisId: string
+): Promise<HypothesisEvidenceResponse> {
+  const resp = await apiClient.get<HypothesisEvidenceResponse>(
+    `/bug-investigations/${encodeURIComponent(investigationId)}/hypotheses/${encodeURIComponent(hypothesisId)}/evidence`
+  );
+  return resp.data;
+}
+
+export async function submitHypothesisFeedback(
+  investigationId: string,
+  hypothesisId: string,
+  verdict: 'FALSE_POSITIVE' | 'CONFIRMED' | 'WONT_FIX',
+  comment?: string
+): Promise<HypothesisFeedbackResponse> {
+  const resp = await apiClient.post<HypothesisFeedbackResponse>(
+    `/bug-investigations/${encodeURIComponent(investigationId)}/hypotheses/${encodeURIComponent(hypothesisId)}/feedback`,
+    { verdict, comment }
   );
   return resp.data;
 }
