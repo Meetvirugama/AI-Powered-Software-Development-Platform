@@ -62,11 +62,13 @@ jobs:
         run: |
           ruff check backend/app backend/ai backend/agent backend/indexer backend/review backend/runner backend/sandbox backend/scanner --select E9,F63,F7,F82
           ruff check backend/app --statistics || true
+          # Security rules (flake8-bandit S) are report-only until existing findings are triaged (SEC-08).
+          ruff check backend/app backend/ai backend/agent backend/runner backend/sandbox backend/scanner --select S --statistics || true
 
       - name: Run Bandit security linter (fail on HIGH severity)
         run: |
-          bandit -r backend/app --severity-level high -q
-          bandit -r backend/app -ll -f json -o bandit-report.json || true
+          bandit -r backend/app backend/ai backend/agent backend/runner backend/sandbox backend/scanner --severity-level high -q
+          bandit -r backend/app backend/ai backend/agent backend/runner backend/sandbox backend/scanner -ll -f json -o bandit-report.json || true
 
       - name: Upload Bandit static analysis report
         if: always()

@@ -207,3 +207,39 @@ class TestDockerfileAndDependencyHardening:
             text=True,
         )
         assert proc.returncode == 0, f"Ruff static errors found:\n{proc.stdout}\n{proc.stderr}"
+
+
+SECURITY_WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "security-ci.yml"
+SCANNED_BACKEND_PACKAGES = ("backend/app", "backend/ai", "backend/agent", "backend/runner", "backend/sandbox", "backend/scanner")
+
+
+def _job_script(workflow: dict, job: str) -> str:
+    return "\n".join(str(step.get("run", "")) for step in workflow["jobs"][job]["steps"])
+
+
+class TestSecurityScannerCoverage:
+    """SEC-08: Bandit blocks on HIGH across all backend packages, Ruff S reports, npm audit blocks on high."""
+
+    @pytest.mark.parametrize(
+        ("path", "job"),
+        [(SECURITY_WORKFLOW_PATH, "static-security-analysis"), (WORKFLOW_PATH, "backend-lint-and-static")],
+    )
+    def test_bandit_blocks_on_high_for_every_backend_package(self, path: Path, job: str) -> None:
+        script = _job_script(yaml.safe_load(path.read_text(encoding="utf-8")), job)
+        blocking = [
+            line.strip() for line in script.splitlines()
+            if line.strip().startswith("bandit ") and "--severity-level high" in line and "|| true" not in line
+        ]
+        assert blocking, f"{path.name}:{job} must run a blocking high-severity bandit scan"
+        for package in SCANNED_BACKEND_PACKAGES:
+            assert package in blocking[0], f"blocking bandit scan in {path.name} must cover {package}"
+        assert "ruff check" in script and "--select S" in script
+
+    def test_frontend_npm_audit_job_blocks_on_high(self) -> None:
+        workflow = yaml.safe_load(SECURITY_WORKFLOW_PATH.read_text(encoding="utf-8"))
+        job = workflow["jobs"]["frontend-dependency-audit"]
+        assert job["defaults"]["run"]["working-directory"] == "frontend"
+        script = _job_script(workflow, "frontend-dependency-audit")
+        assert "npm ci --ignore-scripts" in script
+        audit_lines = [line for line in script.splitlines() if "npm audit" in line]
+        assert audit_lines and all("--audit-level=high" in line and "|| true" not in line for line in audit_lines)
