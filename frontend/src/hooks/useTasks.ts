@@ -66,6 +66,7 @@ import {
   type TriggerVerificationRequest,
 } from '../types/task';
 import type { ApiError } from '../types/api';
+import { useSseConnectionStatus } from './useSseConnectionStatus';
 
 // ============================================================================
 // Query Key Factory
@@ -110,6 +111,7 @@ export function useTasks(
     refetchInterval?: number | false | ((query: { state: { data?: TaskListResponse } }) => number | false);
   }
 ) {
+  const { isConnected } = useSseConnectionStatus();
   return useQuery<TaskListResponse, ApiError>({
     queryKey: taskKeys.list(filters),
     queryFn: () => listTasks(filters),
@@ -121,11 +123,11 @@ export function useTasks(
       }
       const items = query.state.data?.items;
       if (items && items.some((t) => isExecutionActive(t.status))) {
-        return 3000;
+        return isConnected ? 15000 : 3000;
       }
       return false;
     },
-    ...options,
+    enabled: options?.enabled,
   });
 }
 
@@ -139,6 +141,7 @@ export function useTask(
     refetchInterval?: number | false | ((query: { state: { data?: TaskDetailResponse } }) => number | false);
   }
 ) {
+  const { isConnected } = useSseConnectionStatus();
   return useQuery<TaskDetailResponse, ApiError>({
     queryKey: taskKeys.detail(taskId || ''),
     queryFn: () => getTask(taskId!),
@@ -151,7 +154,7 @@ export function useTask(
       }
       const status = query.state.data?.status;
       if (status && isExecutionActive(status)) {
-        return 3000;
+        return isConnected ? 15000 : 3000;
       }
       return false;
     },

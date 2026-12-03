@@ -1,9 +1,10 @@
 import { useParams, Link, useSearchParams } from 'react-router-dom';
-import { useRef, useEffect, useState, useCallback, type KeyboardEvent } from 'react';
+import { memo, useRef, useEffect, useState, useCallback, type KeyboardEvent } from 'react';
 import { useRepository } from '../hooks/useRepositories';
 import { useRepositoryChat } from '../hooks/useRepositoryChat';
 import { LoadingSpinner } from '../components/shared/LoadingSpinner';
 import { cn } from '../lib/utils';
+import { WindowedRow } from '../components/shared/WindowedRow';
 import {
   ArrowLeft,
   Send,
@@ -301,12 +302,15 @@ export function RepositoryChat() {
           />
         ) : (
           <>
-            {messages.map((msg) => (
-              <MessageBubble
+            {messages.map((msg, index) => (
+              <WindowedRow
                 key={msg.id}
-                message={msg}
-                onSelectSource={(src) => setActiveSource(src)}
-              />
+                enabled={messages.length > 50}
+                estimatedHeight={msg.role === 'assistant' ? 160 : 64}
+                keepMounted={index >= messages.length - 8 || msg.isStreaming}
+              >
+                {() => <MessageBubble message={msg} onSelectSource={setActiveSource} />}
+              </WindowedRow>
             ))}
 
             {/* Inline error beneath the last message */}
@@ -511,7 +515,7 @@ function EmptyState({
 // MessageBubble — renders a single user or assistant message
 // ---------------------------------------------------------------------------
 
-function MessageBubble({
+const MessageBubble = memo(function MessageBubble({
   message,
   onSelectSource,
 }: {
@@ -604,7 +608,7 @@ function MessageBubble({
       </div>
     </div>
   );
-}
+});
 
 const STAGE_LABELS: Record<ChatStreamStage, string> = {
   retrieving: 'Searching the repository…',

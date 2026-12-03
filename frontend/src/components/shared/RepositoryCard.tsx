@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { cn } from '../../lib/utils';
 import { useNavigate } from 'react-router-dom';
@@ -118,7 +118,7 @@ interface RepositoryCardProps {
   repo: Repository;
 }
 
-export function RepositoryCard({ repo }: RepositoryCardProps) {
+export const RepositoryCard = memo(function RepositoryCard({ repo }: RepositoryCardProps) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [showConfirmDelete, setShowConfirmDelete] = useState(false);
@@ -343,5 +343,5 @@ export function RepositoryCard({ repo }: RepositoryCardProps) {
       </div>
     </article>
   );
-}
+});
 

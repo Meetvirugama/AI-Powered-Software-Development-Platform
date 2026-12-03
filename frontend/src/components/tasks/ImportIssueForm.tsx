@@ -14,6 +14,7 @@ import { useRepositories } from '../../hooks/useRepositories';
 import { useRepositoryIssues, useImportIssue } from '../../hooks/useTasks';
 import type { GitHubIssue } from '../../types/task';
 import { LoadingSpinner } from '../shared/LoadingSpinner';
+import { WindowedRow } from '../shared/WindowedRow';
 import { ErrorMessage } from '../shared/ErrorMessage';
 import { cn } from '../../lib/utils';
 
@@ -201,7 +202,15 @@ export function ImportIssueForm() {
                 </p>
               </div>
             ) : (
-              filteredIssues.map((issue) => {
+              filteredIssues.map((issue, index) => (
+                <WindowedRow
+                  key={issue.issue_number}
+                  enabled={filteredIssues.length > 40}
+                  estimatedHeight={104}
+                  initiallyVisible={index < 8}
+                  keepMounted={selectedIssueNumber === issue.issue_number}
+                >
+                  {() => {
                 const isSelected = selectedIssueNumber === issue.issue_number;
                 return (
                   <button
@@ -259,7 +268,9 @@ export function ImportIssueForm() {
                     </div>
                   </button>
                 );
-              })
+                  }}
+                </WindowedRow>
+              ))
             )}
           </div>
         </div>
