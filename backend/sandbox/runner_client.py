@@ -130,6 +130,7 @@ class RunnerClient(SandboxBackend):
                     "cwd": str(cwd) if cwd else None,
                     "timeout_seconds": timeout_seconds or 30,
                     "custom_env": dict(custom_env or {}),
+                    "execution_policy": "dependency_install" if network_enabled else "offline_exec",
                     "network_enabled": network_enabled,
                 },
                 timeout=effective_timeout,

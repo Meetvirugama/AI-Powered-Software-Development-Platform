@@ -2,6 +2,13 @@
 
 Owner: AI Platform Security Architecture — Issue #200 / F20
 Reference: Docs/security/sandbox/06-dependency-installation.md
+
+Security & Reliability Guarantees:
+- Phase A (dependency_install): Uses deterministic commands (`npm ci --ignore-scripts`
+  when `package-lock.json` exists, `pip install --no-cache-dir --disable-pip-version-check`)
+  inside the isolated sandbox container (never on the host).
+- Fail-closed: If Phase A fails, Phase B is NOT executed on an incomplete environment.
+- Phase B (offline_exec): Executes tests strictly with `network_enabled=False` (`--network=none`).
 """
 
 from __future__ import annotations
@@ -43,6 +50,7 @@ class TwoPhaseExecutionService:
                 "python_manifests": [],
                 "has_node": False,
                 "node_manifests": [],
+                "has_package_lock": False,
             }
 
         found_py: list[str] = [
@@ -57,6 +65,7 @@ class TwoPhaseExecutionService:
             "python_manifests": found_py,
             "has_node": len(found_node) > 0,
             "node_manifests": found_node,
+            "has_package_lock": (workspace_path / "package-lock.json").is_file(),
         }
 
     @classmethod
@@ -67,9 +76,9 @@ class TwoPhaseExecutionService:
         workspace_path: Path,
         timeout_seconds: int = 120,
     ) -> list[WorkspaceCommandResult]:
-        """Phase A: Install dependencies inside the sandbox with controlled network access.
+        """Phase A: Install dependencies inside the sandbox with controlled network policy.
 
-        Executes strictly within the sandbox container (never on the API host).
+        Executes strictly within the sandbox container (never on the API/VM host).
         """
         manifests = cls.detect_manifests(workspace_path)
         results: list[WorkspaceCommandResult] = []
@@ -84,38 +93,115 @@ class TwoPhaseExecutionService:
             else str((workspace_path / ".deps").resolve())
         )
 
-        # 1. Python dependencies
+        # 1. Python dependencies (deterministic pip install with no cache)
         if manifests["has_python"]:
             if (workspace_path / "requirements.txt").is_file():
-                logger.info(f"Phase A: Installing Python requirements for task '{task_id}' into {deps_dir}")
+                logger.info(
+                    "Phase A: Installing Python requirements.txt for task '%s' into %s",
+                    task_id,
+                    deps_dir,
+                )
                 res = backend.execute(
                     task_id=task_id,
                     command="python",
-                    arguments=["-m", "pip", "install", "--target", deps_dir, "--no-cache-dir", "-r", "requirements.txt"],
+                    arguments=[
+                        "-m",
+                        "pip",
+                        "install",
+                        "--target",
+                        deps_dir,
+                        "--no-cache-dir",
+                        "--disable-pip-version-check",
+                        "-r",
+                        "requirements.txt",
+                    ],
                     timeout_seconds=timeout_seconds,
                     network_enabled=True,
                 )
                 res.sandbox_status = "PHASE_A_DEPENDENCY_INSTALL"
                 results.append(res)
-            elif (workspace_path / "pyproject.toml").is_file():
-                logger.info(f"Phase A: Installing pyproject dependencies for task '{task_id}' into {deps_dir}")
+                if not res.success:
+                    return results
+            if (workspace_path / "requirements-dev.txt").is_file():
+                logger.info(
+                    "Phase A: Installing Python requirements-dev.txt for task '%s' into %s",
+                    task_id,
+                    deps_dir,
+                )
                 res = backend.execute(
                     task_id=task_id,
                     command="python",
-                    arguments=["-m", "pip", "install", "--target", deps_dir, "--no-cache-dir", "."],
+                    arguments=[
+                        "-m",
+                        "pip",
+                        "install",
+                        "--target",
+                        deps_dir,
+                        "--no-cache-dir",
+                        "--disable-pip-version-check",
+                        "-r",
+                        "requirements-dev.txt",
+                    ],
                     timeout_seconds=timeout_seconds,
                     network_enabled=True,
                 )
                 res.sandbox_status = "PHASE_A_DEPENDENCY_INSTALL"
                 results.append(res)
+                if not res.success:
+                    return results
+            elif not (workspace_path / "requirements.txt").is_file() and (
+                workspace_path / "pyproject.toml"
+            ).is_file():
+                logger.info(
+                    "Phase A: Installing pyproject.toml dependencies for task '%s' into %s",
+                    task_id,
+                    deps_dir,
+                )
+                res = backend.execute(
+                    task_id=task_id,
+                    command="python",
+                    arguments=[
+                        "-m",
+                        "pip",
+                        "install",
+                        "--target",
+                        deps_dir,
+                        "--no-cache-dir",
+                        "--disable-pip-version-check",
+                        ".",
+                    ],
+                    timeout_seconds=timeout_seconds,
+                    network_enabled=True,
+                )
+                res.sandbox_status = "PHASE_A_DEPENDENCY_INSTALL"
+                results.append(res)
+                if not res.success:
+                    return results
 
-        # 2. Node.js dependencies
+        # 2. Node.js dependencies (prefer `npm ci --ignore-scripts` when package-lock.json exists)
         if manifests["has_node"]:
-            logger.info(f"Phase A: Installing Node dependencies for task '{task_id}'")
+            if manifests["has_package_lock"]:
+                npm_args = ["ci", "--ignore-scripts", "--no-audit", "--no-fund"]
+                logger.info(
+                    "Phase A: Installing Node dependencies via `npm ci --ignore-scripts` for task '%s'",
+                    task_id,
+                )
+            else:
+                npm_args = [
+                    "install",
+                    "--ignore-scripts",
+                    "--prefer-offline",
+                    "--no-audit",
+                    "--no-fund",
+                ]
+                logger.info(
+                    "Phase A: Installing Node dependencies via `npm install --ignore-scripts` for task '%s'",
+                    task_id,
+                )
             res = backend.execute(
                 task_id=task_id,
                 command="npm",
-                arguments=["install", "--ignore-scripts", "--prefer-offline", "--no-audit", "--no-fund"],
+                arguments=npm_args,
                 timeout_seconds=timeout_seconds,
                 network_enabled=True,
             )
@@ -135,7 +221,9 @@ class TwoPhaseExecutionService:
     ) -> WorkspaceCommandResult:
         """Phase B: Execute test suite strictly without network egress (--network=none)."""
         logger.info(
-            f"Phase B: Executing offline tests for task '{task_id}' with command '{command}'"
+            "Phase B: Executing offline tests for task '%s' with command '%s'",
+            task_id,
+            command,
         )
         res = backend.execute(
             task_id=task_id,
@@ -159,7 +247,11 @@ class TwoPhaseExecutionService:
         install_timeout: int = 120,
         test_timeout: int = 60,
     ) -> dict[str, Any]:
-        """Coordinate full two-phase workflow: Phase A install -> Phase B offline test."""
+        """Coordinate full two-phase workflow: Phase A install -> Phase B offline test.
+
+        Fails closed: if Phase A dependency installation fails, Phase B is aborted so
+        tests never run against an incomplete or broken dependency environment.
+        """
         install_results: list[WorkspaceCommandResult] = []
         if install_deps:
             install_results = cls.install_dependencies(
@@ -169,10 +261,21 @@ class TwoPhaseExecutionService:
                 timeout_seconds=install_timeout,
             )
 
-        # Check if any install step failed critically
         install_failed = any(not r.success for r in install_results)
         if install_failed:
-            logger.warning(f"Phase A dependency installation encountered errors for task '{task_id}'")
+            logger.error(
+                "Phase A dependency installation failed for task '%s'; aborting Phase B offline execution.",
+                task_id,
+            )
+            first_err = next((r.error or r.stderr for r in install_results if not r.success), "Dependency installation failed")
+            return {
+                "task_id": task_id,
+                "phase_a_install_results": [r.model_dump() for r in install_results],
+                "phase_a_success": False,
+                "phase_b_test_result": None,
+                "overall_success": False,
+                "error": f"Phase A dependency installation failed: {first_err}",
+            }
 
         # Phase B: Offline execution
         test_result = cls.execute_offline_tests(
@@ -186,7 +289,7 @@ class TwoPhaseExecutionService:
         return {
             "task_id": task_id,
             "phase_a_install_results": [r.model_dump() for r in install_results],
-            "phase_a_success": not install_failed,
+            "phase_a_success": True,
             "phase_b_test_result": test_result.model_dump(),
             "overall_success": test_result.success,
         }

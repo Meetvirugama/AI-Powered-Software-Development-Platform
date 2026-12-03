@@ -42,6 +42,12 @@ class OperationalReadinessMetrics(BaseModel):
     webhook_backlog: int | None = None
     scanner_availability: dict[str, bool] = Field(default_factory=dict)
     sandbox_backend_ok: bool = True
+    gvisor_verified: bool | None = None
+    workflow_worker_alive: bool | None = None
+    workflow_queue_depth: int | None = None
+    workflow_processing_depth: int | None = None
+    workflow_retry_depth: int | None = None
+    workflow_dead_letter_depth: int | None = None
 
 
 class ReadinessResponse(BaseModel):
