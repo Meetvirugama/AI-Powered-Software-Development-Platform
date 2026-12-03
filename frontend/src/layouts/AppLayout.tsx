@@ -239,11 +239,11 @@ export function AppLayout() {
               }}
               title="Open Command Palette (Ctrl/Cmd + K)"
               aria-label="Open command palette"
-              className="inline-flex items-center justify-center gap-2 h-8 w-8 sm:w-auto sm:px-2.5 text-xs rounded-md border border-border bg-background text-muted-foreground hover:text-foreground hover:bg-accent transition-colors cursor-pointer"
+              className="inline-flex items-center justify-center gap-2 h-8 w-8 sm:w-auto sm:px-2.5 text-[13px] rounded-md border border-border bg-background/70 text-muted-foreground hover:text-foreground hover:bg-accent transition-colors cursor-pointer"
             >
               <Search className="w-3.5 h-3.5" />
               <span className="hidden md:inline">Search…</span>
-              <kbd className="hidden sm:inline font-mono text-[10px] px-1 py-0.5 rounded bg-muted text-muted-foreground leading-none">
+              <kbd className="hidden sm:inline font-mono text-[11px] px-1 py-0.5 rounded bg-muted text-muted-foreground leading-none">
                 ⌘K
               </kbd>
             </button>
@@ -251,7 +251,7 @@ export function AppLayout() {
             <ThemeToggle />
 
             {!sidebarOpen && !isRepositoryWorkspace && user?.login && (
-              <span className="text-xs text-muted-foreground font-mono hidden md:inline px-1">
+              <span className="text-[13px] text-muted-foreground font-mono hidden md:inline px-1">
                 {user.login}
               </span>
             )}
@@ -261,7 +261,7 @@ export function AppLayout() {
               onClick={handleLogout}
               aria-label="Sign out"
               title="Sign out"
-              className="inline-flex items-center justify-center gap-1.5 h-8 w-8 sm:w-auto sm:px-2.5 text-xs rounded-md border border-border bg-background text-muted-foreground hover:text-foreground hover:bg-accent transition-colors cursor-pointer"
+              className="inline-flex items-center justify-center gap-1.5 h-8 w-8 sm:w-auto sm:px-2 text-[13px] rounded-md text-muted-foreground hover:text-foreground hover:bg-accent transition-colors cursor-pointer"
             >
               <LogOut className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">Sign out</span>
