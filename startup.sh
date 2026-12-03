@@ -92,6 +92,18 @@ if [ "$ROLE" = "sync_worker_web" ]; then
         --host 0.0.0.0 --port "${WEBSITES_PORT:-${PORT:-8000}}"
 fi
 
+if [ "$ROLE" = "investigation_worker" ]; then
+    echo "Starting standalone background investigation worker process..."
+    exec $PY_BIN -m uvicorn app.workers.investigation_worker:worker_app \
+        --host 0.0.0.0 --port "${WEBSITES_PORT:-${PORT:-8000}}"
+fi
+
+if [ "$ROLE" = "background_web" ]; then
+    echo "Starting combined sync and investigation background worker process..."
+    exec $PY_BIN -m uvicorn app.workers.background_app:worker_app \
+        --host 0.0.0.0 --port "${WEBSITES_PORT:-${PORT:-8000}}"
+fi
+
 if [ "$ROLE" = "workflow_worker" ]; then
     echo "Starting standalone background workflow worker process..."
     exec $PY_BIN -m app.workers.workflow_worker
