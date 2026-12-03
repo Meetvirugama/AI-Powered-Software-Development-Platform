@@ -17,6 +17,7 @@ import { BugScannerView } from '../components/explorer/BugScannerView';
 import { AnalysisHistoryDrawer } from '../components/explorer/AnalysisHistoryDrawer';
 import { CreateIssueModal, type FindingForIssue } from '../components/explorer/CreateIssueModal';
 import { StudioLayout } from '../components/studios/StudioLayout';
+import { InvestigationLauncher } from '../components/investigation/InvestigationProgress';
 import { ErrorMessage } from '../components/shared/ErrorMessage';
 import type { SourceReference, BugDetectionResponse } from '../types/analysis';
 import type { ApiError } from '../types/api';
@@ -170,6 +171,7 @@ export function RepositoryBugStudio() {
                 )}
               </div>
             )}
+            <InvestigationLauncher repositoryId={repoId} selectedFilePath={selectedFile?.path} />
           </div>
         }
         actionButton={

@@ -32,18 +32,19 @@ export class RealtimeClient {
   private statusListeners = new Set<(status: SseConnectionStatus) => void>();
   private lastEventId: string | null = null;
   private channel: string | null = null;
+  private endpointPath: string | null = null;
 
   /**
    * Open the SSE connection and register event handlers.
    *
    * @param handlers Map of event type -> handler function.
    * @param onError Optional callback invoked when the connection errors out.
-   * @param options Optional initial lastEventId cursor or channel name.
+   * @param options Optional initial lastEventId cursor, channel name, or custom endpoint path.
    */
   connect(
     handlers: SseHandlers = {},
     onError?: (event: Event) => void,
-    options?: { lastEventId?: string | null; channel?: string | null }
+    options?: { lastEventId?: string | null; channel?: string | null; endpointPath?: string | null }
   ) {
     this.handlers = handlers;
     this.hasConnectOwner = true;
@@ -53,6 +54,9 @@ export class RealtimeClient {
     }
     if (options?.channel !== undefined) {
       this.channel = options.channel;
+    }
+    if (options?.endpointPath !== undefined) {
+      this.endpointPath = options.endpointPath;
     }
 
     if (this.eventSource) return;
@@ -80,6 +84,11 @@ export class RealtimeClient {
   }
 
   private buildEndpointUrl(ticket?: string | null): string {
+    const base = this.endpointPath
+      ? this.endpointPath.startsWith("http") || this.endpointPath.startsWith("/api/")
+        ? this.endpointPath
+        : `${API_BASE_URL.replace(/\/+$/, "")}${this.endpointPath.startsWith("/") ? "" : "/"}${this.endpointPath}`
+      : SSE_ENDPOINT;
     const params: string[] = [];
     if (this.lastEventId) {
       params.push(`last_event_id=${encodeURIComponent(this.lastEventId)}`);
@@ -91,10 +100,10 @@ export class RealtimeClient {
       params.push(`ticket=${encodeURIComponent(ticket)}`);
     }
     if (params.length === 0) {
-      return SSE_ENDPOINT;
+      return base;
     }
-    const sep = SSE_ENDPOINT.includes("?") ? "&" : "?";
-    return `${SSE_ENDPOINT}${sep}${params.join("&")}`;
+    const sep = base.includes("?") ? "&" : "?";
+    return `${base}${sep}${params.join("&")}`;
   }
 
   private dispatchMessage(event: MessageEvent, fallbackEventType?: string) {
@@ -114,10 +123,14 @@ export class RealtimeClient {
     }
 
     const eventType = (envelope.type || fallbackEventType || "") as keyof SseHandlers;
+    const payload =
+      envelope && typeof envelope === "object" && "data" in envelope && envelope.data !== undefined
+        ? envelope.data
+        : envelope;
     const handler = this.handlers[eventType];
     if (handler) {
       try {
-        (handler as (payload: unknown) => void)(envelope.data);
+        (handler as (payload: unknown) => void)(payload);
       } catch {
         // Safe handler execution
       }
@@ -126,7 +139,7 @@ export class RealtimeClient {
       const subHandler = sub[eventType];
       if (subHandler) {
         try {
-          (subHandler as (payload: unknown) => void)(envelope.data);
+          (subHandler as (payload: unknown) => void)(payload);
         } catch {
           // Safe multiplexed listener execution
         }
