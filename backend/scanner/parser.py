@@ -156,26 +156,182 @@ def _find_js_statement_end(lines: list[str], start_idx: int) -> int:
     return start_idx
 
 
+def _find_delimiter_error(
+    content: str,
+    line_comment_prefix: str = "//",
+    *,
+    allow_template_interp: bool = True,
+    allow_regex: bool = True,
+) -> tuple[int, int, str] | None:
+    """Return `(line_1based, col_1based, reason)` for the first delimiter/comment imbalance, or None."""
+    n = len(content)
+    i = 0
+    line = 1
+    col = 1
+    stack: list[tuple[str, int, int]] = []
+    # Track template literal nesting: each entry is brace-depth at `${` entry.
+    template_expr_depths: list[int] = []
+    in_template = False
+    regex_allowed = True
+
+    def _advance(ch: str) -> None:
+        nonlocal line, col
+        if ch == "\n":
+            line += 1
+            col = 1
+        else:
+            col += 1
+
+    while i < n:
+        ch = content[i]
+
+        if in_template:
+            if ch == "\\" and i + 1 < n:
+                _advance(ch)
+                _advance(content[i + 1])
+                i += 2
+                continue
+            if allow_template_interp and ch == "$" and i + 1 < n and content[i + 1] == "{":
+                template_expr_depths.append(len(stack))
+                stack.append(("{", line, col + 1))
+                in_template = False
+                regex_allowed = True
+                _advance("$")
+                _advance("{")
+                i += 2
+                continue
+            if ch == "`":
+                in_template = False
+                regex_allowed = False
+                _advance(ch)
+                i += 1
+                continue
+            _advance(ch)
+            i += 1
+            continue
+
+        # Line comment (// ...)
+        if line_comment_prefix and content.startswith(line_comment_prefix, i):
+            while i < n and content[i] != "\n":
+                _advance(content[i])
+                i += 1
+            continue
+
+        # Block comment (/* ... */)
+        if ch == "/" and i + 1 < n and content[i + 1] == "*":
+            start_l, start_c = line, col
+            _advance("/")
+            _advance("*")
+            i += 2
+            closed = False
+            while i < n:
+                if content[i] == "*" and i + 1 < n and content[i + 1] == "/":
+                    _advance("*")
+                    _advance("/")
+                    i += 2
+                    closed = True
+                    break
+                _advance(content[i])
+                i += 1
+            if not closed:
+                return (start_l, start_c, f"Unterminated block comment starting at line {start_l}")
+            continue
+
+        # Regex literal (/pattern/flags) in JS/TS
+        if allow_regex and ch == "/" and regex_allowed and (i + 1 < n and content[i + 1] not in ("/", "*")):
+            j = i + 1
+            in_char_class = False
+            found_end = False
+            while j < n:
+                rc = content[j]
+                if rc == "\n":
+                    break
+                if rc == "\\" and j + 1 < n and content[j + 1] != "\n":
+                    j += 2
+                    continue
+                if rc == "[":
+                    in_char_class = True
+                elif rc == "]" and in_char_class:
+                    in_char_class = False
+                elif rc == "/" and not in_char_class:
+                    found_end = True
+                    j += 1
+                    while j < n and content[j].isalpha():
+                        j += 1
+                    break
+                j += 1
+            if found_end:
+                while i < j:
+                    _advance(content[i])
+                    i += 1
+                regex_allowed = False
+                continue
+
+        # Quoted strings ('...' or "...")
+        if ch in ("'", '"'):
+            quote = ch
+            _advance(ch)
+            i += 1
+            while i < n:
+                sc = content[i]
+                if sc == "\\" and i + 1 < n:
+                    _advance(sc)
+                    _advance(content[i + 1])
+                    i += 2
+                    continue
+                if sc == quote:
+                    _advance(sc)
+                    i += 1
+                    break
+                if sc == "\n":
+                    break
+                _advance(sc)
+                i += 1
+            regex_allowed = False
+            continue
+
+        # Template literal start (`...`)
+        if ch == "`":
+            in_template = True
+            _advance(ch)
+            i += 1
+            continue
+
+        if ch in ("{", "("):
+            stack.append((ch, line, col))
+            regex_allowed = True
+        elif ch == "}":
+            if not stack or stack[-1][0] != "{":
+                return (line, col, f"Unexpected closing '}}' at line {line}")
+            stack.pop()
+            if template_expr_depths and len(stack) == template_expr_depths[-1]:
+                template_expr_depths.pop()
+                in_template = True
+            regex_allowed = False
+        elif ch == ")":
+            if not stack or stack[-1][0] != "(":
+                return (line, col, f"Unexpected closing ')' at line {line}")
+            stack.pop()
+            regex_allowed = False
+        elif content.startswith("%%%", i) or content.startswith("<<<", i):
+            return (line, col, f"Invalid syntax marker at line {line}")
+        elif ch in ("=", "[", ":", ";", ",", "!", "&", "|", "?", "+", "-", "*", "%", "^", "<", ">"):
+            regex_allowed = True
+        elif not ch.isspace():
+            regex_allowed = False
+
+        _advance(ch)
+        i += 1
+
+    if stack:
+        opener, open_line, open_col = stack[-1]
+        return (open_line, open_col, f"Unclosed '{opener}' opened at line {open_line}")
+    return None
+
+
 def _check_balanced_delimiters(content: str, line_comment_prefix: str = "//") -> bool:
     """Return True if source text has unbalanced braces/parentheses or incomplete syntax markers."""
-    lines_clean: list[str] = []
-    for ln in content.splitlines():
-        if line_comment_prefix and line_comment_prefix in ln:
-            ln = ln.split(line_comment_prefix, 1)[0]
-        lines_clean.append(ln)
-    joined = "\n".join(lines_clean)
-    # Remove block comments /* ... */
-    if "/*" in joined and "*/" not in joined:
-        return True
-    joined = re.sub(r"/\*.*?\*/", "", joined, flags=re.DOTALL)
-    stripped = re.sub(r'(["\'`])(?:\\.|(?!\1).)*\1', '""', joined)
-    if stripped.count("{") != stripped.count("}"):
-        return True
-    if stripped.count("(") != stripped.count(")"):
-        return True
-    if "%%%" in stripped or "<<<" in stripped:
-        return True
-    return False
+    return _find_delimiter_error(content, line_comment_prefix=line_comment_prefix) is not None
 
 
 def _build_structural_cst(ts_lang_name: str, content: str) -> tuple[StructuralSyntaxTree, bool]:
@@ -200,7 +356,12 @@ def _build_structural_cst(ts_lang_name: str, content: str) -> tuple[StructuralSy
         )
         return StructuralSyntaxTree(root_node=root), has_err
 
-    has_syntax_err = _check_balanced_delimiters(content)
+    del_err = _find_delimiter_error(
+        content,
+        allow_template_interp=ts_lang_name in ("javascript", "typescript"),
+        allow_regex=ts_lang_name in ("javascript", "typescript"),
+    )
+    has_syntax_err = del_err is not None
 
     def _make_ident(name: str, row: int, kind: str = "identifier") -> StructuralCSTNode:
         return StructuralCSTNode(
@@ -894,14 +1055,35 @@ class Parser:
             try:
                 tree = ts_parser.parse(safe_content.encode("utf-8", errors="replace"))
                 has_syntax_errors = bool(tree.root_node.has_error)
+                err_line: int | None = None
+                err_end_line: int | None = None
+                err_col: int | None = None
+                err_snippet: str | None = None
+                err_msg: str | None = None
+                if has_syntax_errors:
+                    err_node = self._find_first_syntax_error_node(tree.root_node)
+                    if err_node is not None:
+                        err_line = err_node.start_point[0] + 1
+                        err_end_line = max(err_line, err_node.end_point[0] + 1)
+                        err_col = err_node.start_point[1] + 1
+                        src_lines = safe_content.splitlines()
+                        if 1 <= err_line <= len(src_lines):
+                            err_snippet = src_lines[err_line - 1].strip()
+                        err_msg = f"Syntax error near line {err_line}: unexpected or incomplete syntax"
+                    else:
+                        err_msg = "Syntax errors detected in source code"
                 return ParseResult(
                     success=True,
                     tree=tree,
                     language=file_info.language,
                     is_supported=True,
                     has_syntax_errors=has_syntax_errors,
-                    error_message="Syntax errors detected in source code" if has_syntax_errors else None,
+                    error_message=err_msg,
                     grammar_backend=backend_name,
+                    syntax_error_line=err_line,
+                    syntax_error_end_line=err_end_line,
+                    syntax_error_column=err_col,
+                    syntax_error_snippet=err_snippet,
                 )
             except Exception as e:
                 logger.debug(f"Tree-sitter parse fallback for {file_info.path}: {e}")
@@ -932,14 +1114,36 @@ class Parser:
 
         if ts_lang_name in ("javascript", "typescript", "go", "rust", "java", "c", "cpp"):
             cst_tree, has_err = _build_structural_cst(ts_lang_name, safe_content)
+            del_err = (
+                _find_delimiter_error(
+                    safe_content,
+                    allow_template_interp=ts_lang_name in ("javascript", "typescript"),
+                    allow_regex=ts_lang_name in ("javascript", "typescript"),
+                )
+                if has_err
+                else None
+            )
+            err_line = del_err[0] if del_err else None
+            err_col = del_err[1] if del_err else None
+            err_reason = del_err[2] if del_err else ("Syntax errors detected in source code" if has_err else None)
+            src_lines = safe_content.splitlines()
+            err_snippet = (
+                src_lines[err_line - 1].strip()
+                if err_line and 1 <= err_line <= len(src_lines)
+                else None
+            )
             return ParseResult(
                 success=True,
                 tree=cst_tree,
                 language=file_info.language,
                 is_supported=True,
                 has_syntax_errors=has_err,
-                error_message="Syntax errors detected in source code" if has_err else None,
+                error_message=err_reason,
                 grammar_backend="structural_cst_fallback",
+                syntax_error_line=err_line,
+                syntax_error_end_line=err_line,
+                syntax_error_column=err_col,
+                syntax_error_snippet=err_snippet,
             )
 
         return ParseResult(
@@ -949,6 +1153,25 @@ class Parser:
             error_message=f"Could not load parser grammar for {ts_lang_name}",
             grammar_backend=None,
         )
+
+    @staticmethod
+    def _find_first_syntax_error_node(root_node: Any) -> Any | None:
+        """Locate the first ERROR or MISSING Tree-sitter node with concrete coordinates."""
+        stack = [root_node]
+        visited = 0
+        while stack and visited < 50_000:
+            node = stack.pop()
+            visited += 1
+            if getattr(node, "type", None) == "ERROR" or getattr(node, "is_missing", False):
+                return node
+            children = getattr(node, "children", None) or []
+            has_err_child = any(getattr(c, "has_error", False) for c in children)
+            if getattr(node, "has_error", False) and not has_err_child:
+                return node
+            for child in reversed(children):
+                if getattr(child, "has_error", False):
+                    stack.append(child)
+        return None
 
     def parse(self, file_info: FileInfo, content: str) -> Any | None:
         """Parse source content into a concrete syntax tree, returning None on failure."""

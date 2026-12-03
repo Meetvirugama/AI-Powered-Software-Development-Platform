@@ -88,6 +88,15 @@ class TaintAnalyzer:
         "request.data": ("request.data", "Raw HTTP request body"),
         "request.headers": ("request.headers", "HTTP header values"),
         "request.cookies": ("request.cookies", "HTTP cookie values"),
+        "request.GET": ("request.GET", "Django query parameters"),
+        "request.POST": ("request.POST", "Django POST parameters"),
+        "request.body": ("request.body", "Django raw request body"),
+        "Query(": ("fastapi.Query", "FastAPI query parameter"),
+        "Body(": ("fastapi.Body", "FastAPI body parameter"),
+        "Path(": ("fastapi.Path", "FastAPI path parameter"),
+        "Form(": ("fastapi.Form", "FastAPI form parameter"),
+        "Header(": ("fastapi.Header", "FastAPI header parameter"),
+        "Cookie(": ("fastapi.Cookie", "FastAPI cookie parameter"),
         "req.query": ("req.query", "Express/Node query parameters"),
         "req.body": ("req.body", "Express/Node request body"),
         "req.params": ("req.params", "Express/Node route parameters"),
@@ -189,14 +198,45 @@ class TaintAnalyzer:
 
         return list(deduped.values())
 
+    def analyze_function(
+        self,
+        fn_node: ast.FunctionDef | ast.AsyncFunctionDef,
+        lines: list[str],
+        *,
+        file_path: str = "snippet.py",
+        params_as_sources: bool = True,
+    ) -> list[TaintFlowCandidate]:
+        """Analyze a single Python function AST node, optionally treating parameters as taint sources."""
+        initial_tainted: dict[str, TaintNode] = {}
+        if params_as_sources:
+            all_args = [
+                *getattr(fn_node.args, "posonlyargs", []),
+                *fn_node.args.args,
+                *fn_node.args.kwonlyargs,
+            ]
+            for arg in all_args:
+                if arg.arg in ("self", "cls"):
+                    continue
+                lineno = getattr(arg, "lineno", fn_node.lineno)
+                initial_tainted[arg.arg] = TaintNode(
+                    name=f"param:{arg.arg}",
+                    line=lineno,
+                    kind="source",
+                    expression=lines[lineno - 1].strip() if 1 <= lineno <= len(lines) else arg.arg,
+                    detail=f"Function parameter '{arg.arg}'",
+                )
+        return self._analyze_scope(fn_node, lines, file_path, initial_tainted=initial_tainted)
+
     def _analyze_scope(
         self,
         scope_node: ast.AST,
         lines: list[str],
         file_path: str,
+        *,
+        initial_tainted: dict[str, TaintNode] | None = None,
     ) -> list[TaintFlowCandidate]:
         candidates: list[TaintFlowCandidate] = []
-        tainted_vars: dict[str, TaintNode] = {}
+        tainted_vars: dict[str, TaintNode] = dict(initial_tainted or {})
         sanitized_vars: dict[str, list[TaintNode]] = {}
         propagators: dict[str, list[TaintNode]] = {}
 

@@ -11,10 +11,12 @@ from __future__ import annotations
 import inspect
 import logging
 from dataclasses import dataclass, field
+import warnings
 from typing import Any
 from uuid import UUID
 
 from sqlalchemy import select
+from sqlalchemy.orm import Session
 
 from app.models.code_chunk import CodeChunk
 from app.models.code_symbol import CodeSymbol
@@ -129,6 +131,61 @@ class BugGraphContextService:
                 target_file_path=target_file_path,
                 completeness_score=0.5,
                 missing_nodes=["Database session unavailable for graph traversal"],
+            )
+
+        warnings.warn(
+            "BugGraphContextService is deprecated; use ExecutionPathService.slice_for_symbol via run_db.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        if isinstance(self.db, Session):
+            from app.services.investigation.stages.execution_paths import ExecutionPathService
+
+            ep_res = await ExecutionPathService(self.db).slice_for_symbol(
+                repository_id=repository_id,
+                target_file_path=target_file_path,
+                target_symbol_id=target_symbol_id,
+                target_line=target_line,
+                max_depth=max_depth,
+            )
+            return BugGraphSlice(
+                target_symbol_id=ep_res.target_symbol_id,
+                target_symbol_name=ep_res.target_symbol_name,
+                target_file_path=ep_res.target_file_path,
+                backward_slice=[
+                    GraphSliceNode(
+                        symbol_id=UUID(n.symbol_id),
+                        name=n.name,
+                        kind=n.kind,
+                        file_path=n.file_path,
+                        start_line=n.start_line,
+                        end_line=n.end_line,
+                        signature=n.signature,
+                        hop_distance=n.hop_distance,
+                        code_snippet=n.code_snippet,
+                    )
+                    for n in ep_res.backward_nodes
+                ],
+                forward_slice=[
+                    GraphSliceNode(
+                        symbol_id=UUID(n.symbol_id),
+                        name=n.name,
+                        kind=n.kind,
+                        file_path=n.file_path,
+                        start_line=n.start_line,
+                        end_line=n.end_line,
+                        signature=n.signature,
+                        hop_distance=n.hop_distance,
+                        code_snippet=n.code_snippet,
+                    )
+                    for n in ep_res.forward_nodes
+                ],
+                associated_tests=[
+                    AssociatedTestContext(**t) for t in ep_res.associated_tests
+                ],
+                dependency_trace=ep_res.dependency_trace,
+                completeness_score=ep_res.completeness,
+                missing_nodes=ep_res.missing_nodes,
             )
 
         # 1. Resolve target symbol if not provided

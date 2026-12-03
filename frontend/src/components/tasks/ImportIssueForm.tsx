@@ -20,6 +20,7 @@ import { Badge } from '../ui/Badge';
 import { Button } from '../ui/Button';
 import { useShake } from '../../hooks/useShake';
 import { cn } from '../../lib/utils';
+import { SafeExternalLink } from '../shared/SafeExternalLink';
 
 const ISSUE_PAGE_SIZE = 50;
 
@@ -338,7 +339,7 @@ export function ImportIssueForm() {
                   </div>
 
                   {selectedIssue.url && (
-                    <a
+                    <SafeExternalLink
                       href={selectedIssue.url}
                       target="_blank"
                       rel="noopener noreferrer"
@@ -346,7 +347,7 @@ export function ImportIssueForm() {
                     >
                       <span>View on GitHub</span>
                       <ExternalLink className="h-3.5 w-3.5" />
-                    </a>
+                    </SafeExternalLink>
                   )}
                 </div>
 

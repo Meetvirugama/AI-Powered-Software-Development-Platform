@@ -158,10 +158,25 @@ export interface BugFinding {
   /** Origin of the finding, e.g. "static_rule", "static_rule:taint", "llm", "combined". */
   provenance?: string | null;
   priority_score?: number | null;
-  evidence_level?: "PROVEN" | "STRONG" | "SUSPECTED" | "NEEDS_CONTEXT" | string;
+  evidence_level?: "PROVEN" | "STRONG" | "SUSPECTED" | "NEEDS_CONTEXT" | "REFUTED" | string;
+  verification_state?: "DETECTED" | "INVESTIGATING" | "SUPPORTED" | "REPRODUCED" | "VERIFIED" | "REFUTED" | "INCONCLUSIVE" | "NEEDS_CONTEXT" | string | null;
+  finding_class?: "PATTERN" | "HYPOTHESIS" | "STATIC_VULN" | string | null;
+  fingerprint?: string | null;
+  quoted_code?: string | null;
+  investigation_id?: string | null;
+  hypothesis_id?: string | null;
   dependency_trace?: string[];
   counterevidence?: string[];
   reproduction_status?: "NOT_TESTED" | "REPRODUCED" | "REPRODUCTION_FAILED" | string;
+}
+
+export interface AnalyzerRunStatus {
+  analyzer: string;
+  status: 'SUCCEEDED' | 'SKIPPED' | 'FAILED' | 'TIMED_OUT';
+  reason?: string | null;
+  files_scanned: number;
+  duration_ms: number;
+  version?: string | null;
 }
 
 /** Backward-compatible alias for AnalysisFinding */
@@ -175,6 +190,8 @@ export interface BugDetectionRequest {
   min_severity?: FindingSeverity;
   scan_mode?: "quick" | "standard" | "deep" | "change" | string;
   changed_files?: string[];
+  base_revision?: string | null;
+  head_revision?: string | null;
 }
 
 export interface BugDetectionResponse {
@@ -184,6 +201,7 @@ export interface BugDetectionResponse {
   target: AnalysisTarget;
   revision?: string | null;
   findings: BugFinding[];
+  refuted?: BugFinding[];
   total_findings: number;
   static_findings_count: number;
   ai_findings_count: number;
@@ -191,6 +209,8 @@ export interface BugDetectionResponse {
   source_analyzed?: boolean;
   source_provenance?: 'db_chunk' | 'github_fallback' | 'none' | null;
   analyzers_run?: string[];
+  analyzer_statuses?: AnalyzerRunStatus[];
+  completeness?: number | null;
   scanner_notes?: string[];
   error_message?: string | null;
   stage_metrics?: StageMetrics | null;

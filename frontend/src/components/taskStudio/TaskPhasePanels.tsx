@@ -24,6 +24,7 @@ import type { PlanStep, TaskPlan } from '../../types/task';
 import { CodeChangesPanel } from '../tasks/CodeChangesPanel';
 import { TestExecutionPanel } from '../tasks/TestExecutionPanel';
 import { VerificationPanel } from '../tasks/VerificationPanel';
+import { SafeExternalLink } from '../shared/SafeExternalLink';
 
 export interface RepositoryTaskPlanTabProps {
   taskDetail: any;
@@ -737,7 +738,7 @@ export const RepositoryTaskPrTab: React.FC<RepositoryTaskPrTabProps> = memo(
                 Draft Pull Request #{draftPR.pr_number} Active
               </h3>
             </div>
-            <a
+            <SafeExternalLink
               href={draftPR.pr_url}
               target="_blank"
               rel="noopener noreferrer"
@@ -745,7 +746,7 @@ export const RepositoryTaskPrTab: React.FC<RepositoryTaskPrTabProps> = memo(
             >
               <span>Open on GitHub</span>
               <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
-            </a>
+            </SafeExternalLink>
           </div>
           <p className="text-xs text-muted-foreground leading-relaxed max-w-[65ch]">
             The draft pull request has been published to GitHub. Changes are verified and ready for human review.

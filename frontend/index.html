@@ -9,25 +9,8 @@
     <meta name="theme-color" content="#15130F" />
     <meta name="description" content="Index callers across 7 Tree-sitter languages, inspect security findings, and approve isolated git worktree changes before opening a draft pull request." />
     <title>MoonLit</title>
-    <script>
-      (function () {
-        try {
-          var stored = localStorage.getItem('ci-theme');
-          var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
-          var resolved = stored === 'light' || stored === 'dark' ? stored : (prefersDark ? 'dark' : 'light');
-          var meta = document.querySelector('meta[name="theme-color"]');
-          if (resolved === 'dark') {
-            document.documentElement.classList.add('dark');
-            if (meta) meta.setAttribute('content', '#15130F');
-          } else {
-            document.documentElement.classList.remove('dark');
-            if (meta) meta.setAttribute('content', '#FFFFFF');
-          }
-        } catch (e) {
-          document.documentElement.classList.add('dark');
-        }
-      })();
-    </script>
+    <!-- Same-origin (not inline) so it is allowed by CSP script-src 'self'; runs before paint to avoid a theme flash. -->
+    <script src="/theme-init.js"></script>
   </head>
   <body>
     <div id="root"></div>

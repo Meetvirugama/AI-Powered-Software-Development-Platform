@@ -1,20 +1,31 @@
+# The Dockerfile copies only backend/, main.py, startup.sh and .commit_sha. This file keeps
+# everything else, and any secret that lands inside backend/, out of the build context.
+
 # Git & CI metadata
 .git
 .github
 .gitignore
+.gitattributes
 .pre-commit-config.yaml
+.gitleaks.toml
+.secrets.baseline
 
-# Local secrets & database artifacts
-.env
-.env.*
-!.env.example
-*.db
-*.sqlite*
+# Secrets, keys & local databases (at any depth)
+**/.env
+**/.env.*
+!**/.env.example
+**/*.pem
+**/*.key
+**/*.p12
+**/*.pfx
+**/*.db
+**/*.sqlite*
+azure-env-production.json
 
 # Python caches & virtual environments
-__pycache__/
-*.py[cod]
-*$py.class
+**/__pycache__/
+**/*.py[cod]
+**/*$py.class
 .venv/
 antenv/
 venv/
@@ -26,6 +37,10 @@ htmlcov/
 coverage.xml
 model_cache/
 
+# Local agent and task workspace state
+.workspaces/
+.agents/
+
 # Frontend & node artifacts (deployed separately on Vercel)
 frontend/
 node_modules/
@@ -34,17 +49,21 @@ node_modules/
 backend/tests/
 tests/
 *.md
-azure-deployment-checklist.md
-PR_DESCRIPTION.md
-Dockerfile
-docker-compose.yml
-Makefile
-
-# Dev-only directories (not needed in container)
-PRIVATE_PROJECT_KNOWLEDGE/
+Docs/
 documentation/
+PRIVATE_PROJECT_KNOWLEDGE/
 loadtests/
 scripts/
+
+# Local tooling and config that the container does not use
+Dockerfile
+docker-compose*.yml
+Makefile
+Procfile
+run_local.sh
+pyproject.toml
+pytest.ini
+vercel.json
 
 # Binary/patch artifacts
 *.patch

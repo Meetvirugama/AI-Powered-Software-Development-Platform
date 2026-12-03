@@ -52,6 +52,7 @@ import { Button } from '../components/ui/Button';
 import { Badge } from '../components/ui/Badge';
 import { toast } from '../lib/toast';
 import { cn } from '../lib/utils';
+import { SafeExternalLink } from '../components/shared/SafeExternalLink';
 
 function formatDate(dateStr: string): string {
   try {
@@ -250,7 +251,7 @@ export function TaskDetail() {
                 <TaskStatusBadge status={task.status} size="md" />
 
                 {task.source?.issue_url && (
-                  <a
+                  <SafeExternalLink
                     href={task.source.issue_url}
                     target="_blank"
                     rel="noopener noreferrer"
@@ -258,7 +259,7 @@ export function TaskDetail() {
                   >
                     <span>Issue #{task.source.issue_number}</span>
                     <ExternalLink className="h-3 w-3" aria-hidden="true" />
-                  </a>
+                  </SafeExternalLink>
                 )}
               </div>
 

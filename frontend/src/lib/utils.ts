@@ -1,6 +1,7 @@
 import { clsx, type ClassValue } from "clsx"
 import { twMerge } from "tailwind-merge"
 import type { TaskDetailResponse, TaskEvent } from "../types/task"
+import { getSafeExternalUrl } from "./safeUrl"
 
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs))
@@ -10,13 +11,16 @@ export function cn(...inputs: ClassValue[]) {
  * GitHub App integration configuration and helper functions.
  */
 export function getGitHubAppInstallationUrl(): string {
-  const customUrl = import.meta.env.VITE_GITHUB_APP_INSTALLATION_URL
-  if (customUrl && typeof customUrl === "string" && customUrl.trim()) {
-    return customUrl.trim()
+  // A configured URL is used only if it is a safe absolute https URL; anything else falls back.
+  const customUrl = getSafeExternalUrl(import.meta.env.VITE_GITHUB_APP_INSTALLATION_URL)
+  if (customUrl) {
+    return customUrl
   }
 
-  const appSlug = import.meta.env.VITE_GITHUB_APP_SLUG || "ai-dev-platform-local"
-  return `https://github.com/apps/${appSlug}/installations/new`
+  const rawSlug = String(import.meta.env.VITE_GITHUB_APP_SLUG || "").trim()
+  // GitHub App slugs are lowercase letters, digits and hyphens; reject anything that could alter the path.
+  const appSlug = /^[a-z0-9-]+$/i.test(rawSlug) ? rawSlug : "ai-dev-platform-local"
+  return `https://github.com/apps/${encodeURIComponent(appSlug)}/installations/new`
 }
 
 /**

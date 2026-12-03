@@ -34,7 +34,15 @@ MAX_LINE_RANGE_SPAN = 5_000
 MAX_DIFF_CHARS = 200_000
 _COMMIT_SHA_RE = re.compile(r"^[0-9a-fA-F]{7,64}$")
 
-AnalysisFeatureType = Literal["explain", "detect_bugs", "generate_tests", "review", "bugs", "tests"]
+AnalysisFeatureType = Literal[
+    "explain",
+    "detect_bugs",
+    "generate_tests",
+    "review",
+    "bugs",
+    "tests",
+    "bug_investigation",
+]
 CodeTargetType = Literal["file", "symbol", "range"]
 ReviewTargetType = Literal["file", "commit", "diff", "pr"]
 AnalysisStatus = Literal[
@@ -699,13 +707,23 @@ class BugDetectionRequest(BaseModel):
         default="LOW",
         description="Minimum finding severity threshold to include.",
     )
-    scan_mode: str = Field(
+    scan_mode: Literal["quick", "standard", "deep", "change"] = Field(
         default="standard",
         description="Scan mode: 'quick', 'standard', 'deep', or 'change'.",
     )
     changed_files: list[str] = Field(
         default_factory=list,
         description="Optional list of changed files for change/regression scan scope.",
+    )
+    base_revision: str | None = Field(
+        default=None,
+        max_length=128,
+        description="Optional base commit or branch for diff-scoped scans.",
+    )
+    head_revision: str | None = Field(
+        default=None,
+        max_length=128,
+        description="Optional head commit or branch for diff-scoped scans.",
     )
 
     @model_validator(mode="before")
@@ -795,7 +813,7 @@ class BugFinding(BaseModel):
     )
     evidence_level: str = Field(
         default="SUSPECTED",
-        description="Validation evidence level: PROVEN, STRONG, SUSPECTED, or NEEDS_CONTEXT.",
+        description="Validation evidence level: PROVEN (reproduced/verified), STRONG, SUSPECTED, NEEDS_CONTEXT, or REFUTED.",
     )
     dependency_trace: list[str] = Field(
         default_factory=list,
@@ -809,6 +827,48 @@ class BugFinding(BaseModel):
         default="NOT_TESTED",
         description="Reproduction status: NOT_TESTED, REPRODUCED, or REPRODUCTION_FAILED.",
     )
+    quoted_code: str | None = Field(
+        default=None,
+        description="Verbatim source quote from the numbered context backing AI findings.",
+    )
+    verification_state: str | None = Field(
+        default=None,
+        max_length=24,
+        description="Verification state: DETECTED, SUPPORTED, REPRODUCED, VERIFIED, REFUTED, INCONCLUSIVE, or NEEDS_CONTEXT.",
+    )
+    finding_class: str | None = Field(
+        default=None,
+        max_length=24,
+        description="Classification: PATTERN, HYPOTHESIS, or STATIC_VULN.",
+    )
+    fingerprint: str | None = Field(
+        default=None,
+        max_length=64,
+        description="Line-independent stable defect fingerprint across runs.",
+    )
+    investigation_id: str | None = Field(
+        default=None,
+        max_length=64,
+        description="Originating background investigation ID, when applicable.",
+    )
+    hypothesis_id: str | None = Field(
+        default=None,
+        max_length=64,
+        description="Originating hypothesis ID, when applicable.",
+    )
+
+
+class AnalyzerRunStatusSchema(BaseModel):
+    """Per-analyzer execution telemetry and failure/skip transparency."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    analyzer: str = Field(..., min_length=1, max_length=128)
+    status: Literal["SUCCEEDED", "SKIPPED", "FAILED", "TIMED_OUT"]
+    reason: str | None = Field(default=None)
+    files_scanned: int = Field(default=0, ge=0)
+    duration_ms: int = Field(default=0, ge=0)
+    version: str | None = Field(default=None, max_length=64)
 
 
 class BugDetectionResponse(BaseModel):
@@ -820,6 +880,10 @@ class BugDetectionResponse(BaseModel):
     target: AnalysisTarget
     revision: str | None = None
     findings: list[BugFinding] = Field(default_factory=list)
+    refuted: list[BugFinding] = Field(
+        default_factory=list,
+        description="Candidates refuted by deterministic guard or sanitizer counterevidence.",
+    )
     total_findings: int = Field(default=0, ge=0)
     static_findings_count: int = Field(default=0, ge=0)
     ai_findings_count: int = Field(default=0, ge=0)
@@ -827,6 +891,16 @@ class BugDetectionResponse(BaseModel):
     source_analyzed: bool = True
     source_provenance: Literal["db_chunk", "github_fallback", "none"] | None = None
     analyzers_run: list[str] = Field(default_factory=list)
+    analyzer_statuses: list[AnalyzerRunStatusSchema] = Field(
+        default_factory=list,
+        description="Structured status per deterministic/AI analyzer executed during this scan.",
+    )
+    completeness: float | None = Field(
+        default=None,
+        ge=0.0,
+        le=1.0,
+        description="Share of requested analyzers that succeeded cleanly (0.0 to 1.0).",
+    )
     scanner_notes: list[str] = Field(default_factory=list)
     created_at: datetime = Field(default_factory=_utc_now)
     stage_metrics: dict[str, Any] | None = None

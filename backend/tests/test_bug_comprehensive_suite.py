@@ -443,15 +443,25 @@ def test_bd_api_005_to_010_path_traversal_and_range_validation():
 # ===========================================================================
 
 def test_bd_ui_009_to_010_evidence_levels_and_trace_contracts():
-    """BD-UI-009 to BD-UI-010: Evidence levels (PROVEN, STRONG, SUSPECTED, NEEDS_CONTEXT)."""
+    """BD-UI-009 to BD-UI-010: Evidence levels (PROVEN only on execution, STRONG, SUSPECTED, NEEDS_CONTEXT, REFUTED)."""
     val_svc = BugValidationService()
 
-    # Deterministic static rule -> PROVEN
+    # Static rule without reproduction/trace -> SUSPECTED (never PROVEN without execution)
+    res_static = val_svc.validate_candidate(
+        title="Unreachable code",
+        category="logic_error",
+        evidence="after return",
+        source_type="STATIC",
+    )
+    assert res_static.evidence_level == "SUSPECTED"
+
+    # Reproducible execution -> PROVEN
     res_proven = val_svc.validate_candidate(
         title="Unreachable code",
         category="logic_error",
         evidence="after return",
         source_type="STATIC",
+        reproduction_status="REPRODUCED",
     )
     assert res_proven.evidence_level == "PROVEN"
 

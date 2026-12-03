@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import re
 import secrets
+from collections.abc import Sequence
 from typing import Any
 
 from app.core.secret_redaction import redact
@@ -111,14 +112,54 @@ def render_related_files_section(ctx: AgentContext) -> str:
     return "\n".join(lines)
 
 
-def render_intelligence_data(ctx: IntelligenceContext) -> str:
+def _number_lines(content: str, start_line: int = 1) -> str:
+    """Prefix lines with right-aligned 1-based file line numbers (`f'{n:>5}| '`)."""
+    if not content:
+        return content
+    base = max(1, int(start_line or 1))
+    return "\n".join(
+        f"{base + offset:>5}| {line}"
+        for offset, line in enumerate(content.splitlines())
+    )
+
+
+def _format_static_candidate_summary(item: Any) -> str:
+    if isinstance(item, dict):
+        rule_id = item.get("rule_id") or item.get("category") or "STATIC"
+        sev = item.get("severity") or "MEDIUM"
+        ref = item.get("source_reference") if isinstance(item.get("source_reference"), dict) else {}
+        fp = item.get("file_path") or ref.get("file_path") or ""
+        ln = item.get("start_line") or ref.get("start_line") or "?"
+        msg = str(item.get("title") or item.get("evidence") or "").strip()[:180]
+        return f"- [{sev}] {rule_id} at {fp}:{ln} — {msg}"
+    ref = getattr(item, "source_reference", None)
+    fp = getattr(ref, "file_path", "") if ref else ""
+    ln = getattr(ref, "start_line", None) if ref else None
+    rule_id = getattr(item, "rule_id", None) or getattr(item, "category", "STATIC")
+    sev = getattr(item, "severity", "MEDIUM")
+    msg = str(getattr(item, "title", None) or getattr(item, "evidence", "") or "").strip()[:180]
+    return f"- [{sev}] {rule_id} at {fp}:{ln or '?'} — {msg}"
+
+
+def render_intelligence_data(
+    ctx: IntelligenceContext,
+    *,
+    numbered: bool = True,
+    static_findings: Sequence[Any] | None = None,
+    execution_path: Sequence[str] | str | None = None,
+) -> str:
     """Render the complete intelligence context into structured prompt data sections with nonced boundaries."""
+    target_body = (
+        _number_lines(ctx.target.content, start_line=ctx.target.start_line or 1)
+        if numbered
+        else ctx.target.content
+    )
     sections = [
         "TARGET CODE UNDER ANALYSIS:\n"
         "---------------------------\n"
         f"File: {ctx.target.file_path} (lines {ctx.target.start_line}–{ctx.target.end_line})\n"
         f"Symbol: {ctx.target.symbol_name or 'N/A'}\n\n"
-        f"{ctx.target.content}"
+        f"{target_body}"
     ]
 
     if ctx.related_symbols:
@@ -132,6 +173,24 @@ def render_intelligence_data(ctx: IntelligenceContext) -> str:
     if ctx.relevant_chunks:
         chunk_texts = "\n\n".join(format_chunk(c) for c in ctx.relevant_chunks)
         sections.append(f"RELEVANT CODE CONTEXT:\n----------------------\n{chunk_texts}")
+
+    if static_findings:
+        static_lines = [
+            "STATIC FINDINGS (deterministic candidates to confirm, refine, or dispute):",
+            "-------------------------------------------------------------------------",
+        ]
+        for sf in list(static_findings)[:30]:
+            static_lines.append(_format_static_candidate_summary(sf))
+        sections.append("\n".join(static_lines))
+
+    if execution_path:
+        path_lines = ["EXECUTION PATH:", "---------------"]
+        if isinstance(execution_path, str):
+            path_lines.append(execution_path.strip()[:1200])
+        else:
+            for step in list(execution_path)[:25]:
+                path_lines.append(f"- {step}")
+        sections.append("\n".join(path_lines))
 
     if ctx.repository_files:
         file_lines = ["REPOSITORY FILES OVERVIEW:", "-------------------------"]

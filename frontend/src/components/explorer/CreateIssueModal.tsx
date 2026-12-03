@@ -21,6 +21,7 @@ import {
 import { createGitHubIssue } from '../../services/tasks';
 import type { IssueImportResponse } from '../../types/task';
 import type { SourceReference } from '../../types/analysis';
+import { SafeExternalLink } from '../shared/SafeExternalLink';
 import { useShake } from '../../hooks/useShake';
 import { cn } from '../../lib/utils';
 import { Button } from '../ui/Button';
@@ -242,7 +243,7 @@ function CreateIssueModalBody({
 
             <div className="flex items-center justify-between gap-3 pt-2">
               {publishedToGitHub && createdResult.issue?.html_url && (
-                <a
+                <SafeExternalLink
                   href={createdResult.issue.html_url}
                   target="_blank"
                   rel="noopener noreferrer"
@@ -250,7 +251,7 @@ function CreateIssueModalBody({
                 >
                   <span>View Issue #{createdResult.issue.issue_number} on GitHub</span>
                   <ExternalLink className="h-3.5 w-3.5" />
-                </a>
+                </SafeExternalLink>
               )}
 
               <div className="flex items-center gap-2">

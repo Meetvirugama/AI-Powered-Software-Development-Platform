@@ -60,6 +60,13 @@ EXPECTED_TABLES = frozenset({
     "github_webhook_events",
     "chat_conversations",
     "chat_messages",
+    "bug_investigations",
+    "bug_investigation_stages",
+    "bug_hypotheses",
+    "bug_hypothesis_transitions",
+    "bug_evidence",
+    "bug_reproductions",
+    "bug_fix_proposals",
 })
 
 EXPECTED_MILESTONE_REVISIONS = (
@@ -88,6 +95,8 @@ EXPECTED_MILESTONE_REVISIONS = (
     "o3c4d5e6f7a8",  # server-side repository chat history (conversations + messages)
     "p4d5e6f7a8b9",  # denormalize repository counts and latest sync error
     "q5e6f7a8b9c0",  # widen repositories.active_commit_sha for SHA-256 commit hashes
+    "r6f7a8b9c0d1",  # enable PostgreSQL row-level security on application tables (SEC-06)
+    "s7a8b9c0d1e2",  # add bug investigation engine tables and finding verification columns
 )
 
 

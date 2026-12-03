@@ -36,7 +36,16 @@ export const MCP_ELICITATION_RESOLVED = "mcp.elicitation.resolved";
 export const SSE_STREAM_CONNECTED = "sse.stream.connected";
 export const SSE_GAP_DETECTED = "sse.stream.gap_detected";
 
+export const INV_STATUS = "status";
+export const INV_STAGE = "stage";
+export const INV_DONE = "done";
+export const INV_ERROR = "error";
+
 export const NAMED_SSE_EVENTS: readonly string[] = [
+  INV_STATUS,
+  INV_STAGE,
+  INV_DONE,
+  INV_ERROR,
   REPO_UPDATED,
   REPO_SYNC_PROGRESS,
   TASK_STATUS_UPDATED,
@@ -178,4 +187,8 @@ export type SseHandlers = Partial<{
   [MCP_ELICITATION_REQUESTED]: (payload: McpNotificationPayload) => void;
   [MCP_ELICITATION_RESOLVED]: (payload: McpNotificationPayload) => void;
   [SSE_GAP_DETECTED]: (payload: SseGapDetectedPayload) => void;
+  [INV_STATUS]: (payload: Record<string, unknown>) => void;
+  [INV_STAGE]: (payload: Record<string, unknown>) => void;
+  [INV_DONE]: (payload: Record<string, unknown>) => void;
+  [INV_ERROR]: (payload: Record<string, unknown>) => void;
 }>;

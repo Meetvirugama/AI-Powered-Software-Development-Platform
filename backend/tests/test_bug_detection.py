@@ -329,10 +329,30 @@ def test_detect_bugs_records_failed_run_on_provider_timeout(
         detect_bugs=AsyncMock(side_effect=LLMTimeoutError("LLM timed out"))
     )
     try:
-        res = client.post(
+        # Static-first degradation (default include_static=True, include_ai=True):
+        # AI timeout degrades gracefully -> HTTP 200 with deterministic static findings + TIMED_OUT status.
+        degraded_res = client.post(
             f"/api/v1/repositories/{repo.id}/detect-bugs",
             headers=auth_headers,
             json={"file_path": "src/pagination.py"},
+        )
+        assert degraded_res.status_code == 200
+        degraded_body = degraded_res.json()
+        assert degraded_body["status"] == "COMPLETED"
+        assert degraded_body["static_findings_count"] >= 1
+        assert degraded_body["completeness"] < 1.0
+        ai_statuses = [
+            s for s in degraded_body["analyzer_statuses"] if s["analyzer"] == "AIReasoning"
+        ]
+        assert len(ai_statuses) == 1
+        assert ai_statuses[0]["status"] == "TIMED_OUT"
+        assert ai_statuses[0]["reason"] == "timeout"
+
+        # Pure-AI mode (include_static=False, include_ai=True): provider timeout still returns 503 and records FAILED run.
+        res = client.post(
+            f"/api/v1/repositories/{repo.id}/detect-bugs",
+            headers=auth_headers,
+            json={"file_path": "src/pagination.py", "include_static": False, "include_ai": True},
         )
         assert res.status_code == 503
         assert res.json()["error"]["code"] == "SERVICE_UNAVAILABLE"

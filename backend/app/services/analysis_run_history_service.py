@@ -50,8 +50,10 @@ class AnalysisRunHistoryService(BaseHistoryService):
             if "prompt_version" not in payload:
                 try:
                     from ai.prompts import get_prompt_metadata
-                    feature = record.get("feature_type", "").lower()
-                    meta = get_prompt_metadata(f"{feature}_system") if feature else None
+                    from app.services.explanation_orchestrator import resolve_prompt_id
+
+                    prompt_key = resolve_prompt_id(record.get("feature_type"))
+                    meta = get_prompt_metadata(prompt_key)
                     payload["prompt_version"] = meta.version if meta else "1.0.0"
                 except Exception:
                     payload["prompt_version"] = "1.0.0"

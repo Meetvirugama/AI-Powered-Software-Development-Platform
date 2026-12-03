@@ -7,8 +7,10 @@ language applicability, CWE references, and remediation guidance.
 
 from __future__ import annotations
 
+import json
 import logging
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -26,6 +28,12 @@ class DefectRule:
     remediation_template: str = ""
     cwe_id: str | None = None
     enabled: bool = True
+    rule_family: str = ""
+    precision_tier: str = "MEDIUM"  # HIGH | MEDIUM | LOW
+    oracle_kind: str = "EXCEPTION"  # EXCEPTION | SINK_CAPTURE | RETURN_PREDICATE | STATE_PREDICATE | NONE
+    hypothesis_template: str = ""
+    fix_template: str = ""
+    reachability_required: bool = True
     metadata: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -39,6 +47,12 @@ class DefectRule:
             "remediation_template": self.remediation_template,
             "cwe_id": self.cwe_id,
             "enabled": self.enabled,
+            "rule_family": self.rule_family,
+            "precision_tier": self.precision_tier,
+            "oracle_kind": self.oracle_kind,
+            "hypothesis_template": self.hypothesis_template,
+            "fix_template": self.fix_template,
+            "reachability_required": self.reachability_required,
             "metadata": self.metadata,
         }
 
@@ -201,4 +215,49 @@ class RuleRegistry:
 
         for rule in defaults:
             self._rules[rule.rule_id] = rule
+
+        cal_path = Path(__file__).resolve().parent / "rules" / "precision_calibration.json"
+        self._calibration: dict[str, dict[str, Any]] = {}
+        if cal_path.exists():
+            try:
+                loaded = json.loads(cal_path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    self._calibration = {str(k).upper(): dict(v) for k, v in loaded.items() if isinstance(v, dict)}
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("precision_calibration_load_failed", extra={"error": str(exc)})
+
+        for rule_id, rule in self._rules.items():
+            ov = self._calibration.get(rule_id.upper())
+            if ov:
+                rule.rule_family = str(ov.get("rule_family") or rule.rule_family)
+                rule.precision_tier = str(ov.get("precision_tier") or rule.precision_tier)
+                rule.oracle_kind = str(ov.get("oracle_kind") or rule.oracle_kind)
+                rule.reachability_required = bool(ov.get("reachability_required", rule.reachability_required))
+
+    def get_rule_profile(self, rule_id: str | None, category: str | None = None) -> dict[str, Any]:
+        """Return merged rule metadata (`precision_tier`, `oracle_kind`, `reachability_required`, `rule_family`)."""
+        rid = str(rule_id or "").strip().upper()
+        rule = self._rules.get(rid)
+        cal = self._calibration.get(rid, {})
+        cat = str(category or (rule.category if rule else "general")).lower()
+        tier = str(cal.get("precision_tier") or (rule.precision_tier if rule else "")).upper()
+        if not tier:
+            tier = "HIGH" if cat in ("security", "secret", "secrets", "configuration") or "TAINT" in rid else "MEDIUM"
+        oracle_kind = str(cal.get("oracle_kind") or (rule.oracle_kind if rule else "")).upper()
+        if not oracle_kind:
+            if cat in ("secret", "secrets", "configuration", "supply_chain"):
+                oracle_kind = "NONE"
+            elif "SQL" in rid or "CMD" in rid or "PATH" in rid or "SSRF" in rid or "XSS" in rid or "TAINT" in rid:
+                oracle_kind = "SINK_CAPTURE"
+            else:
+                oracle_kind = "EXCEPTION"
+        reach_req = cal.get("reachability_required")
+        if reach_req is None:
+            reach_req = cat not in ("secret", "secrets", "supply_chain", "configuration")
+        return {
+            "rule_family": str(cal.get("rule_family") or (rule.rule_family if rule else "")),
+            "precision_tier": tier,
+            "oracle_kind": oracle_kind,
+            "reachability_required": bool(reach_req),
+        }
 
