@@ -57,7 +57,7 @@ function getFileStatusBadge(status: string) {
     default:
       return {
         label: 'MODIFIED',
-        className: 'bg-sky-500/10 text-sky-700 dark:text-sky-400 border-sky-500/30',
+        className: 'bg-muted text-[var(--signal)] border-border',
       };
   }
 }
@@ -313,7 +313,7 @@ export function CodeChangesPanel({
                 <div
                   key={file.file_path}
                   data-testid={`diff-file-${file.file_path}`}
-                  className="min-w-0 rounded-md border border-border/80 bg-background/50 overflow-hidden"
+                  className="min-w-0 rounded-md border border-border bg-muted/15 overflow-hidden"
                 >
                   {/* File Header */}
                   <div className="w-full flex flex-wrap items-center justify-between gap-2 p-3 hover:bg-accent/40 transition-colors">
@@ -324,9 +324,9 @@ export function CodeChangesPanel({
                       className="flex flex-wrap items-center gap-2 min-w-0 flex-1 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded"
                     >
                       {isExpanded ? (
-                        <ChevronDown className="h-4 w-4 text-muted-foreground shrink-0" />
+                        <ChevronDown className="h-4 w-4 text-muted-foreground shrink-0" aria-hidden="true" />
                       ) : (
-                        <ChevronRight className="h-4 w-4 text-muted-foreground shrink-0" />
+                        <ChevronRight className="h-4 w-4 text-muted-foreground shrink-0" aria-hidden="true" />
                       )}
                       <span className="font-mono text-xs font-semibold text-foreground truncate">
                         {file.file_path}
@@ -340,14 +340,14 @@ export function CodeChangesPanel({
                         {badge.label}
                       </span>
                       {fileFindings.length > 0 && (
-                        <span className="inline-flex items-center gap-1 font-mono text-[10px] font-bold bg-rose-500/15 text-rose-800 dark:text-rose-300 border border-rose-500/30 px-1.5 py-0.5 rounded shrink-0">
-                          <ShieldAlert className="h-3 w-3" />
+                        <span className="inline-flex items-center gap-1 font-mono text-[10px] font-bold bg-rose-500/10 text-rose-800 dark:text-rose-300 border border-rose-500/30 px-1.5 py-0.5 rounded shrink-0 tabular-nums">
+                          <ShieldAlert className="h-3 w-3" aria-hidden="true" />
                           {fileFindings.length} finding{fileFindings.length === 1 ? '' : 's'}
                         </span>
                       )}
                     </button>
 
-                    <div className="flex items-center gap-3 font-mono text-xs shrink-0">
+                    <div className="flex items-center gap-3 font-mono text-xs shrink-0 tabular-nums">
                       <span className="text-emerald-700 dark:text-emerald-400 font-medium">+{file.additions}</span>
                       <span className="text-rose-700 dark:text-rose-400 font-medium">-{file.deletions}</span>
                       {canRevert && taskId && (
@@ -356,9 +356,9 @@ export function CodeChangesPanel({
                           aria-label={`Revert ${file.file_path}`}
                           disabled={revertMutation.isPending}
                           onClick={() => void handleRevertFile(file.file_path)}
-                          className="inline-flex items-center gap-1 font-sans text-[11px] font-medium px-2 py-1 rounded border border-rose-500/30 bg-rose-500/10 text-rose-700 dark:text-rose-300 hover:bg-rose-500/20 transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                          className="inline-flex items-center gap-1 font-sans text-[11px] font-medium px-2 py-1 rounded-md border border-rose-500/30 bg-rose-500/10 text-rose-700 dark:text-rose-300 hover:bg-rose-500/20 transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                         >
-                          <RotateCcw className={cn('h-3 w-3', revertingFile === file.file_path && 'animate-spin')} />
+                          <RotateCcw className={cn('h-3 w-3', revertingFile === file.file_path && 'animate-spin')} aria-hidden="true" />
                           {revertingFile === file.file_path ? 'Reverting...' : 'Revert File'}
                         </button>
                       )}
@@ -367,9 +367,9 @@ export function CodeChangesPanel({
 
                   {/* Inline File Verification Findings */}
                   {fileFindings.length > 0 && (
-                    <div className="mx-3 mb-2 p-2 rounded bg-rose-500/10 border border-rose-500/20 text-[11px] text-rose-900 dark:text-rose-200 space-y-1">
+                    <div className="mx-3 mb-2 p-2.5 rounded-md bg-rose-500/[0.06] border border-rose-500/25 border-l-[3px] border-l-rose-600 text-[11px] text-rose-900 dark:text-rose-200 space-y-1">
                       <div className="flex items-center gap-1.5 font-semibold text-rose-800 dark:text-rose-300">
-                        <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
+                        <ShieldAlert className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                         <span>Associated Verification Findings:</span>
                       </div>
                       {fileFindings.map((f) => (
@@ -384,17 +384,17 @@ export function CodeChangesPanel({
 
                   {/* Diff Hunk Content */}
                   {isExpanded && (
-                    <div className="border-t border-border/60 bg-muted/20 p-3 font-mono text-xs overflow-x-auto max-h-72 overflow-y-auto">
+                    <div className="border-t border-border/80 bg-background/80 p-3 font-mono text-xs overflow-x-auto max-h-72 overflow-y-auto">
                       {file.patch ? (
                         <pre className="min-w-full w-max space-y-0.5 leading-relaxed">
                           {file.patch.split('\n').map((line, idx) => {
-                            let lineStyle = 'text-foreground/80 block px-1';
+                            let lineStyle = 'text-foreground/85 block px-1.5';
                             if (line.startsWith('+') && !line.startsWith('+++')) {
-                              lineStyle = 'text-emerald-800 dark:text-emerald-300 bg-emerald-500/10 dark:bg-emerald-950/25 block px-1 rounded-xs';
+                              lineStyle = 'text-emerald-800 dark:text-emerald-300 bg-emerald-500/[0.08] border-l-2 border-l-emerald-600 block px-1.5';
                             } else if (line.startsWith('-') && !line.startsWith('---')) {
-                              lineStyle = 'text-rose-800 dark:text-rose-300 bg-rose-500/10 dark:bg-rose-950/25 block px-1 rounded-xs';
+                              lineStyle = 'text-rose-800 dark:text-rose-300 bg-rose-500/[0.08] border-l-2 border-l-rose-600 block px-1.5';
                             } else if (line.startsWith('@@')) {
-                              lineStyle = 'text-cyan-800 dark:text-cyan-300 bg-cyan-500/10 dark:bg-cyan-950/30 block px-1 font-semibold rounded-xs';
+                              lineStyle = 'text-muted-foreground bg-muted/60 border-y border-border/60 block px-1.5 py-0.5 my-0.5 font-semibold';
                             }
 
                             const isHeaderOrHunk = line.startsWith('+++') || line.startsWith('---') || line.startsWith('@@');

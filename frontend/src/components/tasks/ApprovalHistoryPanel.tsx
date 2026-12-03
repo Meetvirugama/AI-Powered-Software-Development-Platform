@@ -20,6 +20,8 @@ import type { TaskDetailResponse, TaskApproval } from '../../types/task';
 import { LoadingSpinner } from '../shared/LoadingSpinner';
 import { ErrorMessage } from '../shared/ErrorMessage';
 import { getDecisionPlanVersion } from '../../lib/taskUtils';
+import { Badge } from '../ui/Badge';
+import { Button } from '../ui/Button';
 import { cn } from '../../lib/utils';
 
 export interface ApprovalHistoryPanelProps {
@@ -95,16 +97,16 @@ export function ApprovalHistoryPanel({
   return (
     <div
       className={cn(
-        'rounded-lg border border-border bg-card p-5 shadow-xs space-y-4',
+        'ci-card-surface p-5 space-y-4',
         className
       )}
     >
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/80 pb-3">
         <h3 className="text-base font-semibold text-foreground flex items-center gap-2">
-          <Shield className="h-4 w-4 text-primary shrink-0" />
+          <Shield className="h-4 w-4 text-muted-foreground shrink-0" aria-hidden="true" />
           Approval & Rejection History
         </h3>
-        <span className="text-xs font-mono text-muted-foreground">
+        <span className="text-xs font-mono text-muted-foreground tabular-nums">
           {isError ? 'Error' : `${totalDecisions} decision(s)`}
         </span>
       </div>
@@ -117,10 +119,10 @@ export function ApprovalHistoryPanel({
             aria-pressed={activeTab === 'all'}
             onClick={() => setActiveTab('all')}
             className={cn(
-              'px-2.5 py-1 rounded font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+              'px-2.5 py-1 rounded-md font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring tabular-nums',
               activeTab === 'all'
-                ? 'bg-primary text-primary-foreground'
-                : 'text-muted-foreground hover:text-foreground hover:bg-muted'
+                ? 'bg-accent text-foreground border border-border'
+                : 'text-muted-foreground hover:text-foreground hover:bg-muted/60 border border-transparent'
             )}
           >
             All ({totalDecisions})
@@ -130,10 +132,10 @@ export function ApprovalHistoryPanel({
             aria-pressed={activeTab === 'execution'}
             onClick={() => setActiveTab('execution')}
             className={cn(
-              'px-2.5 py-1 rounded font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+              'px-2.5 py-1 rounded-md font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring tabular-nums',
               activeTab === 'execution'
-                ? 'bg-primary text-primary-foreground'
-                : 'text-muted-foreground hover:text-foreground hover:bg-muted'
+                ? 'bg-accent text-foreground border border-border'
+                : 'text-muted-foreground hover:text-foreground hover:bg-muted/60 border border-transparent'
             )}
           >
             Execution ({planApprovalEvents.length})
@@ -143,10 +145,10 @@ export function ApprovalHistoryPanel({
             aria-pressed={activeTab === 'tools'}
             onClick={() => setActiveTab('tools')}
             className={cn(
-              'px-2.5 py-1 rounded font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+              'px-2.5 py-1 rounded-md font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring tabular-nums',
               activeTab === 'tools'
-                ? 'bg-primary text-primary-foreground'
-                : 'text-muted-foreground hover:text-foreground hover:bg-muted'
+                ? 'bg-accent text-foreground border border-border'
+                : 'text-muted-foreground hover:text-foreground hover:bg-muted/60 border border-transparent'
             )}
           >
             Tools ({toolApprovals.length})
@@ -156,10 +158,10 @@ export function ApprovalHistoryPanel({
             aria-pressed={activeTab === 'mcp'}
             onClick={() => setActiveTab('mcp')}
             className={cn(
-              'px-2.5 py-1 rounded font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+              'px-2.5 py-1 rounded-md font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring tabular-nums',
               activeTab === 'mcp'
-                ? 'bg-primary text-primary-foreground'
-                : 'text-muted-foreground hover:text-foreground hover:bg-muted'
+                ? 'bg-accent text-foreground border border-border'
+                : 'text-muted-foreground hover:text-foreground hover:bg-muted/60 border border-transparent'
             )}
           >
             MCP ({mcpElicitations.length})
@@ -171,14 +173,15 @@ export function ApprovalHistoryPanel({
         <div className="space-y-3 py-2">
           <ErrorMessage error={error} message="Failed to load approval history." />
           <div className="flex justify-end">
-            <button
+            <Button
               type="button"
+              variant="secondary"
+              size="sm"
               onClick={refetch}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border border-border bg-card text-muted-foreground hover:text-foreground hover:bg-accent transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
-              <RefreshCw className="h-3.5 w-3.5" />
+              <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Retry</span>
-            </button>
+            </Button>
           </div>
         </div>
       ) : isLoading ? (
@@ -212,41 +215,32 @@ export function ApprovalHistoryPanel({
                   className={cn(
                     'p-3.5 rounded-md border text-xs space-y-2',
                     isApproved
-                      ? 'border-emerald-500/20 bg-emerald-500/5'
-                      : 'border-rose-500/20 bg-rose-500/5'
+                      ? 'border-emerald-500/25 bg-emerald-500/[0.04]'
+                      : 'border-rose-500/25 bg-rose-500/[0.04]'
                   )}
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold bg-primary/10 text-primary border border-primary/20">
-                        EXECUTION APPROVAL
-                      </span>
-                      <span
-                        className={cn(
-                          'inline-flex items-center gap-1 font-mono font-bold px-2 py-0.5 rounded text-[11px]',
-                          isApproved
-                            ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
-                            : 'bg-rose-500/10 text-rose-700 dark:text-rose-400'
-                        )}
-                      >
+                      <Badge tone="neutral">EXECUTION APPROVAL</Badge>
+                      <Badge tone={isApproved ? 'success' : 'danger'}>
                         {isApproved ? (
-                          <CheckCircle2 className="h-3 w-3" />
+                          <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
                         ) : (
-                          <XCircle className="h-3 w-3" />
+                          <XCircle className="h-3 w-3" aria-hidden="true" />
                         )}
                         {isApproved ? 'APPROVED' : 'REJECTED'}
-                      </span>
+                      </Badge>
 
                       <span
-                        className="font-mono text-muted-foreground text-[11px]"
+                        className="font-mono text-muted-foreground text-[11px] tabular-nums"
                         data-testid="decision-plan-version"
                       >
                         Plan v{decisionVersion}
                       </span>
                     </div>
 
-                    <div className="flex items-center gap-1 text-[11px] text-muted-foreground">
-                      <Clock className="h-3 w-3" />
+                    <div className="flex items-center gap-1 text-[11px] text-muted-foreground tabular-nums">
+                      <Clock className="h-3 w-3" aria-hidden="true" />
                       <span>{formatDate(evt.created_at)}</span>
                     </div>
                   </div>
@@ -261,7 +255,7 @@ export function ApprovalHistoryPanel({
 
                   {/* Decision notes/reason */}
                   {notes && (
-                    <div className="p-2 rounded bg-background/60 border border-border/60 text-foreground/90 font-sans">
+                    <div className="p-2.5 rounded-md bg-background/70 border border-border/80 text-foreground/90 font-sans">
                       <span className="font-medium text-muted-foreground mr-1">
                         {isApproved ? 'Notes:' : 'Reason:'}
                       </span>
@@ -284,49 +278,39 @@ export function ApprovalHistoryPanel({
                   className={cn(
                     'p-3.5 rounded-md border text-xs space-y-2.5',
                     isPending
-                      ? 'border-amber-500/30 bg-amber-500/5'
+                      ? 'border-amber-500/30 bg-amber-500/[0.04]'
                       : isApproved
-                      ? 'border-emerald-500/25 bg-emerald-500/5'
-                      : 'border-rose-500/20 bg-rose-500/5'
+                      ? 'border-emerald-500/25 bg-emerald-500/[0.04]'
+                      : 'border-rose-500/25 bg-rose-500/[0.04]'
                   )}
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-semibold bg-muted text-foreground border border-border">
-                        <Wrench className="h-3 w-3" />
+                      <Badge tone="neutral">
+                        <Wrench className="h-3 w-3" aria-hidden="true" />
                         TOOL APPROVAL
-                      </span>
+                      </Badge>
                       <span className="font-mono font-semibold text-foreground text-xs break-all">
                         {appr.tool_name}
                       </span>
                       {appr.risk_level && (
-                        <span
-                          className={cn(
-                            'px-1.5 py-0.5 rounded text-[10px] font-mono uppercase',
+                        <Badge
+                          tone={
                             appr.risk_level === 'critical' || appr.risk_level === 'high'
-                              ? 'bg-rose-500/15 text-rose-700 dark:text-rose-400'
-                              : 'bg-amber-500/15 text-amber-700 dark:text-amber-400'
-                          )}
+                              ? 'danger'
+                              : 'warning'
+                          }
                         >
                           {appr.risk_level}
-                        </span>
+                        </Badge>
                       )}
-                      <span
-                        className={cn(
-                          'px-1.5 py-0.5 rounded text-[10px] font-mono uppercase font-bold',
-                          isApproved
-                            ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
-                            : isPending
-                            ? 'bg-amber-500/10 text-amber-700 dark:text-amber-400 animate-pulse'
-                            : 'bg-rose-500/10 text-rose-700 dark:text-rose-400'
-                        )}
-                      >
+                      <Badge tone={isApproved ? 'success' : isPending ? 'warning' : 'danger'}>
                         {appr.status}
-                      </span>
+                      </Badge>
                     </div>
 
-                    <div className="flex items-center gap-1 text-[11px] text-muted-foreground">
-                      <Clock className="h-3 w-3" />
+                    <div className="flex items-center gap-1 text-[11px] text-muted-foreground tabular-nums">
+                      <Clock className="h-3 w-3" aria-hidden="true" />
                       <span>{formatDate(appr.created_at)}</span>
                     </div>
                   </div>
@@ -345,7 +329,7 @@ export function ApprovalHistoryPanel({
                       <span className="text-[10px] font-semibold text-muted-foreground uppercase">
                         Sanitized Arguments
                       </span>
-                      <pre className="p-2 rounded bg-background/80 border border-border/70 text-[11px] font-mono text-foreground/90 overflow-x-auto max-h-32">
+                      <pre className="p-2 rounded bg-background/80 border border-border/80 text-[11px] font-mono text-foreground/90 overflow-x-auto max-h-32">
                         {JSON.stringify(appr.sanitized_arguments, null, 2)}
                       </pre>
                     </div>
@@ -353,23 +337,25 @@ export function ApprovalHistoryPanel({
 
                   {/* Pending Action Controls */}
                   {isPending && appr.id && (
-                    <div className="flex flex-wrap items-center justify-end gap-2 pt-1 border-t border-border/50">
-                      <button
+                    <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-border/60">
+                      <Button
                         type="button"
+                        variant="destructive"
+                        size="sm"
                         disabled={rejectToolMutation.isPending}
                         onClick={() => rejectToolMutation.mutate({ approvalId: appr.id! })}
-                        className="px-2.5 py-1 text-xs font-medium rounded border border-rose-500/30 bg-rose-500/10 text-rose-700 dark:text-rose-400 hover:bg-rose-500/20 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                       >
                         Reject Tool
-                      </button>
-                      <button
+                      </Button>
+                      <Button
                         type="button"
+                        variant="cta"
+                        size="sm"
                         disabled={approveToolMutation.isPending}
                         onClick={() => approveToolMutation.mutate({ approvalId: appr.id! })}
-                        className="px-2.5 py-1 text-xs font-medium rounded border border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/20 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                       >
                         Approve Tool
-                      </button>
+                      </Button>
                     </div>
                   )}
                 </div>
@@ -388,41 +374,32 @@ export function ApprovalHistoryPanel({
                   className={cn(
                     'p-3.5 rounded-md border text-xs space-y-2.5',
                     isPending
-                      ? 'border-sky-500/30 bg-sky-500/5'
+                      ? 'border-[var(--signal)]/40 bg-muted/30'
                       : isSubmitted
-                      ? 'border-emerald-500/20 bg-emerald-500/5'
-                      : 'border-rose-500/20 bg-rose-500/5'
+                      ? 'border-emerald-500/25 bg-emerald-500/[0.04]'
+                      : 'border-rose-500/25 bg-rose-500/[0.04]'
                   )}
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold bg-sky-500/10 text-sky-700 dark:text-sky-400 border border-sky-500/20">
+                      <Badge tone="signal">
                         {elic.elicitation_type === 'url' ? (
-                          <ExternalLink className="h-3 w-3" />
+                          <ExternalLink className="h-3 w-3" aria-hidden="true" />
                         ) : (
-                          <FileCode2 className="h-3 w-3" />
+                          <FileCode2 className="h-3 w-3" aria-hidden="true" />
                         )}
                         MCP {elic.elicitation_type?.toUpperCase() || 'ELICITATION'}
-                      </span>
+                      </Badge>
                       <span className="font-mono text-muted-foreground text-[11px]">
                         Session: {elic.session_id || 'active'}
                       </span>
-                      <span
-                        className={cn(
-                          'px-1.5 py-0.5 rounded text-[10px] font-mono uppercase font-bold',
-                          isSubmitted
-                            ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
-                            : isPending
-                            ? 'bg-sky-500/10 text-sky-700 dark:text-sky-400 animate-pulse'
-                            : 'bg-rose-500/10 text-rose-700 dark:text-rose-400'
-                        )}
-                      >
+                      <Badge tone={isSubmitted ? 'success' : isPending ? 'signal' : 'danger'}>
                         {elic.status}
-                      </span>
+                      </Badge>
                     </div>
 
-                    <div className="flex items-center gap-1 text-[11px] text-muted-foreground">
-                      <Clock className="h-3 w-3" />
+                    <div className="flex items-center gap-1 text-[11px] text-muted-foreground tabular-nums">
+                      <Clock className="h-3 w-3" aria-hidden="true" />
                       <span>{formatDate(elic.created_at)}</span>
                     </div>
                   </div>
@@ -433,7 +410,7 @@ export function ApprovalHistoryPanel({
                       <span className="text-[10px] font-semibold text-muted-foreground uppercase">
                         Request Details
                       </span>
-                      <pre className="p-2 rounded bg-background/80 border border-border/70 text-[11px] font-mono text-foreground/90 overflow-x-auto max-h-32">
+                      <pre className="p-2 rounded bg-background/80 border border-border/80 text-[11px] font-mono text-foreground/90 overflow-x-auto max-h-32">
                         {JSON.stringify(elic.elicitation_payload, null, 2)}
                       </pre>
                     </div>
@@ -453,8 +430,8 @@ export function ApprovalHistoryPanel({
 
                   {/* Non-equivalence Notice */}
                   {isPending && (
-                    <div className="flex items-center gap-1 text-[11px] text-amber-800 dark:text-amber-400 bg-amber-500/10 p-2 rounded border border-amber-500/20">
-                      <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                    <div className="flex items-center gap-1 text-[11px] text-amber-800 dark:text-amber-400 bg-amber-500/[0.06] p-2 rounded border border-amber-500/20">
+                      <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                       <span>
                         An elicitation response provides required parameters only. It does not authorize tool execution.
                       </span>
