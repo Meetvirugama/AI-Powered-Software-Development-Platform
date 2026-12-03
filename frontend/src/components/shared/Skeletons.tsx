@@ -52,34 +52,39 @@ export function ChatTranscriptSkeleton() {
   );
 }
 
-/** Route-level Suspense shell matching the app sidebar + content layout. */
+/** Route-level Suspense shell matching the slim 48px header + sidebar layout. */
 export function PageShellSkeleton() {
   return (
     <div
       role="status"
       aria-label="Loading workspace…"
-      className="flex min-h-screen w-full bg-background"
+      className="flex min-h-dvh w-full bg-background"
     >
-      <div className="hidden md:flex w-60 shrink-0 flex-col gap-3 border-r border-border p-4">
-        <SkeletonBlock className="h-7 w-32" />
-        <SkeletonBlock className="h-8 w-full mt-2" />
-        <SkeletonBlock className="h-8 w-full" />
-        <SkeletonBlock className="h-8 w-3/4" />
+      <div className="hidden md:flex w-56 shrink-0 flex-col gap-3 border-r border-border bg-card p-3.5">
+        <SkeletonBlock className="h-6 w-32" />
+        <SkeletonBlock className="h-7 w-full mt-2" />
+        <SkeletonBlock className="h-7 w-full" />
+        <SkeletonBlock className="h-7 w-3/4" />
       </div>
-      <div className="flex-1 p-6 space-y-6">
-        <div className="flex items-center justify-between">
-          <SkeletonBlock className="h-7 w-48" />
-          <SkeletonBlock className="h-8 w-28" />
+      <div className="flex-1 flex flex-col min-w-0">
+        <div className="h-12 shrink-0 border-b border-border px-4 flex items-center justify-between">
+          <SkeletonBlock className="h-4 w-32" />
+          <div className="flex items-center gap-2">
+            <SkeletonBlock className="h-7 w-24" />
+            <SkeletonBlock className="h-7 w-7" />
+          </div>
         </div>
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {Array.from({ length: 6 }).map((_, idx) => (
-            <div key={idx} className="rounded-xl border border-border bg-card p-4 space-y-3">
-              <SkeletonBlock className="h-5 w-2/3" />
-              <SkeletonBlock className="h-3.5 w-1/3" />
-              <SkeletonBlock className="h-6 w-24 rounded-full" />
-              <SkeletonBlock className="h-8 w-full mt-2" />
-            </div>
-          ))}
+        <div className="flex-1 p-6 space-y-6">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            {Array.from({ length: 6 }).map((_, idx) => (
+              <div key={idx} className="rounded-lg border border-border bg-card p-4 space-y-3">
+                <SkeletonBlock className="h-5 w-2/3" />
+                <SkeletonBlock className="h-3.5 w-1/3" />
+                <SkeletonBlock className="h-4 w-24" />
+                <SkeletonBlock className="h-8 w-full mt-2" />
+              </div>
+            ))}
+          </div>
         </div>
       </div>
       <span className="sr-only">Loading workspace…</span>
@@ -141,36 +146,31 @@ export function DashboardTasksSkeleton() {
   );
 }
 
-/** Full-height skeleton matching the Repository Studio workspace header and split panes. */
+/** Full-height skeleton matching the IDE Activity Rail repository workspace. */
 export function StudioLayoutSkeleton() {
   return (
     <div
       role="status"
       aria-label="Loading repository…"
-      className="flex flex-col h-full min-h-0 overflow-hidden"
+      className="flex flex-1 flex-col md:flex-row h-full min-h-0 overflow-hidden"
     >
-      <div className="shrink-0 px-4 lg:px-6 pt-3 pb-2 border-b border-border flex items-center justify-between">
-        <div className="flex items-center gap-3">
-          <SkeletonBlock className="h-5 w-44" />
-          <SkeletonBlock className="h-5 w-20 rounded-full" />
-        </div>
-        <div className="flex items-center gap-2">
-          <SkeletonBlock className="h-7 w-24" />
-          <SkeletonBlock className="h-7 w-24" />
-        </div>
+      <div className="hidden md:flex w-12 shrink-0 flex-col items-center gap-2 border-r border-border bg-card/50 py-3">
+        {Array.from({ length: 7 }).map((_, idx) => (
+          <SkeletonBlock key={idx} className="h-8 w-8 rounded-md" />
+        ))}
       </div>
-      <div className="flex-1 min-h-0 p-4 lg:p-6 grid grid-cols-1 lg:grid-cols-12 gap-4">
-        <div className="lg:col-span-5 rounded-xl border border-border bg-card p-4 space-y-3">
-          <SkeletonBlock className="h-6 w-40" />
+      <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x divide-border">
+        <div className="lg:col-span-4 p-4 space-y-3">
+          <SkeletonBlock className="h-5 w-32" />
           <SkeletonBlock className="h-4 w-full" />
           <SkeletonBlock className="h-4 w-5/6" />
           <SkeletonBlock className="h-64 w-full" />
         </div>
-        <div className="lg:col-span-7 rounded-xl border border-border bg-card p-4 space-y-3">
-          <SkeletonBlock className="h-6 w-48" />
+        <div className="lg:col-span-8 p-4 space-y-3">
+          <SkeletonBlock className="h-5 w-48" />
           <SkeletonBlock className="h-4 w-3/4" />
           <SkeletonBlock className="h-4 w-2/3" />
-          <SkeletonBlock className="h-64 w-full" />
+          <SkeletonBlock className="h-80 w-full" />
         </div>
       </div>
       <span className="sr-only">Loading repository…</span>

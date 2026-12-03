@@ -19,8 +19,8 @@ export function ThemeToggle({ className, showLabel = false }: ThemeToggleProps) 
       aria-label={isDark ? 'Switch to light mode' : 'Switch to dark mode'}
       title={isDark ? 'Switch to light mode' : 'Switch to dark mode'}
       className={cn(
-        'inline-flex items-center justify-center gap-1.5 rounded-md border border-border bg-background text-muted-foreground hover:text-foreground hover:bg-accent transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer',
-        showLabel ? 'px-2.5 py-1.5 text-xs font-medium' : 'h-8 w-8',
+        'inline-flex items-center justify-center gap-1.5 rounded-md border border-border bg-background text-muted-foreground hover:text-foreground hover:bg-accent active:scale-[0.98] transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring cursor-pointer',
+        showLabel ? 'h-8 px-2.5 text-xs font-medium' : 'h-8 w-8',
         className
       )}
     >
