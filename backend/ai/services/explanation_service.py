@@ -228,6 +228,23 @@ class CodeExplanationService(CodeExplanationServiceProtocol):
 
         # Redact secrets before constructing prompt and count redaction occurrences
         safe_context = redact(rendered_context)
+        tpm_budget = None
+        try:
+            from app.core.config import get_settings
+
+            tpm_budget = getattr(get_settings(), "groq_tpm_budget", None)
+        except Exception:  # noqa: BLE001
+            tpm_budget = None
+
+        max_context_chars = 14_000 if tpm_budget is not None else 22_000
+        if len(safe_context) > max_context_chars:
+            head_chars = int(max_context_chars * 0.65)
+            tail_chars = max_context_chars - head_chars
+            safe_context = (
+                safe_context[:head_chars]
+                + "\n\n[... context truncated to fit model input budget ...]\n\n"
+                + safe_context[-tail_chars:]
+            )
         redacted_matches = _REDACTED_RE.findall(safe_context)
         has_redacted = len(redacted_matches) > 0
         redacted_count = len(redacted_matches)
@@ -270,11 +287,15 @@ class CodeExplanationService(CodeExplanationServiceProtocol):
             Message(role="user", content=user_content),
         ]
 
+        max_tokens = _LEVEL_MAX_TOKENS[level_key]
+        if tpm_budget is not None:
+            max_tokens = min(max_tokens, 1800)
+
         req = LLMRequest(
             model=self._model,
             messages=messages,
             temperature=0.1,
-            max_tokens=_LEVEL_MAX_TOKENS[level_key],
+            max_tokens=max_tokens,
             response_schema=CodeExplanation,
         )
 
