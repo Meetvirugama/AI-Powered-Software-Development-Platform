@@ -235,11 +235,11 @@ function CommandPaletteModal({ repoId, onClose }: { repoId?: string; onClose: ()
       role="dialog"
       aria-modal="true"
       aria-label="Command Palette"
-      className="fixed inset-0 z-50 flex items-start justify-center pt-12 sm:pt-24 px-3 sm:px-4 bg-black/40 dark:bg-black/60 backdrop-blur-[2px]"
+      className="fixed inset-0 z-50 flex items-start justify-center pt-12 sm:pt-24 px-3 sm:px-4 bg-black/50 backdrop-blur-[2px]"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-xl rounded-xl border border-border bg-popover text-popover-foreground shadow-2xl overflow-hidden flex flex-col max-h-[80vh] sm:max-h-[75vh]"
+        className="ci-stage-enter w-full max-w-xl rounded-lg border border-border bg-popover text-popover-foreground shadow-lg overflow-hidden flex flex-col max-h-[82dvh] sm:max-h-[75dvh]"
         onClick={(e) => e.stopPropagation()}
         onKeyDown={handleKeyDown}
       >
@@ -262,7 +262,7 @@ function CommandPaletteModal({ repoId, onClose }: { repoId?: string; onClose: ()
             aria-label="Search commands"
             aria-controls="command-palette-results"
             aria-activedescendant={filteredItems[activeIndex] ? `palette-item-${activeIndex}` : undefined}
-            className="flex-1 min-w-0 bg-transparent text-sm text-foreground placeholder:text-muted-foreground/70 focus:outline-hidden"
+            className="flex-1 min-w-0 bg-transparent text-base sm:text-sm text-foreground placeholder:text-muted-foreground/70 focus:outline-hidden"
           />
           {query && (
             <button
@@ -272,20 +272,20 @@ function CommandPaletteModal({ repoId, onClose }: { repoId?: string; onClose: ()
                 setSelectedIndex(0);
                 inputRef.current?.focus();
               }}
-              className="px-1.5 py-0.5 rounded-md text-[11px] font-medium text-muted-foreground hover:text-foreground hover:bg-accent transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-ring shrink-0"
+              className="px-2 py-1 rounded text-xs font-medium text-muted-foreground hover:text-foreground hover:bg-accent transition-colors cursor-pointer shrink-0"
               aria-label="Clear query"
             >
               Clear
             </button>
           )}
-          <kbd className="hidden sm:inline-flex items-center px-1.5 py-0.5 text-[10px] font-mono text-muted-foreground bg-accent rounded border border-border">
+          <kbd className="hidden sm:inline-flex items-center px-1.5 py-0.5 text-[10px] font-mono text-muted-foreground bg-muted rounded border border-border">
             ESC
           </kbd>
           <button
             type="button"
             onClick={onClose}
             aria-label="Close command palette"
-            className="sm:hidden p-1.5 rounded-md text-muted-foreground hover:text-foreground hover:bg-accent transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-ring shrink-0"
+            className="sm:hidden min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded text-muted-foreground hover:text-foreground hover:bg-accent transition-colors cursor-pointer shrink-0"
           >
             <X className="h-4 w-4" />
           </button>
@@ -296,7 +296,7 @@ function CommandPaletteModal({ repoId, onClose }: { repoId?: string; onClose: ()
           ref={listRef}
           id="command-palette-results"
           role="listbox"
-          className="flex-1 min-h-0 overflow-y-auto p-2 max-h-[60vh] sm:max-h-[420px]"
+          className="flex-1 min-h-0 overflow-y-auto p-1.5 max-h-[60dvh] sm:max-h-[420px]"
         >
           {filteredItems.length === 0 ? (
             <div className="py-10 text-center text-xs text-muted-foreground">
@@ -310,7 +310,7 @@ function CommandPaletteModal({ repoId, onClose }: { repoId?: string; onClose: ()
               return (
                 <div key={item.id}>
                   {showHeader && (
-                    <div className="px-3 pt-2 pb-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+                    <div className="px-2.5 pt-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
                       {GROUP_LABELS[item.type]}
                     </div>
                   )}
@@ -323,24 +323,22 @@ function CommandPaletteModal({ repoId, onClose }: { repoId?: string; onClose: ()
                     onClick={() => runItem(item)}
                     onMouseEnter={() => setSelectedIndex(idx)}
                     className={cn(
-                      'w-full flex items-center gap-3 px-3 py-2.5 sm:py-2 rounded-lg text-left text-xs transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                      'w-full flex items-center gap-3 px-2.5 py-2.5 sm:py-2 rounded-md text-left text-xs cursor-pointer',
                       isSelected
                         ? 'bg-accent text-foreground'
-                        : 'text-foreground/90 hover:bg-accent/60'
+                        : 'text-foreground/90 hover:bg-accent/55'
                     )}
                   >
-                    <div
+                    <Icon
                       className={cn(
-                        'p-1.5 rounded-md shrink-0',
-                        isSelected ? 'bg-background text-foreground border border-border' : 'bg-muted text-muted-foreground'
+                        'h-3.5 w-3.5 shrink-0',
+                        isSelected ? 'text-foreground' : 'text-muted-foreground'
                       )}
-                    >
-                      <Icon className="h-3.5 w-3.5" />
-                    </div>
+                    />
                     <div className="flex-1 min-w-0">
                       <div className="font-medium truncate">{item.title}</div>
                       {item.subtitle && (
-                        <div className="text-[11px] text-muted-foreground truncate">{item.subtitle}</div>
+                        <div className="font-mono text-[11px] text-muted-foreground truncate">{item.subtitle}</div>
                       )}
                     </div>
                     {isSelected && (
@@ -357,14 +355,14 @@ function CommandPaletteModal({ repoId, onClose }: { repoId?: string; onClose: ()
         </div>
 
         {/* Footer shortcuts */}
-        <div className="hidden sm:flex px-4 py-2 bg-muted/30 border-t border-border/40 items-center justify-between text-[11px] text-muted-foreground">
+        <div className="hidden sm:flex px-3.5 py-2 bg-muted/30 border-t border-border items-center justify-between text-[11px] text-muted-foreground">
           <div className="flex items-center gap-3">
             <span>
-              <kbd className="font-mono bg-accent px-1 py-0.5 rounded border border-border">↑</kbd>{' '}
-              <kbd className="font-mono bg-accent px-1 py-0.5 rounded border border-border">↓</kbd> navigate
+              <kbd className="font-mono bg-muted px-1 py-0.5 rounded border border-border">↑</kbd>{' '}
+              <kbd className="font-mono bg-muted px-1 py-0.5 rounded border border-border">↓</kbd> navigate
             </span>
             <span>
-              <kbd className="font-mono bg-accent px-1 py-0.5 rounded border border-border">↵</kbd> select
+              <kbd className="font-mono bg-muted px-1 py-0.5 rounded border border-border">↵</kbd> select
             </span>
           </div>
           <span className="font-mono text-[10px]">Ctrl/⌘ + K</span>

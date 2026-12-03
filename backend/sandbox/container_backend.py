@@ -529,7 +529,7 @@ class ContainerBackend(SandboxBackend):
             "task_id": task_id,
             "disk_bytes": disk_bytes,
             "modified_files": monitor.modified_files_count if monitor else 0,
-            "cpu_limit": getattr(settings, "sandbox_cpu_limit", 2.0),
-            "memory_limit": getattr(settings, "sandbox_memory_limit", "4g"),
-            "pid_limit": getattr(settings, "sandbox_pid_limit", 512),
+            "cpu_limit": getattr(settings, "sandbox_cpu_limit", 1.0),
+            "memory_limit": getattr(settings, "sandbox_memory_limit", "1536m"),
+            "pid_limit": getattr(settings, "sandbox_pid_limit", 128),
         }

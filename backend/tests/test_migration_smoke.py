@@ -96,6 +96,7 @@ EXPECTED_MILESTONE_REVISIONS = (
     "p4d5e6f7a8b9",  # denormalize repository counts and latest sync error
     "q5e6f7a8b9c0",  # widen repositories.active_commit_sha for SHA-256 commit hashes
     "r6f7a8b9c0d1",  # add bug investigation engine tables and finding verification columns
+    "r6f7a8b9c0d1",  # enable PostgreSQL row-level security on application tables (SEC-06)
 )
 
 

@@ -155,17 +155,17 @@ export function RepositoryBugStudio() {
 
             {bugResult && (
               <div className="flex items-center gap-2">
-                <span className="hidden sm:inline-flex px-2 py-0.5 rounded-full bg-destructive/10 text-destructive border border-destructive/20 text-[11px] font-mono">
+                <span className="hidden sm:inline-flex px-2 py-0.5 rounded bg-rose-500/10 text-rose-700 dark:text-rose-400 border border-rose-500/25 text-[11px] font-mono tabular-nums">
                   {bugResult.total_findings} {bugResult.total_findings === 1 ? 'finding' : 'findings'}
                 </span>
                 {bugResult.findings.length > 0 && (
                   <button
                     type="button"
                     onClick={() => setIssueFinding(bugResult.findings[0])}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-primary/40 bg-primary/10 hover:bg-primary/20 text-xs font-semibold text-primary transition-colors"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-border bg-background hover:bg-accent text-xs font-semibold text-foreground transition-colors cursor-pointer"
                     title="Create GitHub Issue & Task from top finding"
                   >
-                    <PlusCircle className="h-3.5 w-3.5" />
+                    <PlusCircle className="h-3.5 w-3.5" aria-hidden="true" />
                     <span className="hidden sm:inline">Create Issue</span>
                   </button>
                 )}
@@ -176,9 +176,10 @@ export function RepositoryBugStudio() {
         }
         actionButton={
           <button
+            type="button"
             onClick={handleRunScan}
             disabled={!selectedFile || bugMutation.isPending}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-destructive hover:bg-destructive/90 text-destructive-foreground text-xs font-medium transition-colors shadow-xs disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-rose-700 hover:bg-rose-600 text-white text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50"
           >
             {bugMutation.isPending ? (
               <>
@@ -220,8 +221,8 @@ export function RepositoryBugStudio() {
           <div className="flex-1 min-w-0 h-full flex flex-col min-h-0 overflow-y-auto bg-card/30 p-4 lg:p-6">
             {bugMutation.isPending ? (
               <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-4 max-w-md mx-auto">
-                <div className="h-12 w-12 rounded-full bg-destructive/10 border border-destructive/20 flex items-center justify-center text-destructive animate-pulse">
-                  <ShieldAlert className="h-6 w-6 animate-spin" />
+                <div className="h-11 w-11 rounded-lg bg-rose-500/10 border border-rose-500/25 flex items-center justify-center text-rose-700 dark:text-rose-400">
+                  <ShieldAlert className="h-5 w-5 animate-spin" aria-hidden="true" />
                 </div>
                 <div className="space-y-1">
                   <h3 className="text-sm font-semibold text-foreground" aria-live="polite">
@@ -231,25 +232,25 @@ export function RepositoryBugStudio() {
                     Executing multi-phase repository context investigation ({scanMode.toUpperCase()} mode).
                   </p>
                 </div>
-                <div className="w-full text-left space-y-2 p-3.5 rounded-xl border border-border bg-card font-mono text-[11px]">
+                <div className="w-full text-left space-y-2 p-3.5 ci-card-surface font-mono text-[11px]">
                   <div className="flex items-center gap-2 text-emerald-700 dark:text-emerald-400">
-                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                     <span>1. Candidate Discovery (AST &amp; Taint analysis)</span>
                   </div>
-                  <div className="flex items-center gap-2 text-sky-700 dark:text-sky-400">
-                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                  <div className="flex items-center gap-2 text-orange-700 dark:text-signal-secondary">
+                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                     <span>2. Dependency Graph Slicing (2-hop traversal)</span>
                   </div>
-                  <div className="flex items-center gap-2 text-foreground animate-pulse">
-                    <RefreshCw className="h-3.5 w-3.5 shrink-0 animate-spin" />
+                  <div className="flex items-center gap-2 text-foreground">
+                    <RefreshCw className="h-3.5 w-3.5 shrink-0 animate-spin" aria-hidden="true" />
                     <span>3. AI Investigation &amp; Bug Verification</span>
                   </div>
                   <div className="flex items-center gap-2 text-muted-foreground">
-                    <div className="h-3.5 w-3.5 rounded-full border border-border shrink-0" />
+                    <div className="h-3.5 w-3.5 rounded border border-border shrink-0" />
                     <span>4. Counterevidence Validation (Guards &amp; Tests)</span>
                   </div>
                   <div className="flex items-center gap-2 text-muted-foreground">
-                    <div className="h-3.5 w-3.5 rounded-full border border-border shrink-0" />
+                    <div className="h-3.5 w-3.5 rounded border border-border shrink-0" />
                     <span>5. Multidimensional Priority Scoring (0-100)</span>
                   </div>
                 </div>

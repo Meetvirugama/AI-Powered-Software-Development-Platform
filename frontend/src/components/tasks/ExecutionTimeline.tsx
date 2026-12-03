@@ -60,14 +60,14 @@ function getEventIcon(eventType: string): { icon: ReactNode; bgClass: string; te
     case 'PLAN_GENERATED':
       return {
         icon: <Brain className="h-3.5 w-3.5" />,
-        bgClass: 'bg-sky-500/10 border-sky-500/25',
-        textClass: 'text-sky-700 dark:text-sky-400',
+        bgClass: 'bg-muted border-border',
+        textClass: 'text-orange-700 dark:text-signal-secondary',
       };
     case 'PLAN_REVISED':
       return {
         icon: <RefreshCw className="h-3.5 w-3.5" />,
-        bgClass: 'bg-sky-500/10 border-sky-500/25',
-        textClass: 'text-sky-700 dark:text-sky-400',
+        bgClass: 'bg-muted border-border',
+        textClass: 'text-orange-700 dark:text-signal-secondary',
       };
     case 'PLAN_APPROVED':
       return {
@@ -86,8 +86,8 @@ function getEventIcon(eventType: string): { icon: ReactNode; bgClass: string; te
     case 'WORKSPACE_CREATED':
       return {
         icon: <FolderGit2 className="h-3.5 w-3.5" />,
-        bgClass: 'bg-sky-500/10 border-sky-500/20',
-        textClass: 'text-sky-700 dark:text-sky-400',
+        bgClass: 'bg-muted border-border',
+        textClass: 'text-orange-700 dark:text-signal-secondary',
       };
     case 'WORKSPACE_CREATION_FAILED':
       return {
@@ -98,22 +98,22 @@ function getEventIcon(eventType: string): { icon: ReactNode; bgClass: string; te
     case 'BASE_REVISION_VERIFIED':
       return {
         icon: <GitCommit className="h-3.5 w-3.5" />,
-        bgClass: 'bg-sky-500/10 border-sky-500/20',
-        textClass: 'text-sky-700 dark:text-sky-400',
+        bgClass: 'bg-muted border-border',
+        textClass: 'text-orange-700 dark:text-signal-secondary',
       };
     case 'BRANCH_SETUP':
       return {
         icon: <GitBranch className="h-3.5 w-3.5" />,
-        bgClass: 'bg-sky-500/10 border-sky-500/20',
-        textClass: 'text-sky-700 dark:text-sky-400',
+        bgClass: 'bg-muted border-border',
+        textClass: 'text-orange-700 dark:text-signal-secondary',
       };
     case 'EXECUTION_STARTED':
     case 'EXECUTING':
     case 'CODE_MODIFICATION':
       return {
         icon: <Play className="h-3.5 w-3.5" />,
-        bgClass: 'bg-blue-500/10 border-blue-500/20',
-        textClass: 'text-blue-700 dark:text-blue-400',
+        bgClass: 'bg-muted border-border',
+        textClass: 'text-orange-700 dark:text-signal-secondary',
       };
     case 'EXECUTION_PAUSED':
       return {
@@ -124,8 +124,8 @@ function getEventIcon(eventType: string): { icon: ReactNode; bgClass: string; te
     case 'EXECUTION_RESUMED':
       return {
         icon: <Play className="h-3.5 w-3.5" />,
-        bgClass: 'bg-blue-500/10 border-blue-500/20',
-        textClass: 'text-blue-700 dark:text-blue-400',
+        bgClass: 'bg-muted border-border',
+        textClass: 'text-orange-700 dark:text-signal-secondary',
       };
     case 'EXECUTION_STOPPED':
       return {
@@ -204,8 +204,8 @@ function getEventIcon(eventType: string): { icon: ReactNode; bgClass: string; te
     case 'DIFF_VALIDATED':
       return {
         icon: <GitCommit className="h-3.5 w-3.5" />,
-        bgClass: 'bg-teal-500/10 border-teal-500/20',
-        textClass: 'text-teal-700 dark:text-teal-400',
+        bgClass: 'bg-muted border-border',
+        textClass: 'text-orange-700 dark:text-signal-secondary',
       };
     case 'DIFF_VALIDATION_FAILED':
       return {
@@ -222,15 +222,15 @@ function getEventIcon(eventType: string): { icon: ReactNode; bgClass: string; te
     case 'BRANCH_PUSHED':
       return {
         icon: <GitBranch className="h-3.5 w-3.5" />,
-        bgClass: 'bg-cyan-500/10 border-cyan-500/20',
-        textClass: 'text-cyan-700 dark:text-cyan-400',
+        bgClass: 'bg-muted border-border',
+        textClass: 'text-orange-700 dark:text-signal-secondary',
       };
     case 'VERIFYING':
     case 'VERIFICATION_STARTED':
       return {
         icon: <ShieldCheck className="h-3.5 w-3.5" />,
-        bgClass: 'bg-teal-500/10 border-teal-500/25',
-        textClass: 'text-teal-700 dark:text-teal-400',
+        bgClass: 'bg-muted border-border',
+        textClass: 'text-orange-700 dark:text-signal-secondary',
       };
     case 'VERIFICATION_COMPLETED':
     case 'VERIFICATION_PASSED':
@@ -254,14 +254,14 @@ function getEventIcon(eventType: string): { icon: ReactNode; bgClass: string; te
     case 'READY_FOR_PUBLICATION':
       return {
         icon: <Send className="h-3.5 w-3.5" />,
-        bgClass: 'bg-lime-500/10 border-lime-500/20',
-        textClass: 'text-lime-700 dark:text-lime-400',
+        bgClass: 'bg-emerald-500/10 border-emerald-500/20',
+        textClass: 'text-emerald-700 dark:text-emerald-400',
       };
     case 'PUBLISHING':
       return {
         icon: <UploadCloud className="h-3.5 w-3.5" />,
-        bgClass: 'bg-teal-500/10 border-teal-500/20',
-        textClass: 'text-teal-700 dark:text-teal-400',
+        bgClass: 'bg-muted border-border',
+        textClass: 'text-orange-700 dark:text-signal-secondary',
       };
     case 'DRAFT_PR_CREATED':
     case 'DRAFT_PR_PUBLISHED':
@@ -314,8 +314,8 @@ function getEventIcon(eventType: string): { icon: ReactNode; bgClass: string; te
     case 'CODE_MODIFIED':
       return {
         icon: <Play className="h-3.5 w-3.5" />,
-        bgClass: 'bg-blue-500/10 border-blue-500/20',
-        textClass: 'text-blue-700 dark:text-blue-400',
+        bgClass: 'bg-muted border-border',
+        textClass: 'text-orange-700 dark:text-signal-secondary',
       };
     case 'COMMAND_EXECUTED':
       return {
@@ -327,8 +327,8 @@ function getEventIcon(eventType: string): { icon: ReactNode; bgClass: string; te
     case 'ORPHANED_WORKSPACES_CLEANED':
       return {
         icon: <FolderGit2 className="h-3.5 w-3.5" />,
-        bgClass: 'bg-sky-500/10 border-sky-500/20',
-        textClass: 'text-sky-700 dark:text-sky-400',
+        bgClass: 'bg-muted border-border',
+        textClass: 'text-muted-foreground',
       };
     default:
       return {
@@ -356,16 +356,16 @@ export function ExecutionTimeline({ taskId, events: passedEvents, className }: E
   return (
     <div
       className={cn(
-        'rounded-lg border border-border bg-card p-5 shadow-xs space-y-4',
+        'ci-card-surface p-5 space-y-4',
         className
       )}
     >
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/80 pb-3">
         <h3 className="text-base font-semibold text-foreground flex items-center gap-2">
-          <Activity className="h-4 w-4 text-primary shrink-0" />
+          <Activity className="h-4 w-4 text-muted-foreground shrink-0" aria-hidden="true" />
           Lifecycle & Event Timeline
         </h3>
-        <span className="text-xs font-mono text-muted-foreground">
+        <span className="text-xs font-mono text-muted-foreground tabular-nums">
           {isError ? 'Error' : `${events.length} event(s)`}
         </span>
       </div>
@@ -413,12 +413,12 @@ export function ExecutionTimeline({ taskId, events: passedEvents, className }: E
                 </div>
 
                 {/* Event card */}
-                <div className="rounded-md border border-border/80 bg-background/50 p-3 text-xs space-y-1.5 hover:border-border transition-colors">
+                <div className="rounded-md border border-border bg-muted/20 p-3 text-xs space-y-1.5 hover:border-border transition-colors">
                   <div className="flex flex-wrap items-center justify-between gap-1">
                     <span className="font-mono font-semibold text-foreground text-[11px]">
                       {evt.event_type.replace(/_/g, ' ')}
                     </span>
-                    <span className="text-[10px] text-muted-foreground font-mono">
+                    <span className="text-[10px] text-muted-foreground font-mono tabular-nums">
                       {formatDate(evt.created_at)}
                     </span>
                   </div>

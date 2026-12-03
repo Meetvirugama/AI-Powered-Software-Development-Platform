@@ -21,6 +21,10 @@ import {
 import { createGitHubIssue } from '../../services/tasks';
 import type { IssueImportResponse } from '../../types/task';
 import type { SourceReference } from '../../types/analysis';
+import { SafeExternalLink } from '../shared/SafeExternalLink';
+import { useShake } from '../../hooks/useShake';
+import { cn } from '../../lib/utils';
+import { Button } from '../ui/Button';
 
 export interface FindingForIssue {
   id: string;
@@ -117,6 +121,7 @@ function CreateIssueModalBody({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [createdResult, setCreatedResult] = useState<IssueImportResponse | null>(null);
+  const { shakeClassName, triggerShake } = useShake();
 
   useEffect(() => {
     if (!isOpen) return;
@@ -140,6 +145,7 @@ function CreateIssueModalBody({
     const cleanTitle = title.trim() || defaultTitle;
     if (cleanTitle.length < 3) {
       setErrorMessage('Issue title must be at least 3 characters.');
+      triggerShake();
       return;
     }
 
@@ -168,6 +174,7 @@ function CreateIssueModalBody({
       setErrorMessage(
         err?.message || 'Failed to create GitHub issue from finding.'
       );
+      triggerShake();
     } finally {
       setIsSubmitting(false);
     }
@@ -182,14 +189,14 @@ function CreateIssueModalBody({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-2xl rounded-xl border border-border bg-card shadow-2xl overflow-hidden flex flex-col max-h-[85vh]"
+        className="ci-stage-enter w-full max-w-2xl rounded-lg border border-border bg-card shadow-lg overflow-hidden flex flex-col max-h-[85dvh]"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
         <div className="px-5 py-3.5 border-b border-border flex items-center justify-between bg-muted/20">
           <div className="flex items-center gap-2">
-            <div className="h-7 w-7 rounded-lg bg-primary/15 border border-primary/30 flex items-center justify-center text-primary">
-              <PlusCircle className="h-4 w-4" />
+            <div className="h-7 w-7 rounded-md bg-muted border border-border flex items-center justify-center text-foreground">
+              <PlusCircle className="h-4 w-4" aria-hidden="true" />
             </div>
             <div>
               <h3 className="text-sm font-semibold text-foreground">
@@ -236,7 +243,7 @@ function CreateIssueModalBody({
 
             <div className="flex items-center justify-between gap-3 pt-2">
               {publishedToGitHub && createdResult.issue?.html_url && (
-                <a
+                <SafeExternalLink
                   href={createdResult.issue.html_url}
                   target="_blank"
                   rel="noopener noreferrer"
@@ -244,7 +251,7 @@ function CreateIssueModalBody({
                 >
                   <span>View Issue #{createdResult.issue.issue_number} on GitHub</span>
                   <ExternalLink className="h-3.5 w-3.5" />
-                </a>
+                </SafeExternalLink>
               )}
 
               <div className="flex items-center gap-2">
@@ -255,27 +262,33 @@ function CreateIssueModalBody({
                 >
                   Done
                 </button>
-                <button
+                <Button
                   type="button"
+                  variant="cta"
+                  size="sm"
                   onClick={() => {
                     onClose();
                     navigate(
                       `/app/repositories/${repositoryId}/tasks?taskId=${createdResult.task_id}`
                     );
                   }}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-primary text-primary-foreground text-xs font-semibold hover:bg-primary/90"
                 >
-                  <GitPullRequestDraft className="h-3.5 w-3.5" />
+                  <GitPullRequestDraft className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>Open in Task Planner Studio</span>
-                </button>
+                </Button>
               </div>
             </div>
           </div>
         ) : (
           <form onSubmit={handleSubmit} className="p-5 space-y-4 overflow-y-auto">
             {errorMessage && (
-              <div className="rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-xs text-destructive flex items-start gap-2">
-                <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+              <div
+                className={cn(
+                  'rounded-md border border-destructive/40 border-l-[3px] border-l-destructive bg-destructive/10 p-3 text-xs text-destructive flex items-start gap-2',
+                  shakeClassName
+                )}
+              >
+                <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
                 <span>{errorMessage}</span>
               </div>
             )}
@@ -290,13 +303,16 @@ function CreateIssueModalBody({
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
                 required
-                className="w-full px-3 py-2 text-xs rounded-lg border border-border bg-background text-foreground focus:outline-none focus:border-primary font-mono"
+                className={cn(
+                  'w-full px-3 py-2 text-base sm:text-xs rounded-md border bg-background text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring font-mono',
+                  errorMessage ? cn('border-destructive', shakeClassName) : 'border-border'
+                )}
               />
             </div>
 
             <div className="space-y-1.5">
               <label htmlFor="create-issue-labels" className="text-xs font-semibold text-foreground flex items-center gap-1.5">
-                <Tag className="h-3.5 w-3.5 text-primary" />
+                <Tag className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
                 <span>Labels (comma-separated)</span>
               </label>
               <input
@@ -304,7 +320,7 @@ function CreateIssueModalBody({
                 type="text"
                 value={labelsInput}
                 onChange={(e) => setLabelsInput(e.target.value)}
-                className="w-full px-3 py-1.5 text-xs rounded-lg border border-border bg-background text-foreground focus:outline-none focus:border-primary font-mono"
+                className="w-full px-3 py-1.5 text-base sm:text-xs rounded-md border border-border bg-background text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring font-mono"
               />
             </div>
 
@@ -317,35 +333,37 @@ function CreateIssueModalBody({
                 rows={9}
                 value={body}
                 onChange={(e) => setBody(e.target.value)}
-                className="w-full px-3 py-2 text-xs rounded-lg border border-border bg-background text-foreground focus:outline-none focus:border-primary font-mono leading-relaxed"
+                className="w-full px-3 py-2 text-base sm:text-xs rounded-md border border-border bg-background text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring font-mono leading-relaxed"
               />
             </div>
 
-            <div className="flex items-center justify-end gap-2 pt-2 border-t border-border">
-              <button
+            <div className="flex items-center justify-end gap-2 pt-3 border-t border-border/80">
+              <Button
                 type="button"
+                variant="secondary"
+                size="sm"
                 onClick={onClose}
-                className="px-3 py-1.5 rounded-lg border border-border bg-background text-xs font-medium text-muted-foreground hover:text-foreground"
               >
                 Cancel
-              </button>
-              <button
+              </Button>
+              <Button
                 type="submit"
+                variant="cta"
+                size="sm"
                 disabled={isSubmitting}
-                className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-primary text-primary-foreground text-xs font-semibold hover:bg-primary/90 disabled:opacity-50"
               >
                 {isSubmitting ? (
                   <>
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
                     <span>Creating Issue & Task…</span>
                   </>
                 ) : (
                   <>
-                    <Sparkles className="h-3.5 w-3.5" />
+                    <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
                     <span>Create Issue & Task</span>
                   </>
                 )}
-              </button>
+              </Button>
             </div>
           </form>
         )}

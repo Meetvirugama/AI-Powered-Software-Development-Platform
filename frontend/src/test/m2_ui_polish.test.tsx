@@ -13,6 +13,7 @@ import { CodeChangesPanel } from '../components/tasks/CodeChangesPanel';
 import { RepairBudgetTracker } from '../components/tasks/RepairBudgetTracker';
 import { PublicationPanel } from '../components/tasks/PublicationPanel';
 import { TaskStatus } from '../types/task';
+import { useAuthStore } from '../stores/useAuthStore';
 
 function createTestQueryClient() {
   return new QueryClient({
@@ -396,6 +397,10 @@ describe('M2 UI/UX Polish & Accessibility Verification', () => {
           HttpResponse.json({ message: 'Handshake timeout' }, { status: 503 })
         )
       );
+      // Pinging the dispatcher is admin-only (SEC-02).
+      useAuthStore.getState().setUser({
+        id: 'admin-1', login: 'admin', name: null, email: null, avatar_url: null, role: 'admin',
+      });
 
       render(<ToolsIntegrationsAdminPage />);
 

@@ -14,6 +14,8 @@ import { TestGenerationView } from '../components/explorer/TestGenerationView';
 import { AnalysisHistoryDrawer } from '../components/explorer/AnalysisHistoryDrawer';
 import { StudioLayout } from '../components/studios/StudioLayout';
 import { ErrorMessage } from '../components/shared/ErrorMessage';
+import { Button } from '../components/ui/Button';
+import { Badge } from '../components/ui/Badge';
 import { checkProposedTestPath } from '../lib/testPath';
 import type {
   SourceReference,
@@ -118,13 +120,13 @@ export function RepositoryTestStudio() {
       historyTitle="View test generation history"
       extraControls={
         <div className="flex items-center gap-2">
-          <div className="inline-flex items-center rounded-lg border border-border bg-muted/40 p-0.5 text-xs">
+          <div className="inline-flex items-center rounded-md border border-border bg-muted/40 p-0.5 text-xs">
             <button
               type="button"
               onClick={() => setGenerationMode('targeted')}
-              className={`px-2 py-1 rounded-md transition-colors ${
+              className={`px-2 py-1 rounded-sm transition-colors cursor-pointer ${
                 generationMode === 'targeted'
-                  ? 'bg-background text-foreground shadow-xs font-medium'
+                  ? 'bg-background text-foreground font-semibold'
                   : 'text-muted-foreground hover:text-foreground'
               }`}
             >
@@ -133,9 +135,9 @@ export function RepositoryTestStudio() {
             <button
               type="button"
               onClick={() => setGenerationMode('full_repository')}
-              className={`px-2 py-1 rounded-md transition-colors ${
+              className={`px-2 py-1 rounded-sm transition-colors cursor-pointer ${
                 generationMode === 'full_repository'
-                  ? 'bg-background text-foreground shadow-xs font-medium'
+                  ? 'bg-background text-foreground font-semibold'
                   : 'text-muted-foreground hover:text-foreground'
               }`}
             >
@@ -144,9 +146,9 @@ export function RepositoryTestStudio() {
             <button
               type="button"
               onClick={() => setGenerationMode('change_based')}
-              className={`px-2 py-1 rounded-md transition-colors ${
+              className={`px-2 py-1 rounded-sm transition-colors cursor-pointer ${
                 generationMode === 'change_based'
-                  ? 'bg-background text-foreground shadow-xs font-medium'
+                  ? 'bg-background text-foreground font-semibold'
                   : 'text-muted-foreground hover:text-foreground'
               }`}
             >
@@ -154,36 +156,38 @@ export function RepositoryTestStudio() {
             </button>
           </div>
           {testResult?.result?.quality_report?.quality_score !== undefined && (
-            <div className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border border-emerald-500/25 text-[11px] font-mono">
-              <span>Score: {testResult.result.quality_report.quality_score}/100</span>
-            </div>
+            <Badge tone="success" className="hidden sm:inline-flex tabular-nums">
+              Score: {testResult.result.quality_report.quality_score}/100
+            </Badge>
           )}
           {(testResult?.result?.detected_framework || testResult?.result?.framework) && (
-            <div className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-primary/10 text-primary border border-primary/20 text-[11px] font-mono">
-              <Terminal className="h-3 w-3" />
+            <Badge tone="neutral" className="hidden sm:inline-flex">
+              <Terminal className="h-3 w-3" aria-hidden="true" />
               <span>{testResult.result.detected_framework ?? testResult.result.framework}</span>
-            </div>
+            </Badge>
           )}
         </div>
       }
       actionButton={
-        <button
+        <Button
+          type="button"
+          variant="cta"
+          size="sm"
           onClick={handleRunGenerate}
           disabled={!selectedFile || testMutation.isPending}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-medium transition-colors shadow-xs disabled:opacity-50"
         >
           {testMutation.isPending ? (
             <>
-              <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+              <RefreshCw className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
               <span>Generating...</span>
             </>
           ) : (
             <>
-              <FlaskConical className="h-3.5 w-3.5" />
+              <FlaskConical className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Generate Tests</span>
             </>
           )}
-        </button>
+        </Button>
       }
       sourcePanel={
         selectedFile ? (
@@ -212,13 +216,13 @@ export function RepositoryTestStudio() {
         <div className="flex-1 min-w-0 h-full flex flex-col min-h-0 overflow-y-auto bg-card/30 p-4 lg:p-6">
           {testMutation.isPending ? (
             <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-3">
-              <div className="h-12 w-12 rounded-full bg-primary/10 border border-primary/20 flex items-center justify-center text-primary animate-pulse">
-                <FlaskConical className="h-6 w-6 animate-spin" />
+              <div className="h-11 w-11 rounded-lg bg-signal-secondary/70 dark:bg-muted border border-signal/30 flex items-center justify-center text-signal dark:text-signal-secondary">
+                <FlaskConical className="h-5 w-5 animate-spin" aria-hidden="true" />
               </div>
               <h3 className="text-sm font-semibold text-foreground" aria-live="polite">
                 {testMutation.stageMessage || 'Generating framework-aware test suite...'}
               </h3>
-              <p className="text-xs text-muted-foreground max-w-sm">
+              <p className="text-xs text-muted-foreground max-w-sm leading-relaxed">
                 Synthesizing happy path, boundary condition, and exception test cases with syntax validation.
               </p>
             </div>
@@ -239,25 +243,27 @@ export function RepositoryTestStudio() {
             </div>
           ) : (
             <div className="flex-1 flex flex-col items-center justify-center p-8 text-center max-w-md mx-auto space-y-4">
-              <div className="h-12 w-12 rounded-2xl bg-primary/10 border border-primary/20 flex items-center justify-center text-primary shadow-xs">
-                <FlaskConical className="h-6 w-6" />
+              <div className="h-11 w-11 rounded-lg bg-muted border border-border flex items-center justify-center text-foreground">
+                <FlaskConical className="h-5 w-5" aria-hidden="true" />
               </div>
               <div>
                 <h3 className="text-base font-semibold text-foreground tracking-tight">Test Generation Studio</h3>
                 <p className="text-xs text-muted-foreground mt-1.5 leading-relaxed">
-                  Generate comprehensive unit and integration test suites adhering to project conventions (pytest, unittest, vitest, or jest) with automated syntax validation.
+                  Generate unit and integration test suites adhering to project conventions (pytest, unittest, vitest, or jest) with automated syntax validation.
                 </p>
               </div>
 
               <div className="w-full pt-2">
-                <button
+                <Button
+                  type="button"
+                  variant="cta"
                   onClick={handleRunGenerate}
                   disabled={!selectedFile}
-                  className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-medium rounded-md bg-primary hover:bg-primary/90 text-primary-foreground transition-colors shadow-xs"
+                  className="w-full"
                 >
-                  <FlaskConical className="h-3.5 w-3.5" />
+                  <FlaskConical className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>Generate Tests for Current File ({selectedFile?.path.split('/').pop() ?? 'None'})</span>
-                </button>
+                </Button>
               </div>
             </div>
           )}

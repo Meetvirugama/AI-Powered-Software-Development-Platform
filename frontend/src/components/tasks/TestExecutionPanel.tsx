@@ -185,13 +185,13 @@ export function TestExecutionPanel({
     <div
       data-testid="test-execution-panel"
       className={cn(
-        'rounded-lg border border-border bg-card p-5 shadow-xs space-y-4',
+        'ci-card-surface p-5 space-y-4',
         className
       )}
     >
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/80 pb-3">
         <div className="flex items-center gap-2">
-          <TestTube2 className="h-4 w-4 text-primary shrink-0" />
+          <TestTube2 className="h-4 w-4 text-muted-foreground shrink-0" aria-hidden="true" />
           <h3 className="text-base font-semibold text-foreground">Test Execution Telemetry</h3>
         </div>
 
@@ -200,10 +200,10 @@ export function TestExecutionPanel({
           onClick={() => refetch()}
           disabled={isFetching || isLoading}
           aria-label="Refresh test results"
-          className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground p-1 rounded hover:bg-accent transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground p-1.5 rounded-md hover:bg-accent transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           title="Refresh test results"
         >
-          <RefreshCw className={cn('h-3.5 w-3.5', (isFetching || isLoading) && 'animate-spin')} />
+          <RefreshCw className={cn('h-3.5 w-3.5', (isFetching || isLoading) && 'animate-spin')} aria-hidden="true" />
         </button>
       </div>
 
@@ -217,8 +217,8 @@ export function TestExecutionPanel({
           <ErrorMessage error={error} message="Failed to load test telemetry." />
         </div>
       ) : runs.length === 0 ? (
-        <div className="p-6 text-center border border-dashed border-border rounded-md bg-background/50 space-y-2">
-          <TestTube2 className="h-7 w-7 mx-auto text-muted-foreground/60" />
+        <div className="p-6 text-center border border-dashed border-border rounded-md bg-muted/20 space-y-2">
+          <TestTube2 className="h-7 w-7 mx-auto text-muted-foreground/60" aria-hidden="true" />
           <p className="text-xs font-medium text-foreground">No Tests Executed Yet</p>
           <p className="text-xs text-muted-foreground max-w-md mx-auto">
             Test telemetry will appear after the workspace execution phase runs repository test commands.
@@ -239,7 +239,7 @@ export function TestExecutionPanel({
               <div
                 key={run.attempt ?? idx}
                 data-testid={`test-run-attempt-${run.attempt ?? idx + 1}`}
-                className="rounded-md border border-border/80 bg-background/50 overflow-hidden"
+                className="rounded-md border border-border bg-muted/15 overflow-hidden"
               >
                 {/* Run Header */}
                 <button

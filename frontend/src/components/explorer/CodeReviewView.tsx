@@ -167,7 +167,7 @@ const SOURCE_TYPE_CONFIG: Record<
   STATIC: {
     label: 'Static Check',
     icon: Cpu,
-    className: 'bg-sky-500/10 text-sky-400 border-sky-500/30',
+    className: 'bg-signal-secondary/70 dark:bg-muted text-orange-800 dark:text-signal-secondary border-signal/30',
     description: 'Deterministic static rule or secret scanner',
   },
   AI: {
@@ -179,13 +179,13 @@ const SOURCE_TYPE_CONFIG: Record<
   COMBINED: {
     label: 'Static + AI',
     icon: ShieldAlert,
-    className: 'bg-teal-500/10 text-teal-700 dark:text-teal-400 border-teal-500/25 font-semibold',
+    className: 'bg-accent text-foreground border-border font-semibold',
     description: 'Corroborated by both static rules and AI validation',
   },
   HYBRID: {
     label: 'Hybrid',
     icon: ShieldAlert,
-    className: 'bg-teal-500/10 text-teal-700 dark:text-teal-400 border-teal-500/25',
+    className: 'bg-accent text-foreground border-border',
     description: 'Static candidate investigated and confirmed by AI validation',
   },
 };
@@ -199,7 +199,7 @@ const CATEGORY_NAMES: Record<ReviewCategory, string> = {
 };
 
 const CATEGORY_COLORS: Record<ReviewCategory, string> = {
-  correctness: 'text-sky-700 dark:text-sky-400 bg-sky-500/10 border-sky-500/25',
+  correctness: 'text-orange-800 dark:text-signal-secondary bg-signal-secondary/70 dark:bg-muted border-signal/30',
   security: 'text-rose-700 dark:text-rose-400 bg-rose-500/10 border-rose-500/25',
   performance: 'text-amber-700 dark:text-amber-400 bg-amber-500/10 border-amber-500/25',
   reliability: 'text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 border-emerald-500/25',
@@ -212,15 +212,15 @@ const LIFECYCLE_CONFIG: Record<
 > = {
   NEW: {
     label: 'New Finding',
-    badgeClass: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30',
+    badgeClass: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border-emerald-500/30',
   },
   ACTIVE: {
     label: 'Active',
-    badgeClass: 'bg-blue-500/15 text-blue-400 border-blue-500/30',
+    badgeClass: 'bg-signal-secondary/70 dark:bg-muted text-orange-800 dark:text-signal-secondary border-signal/30',
   },
   FIXED: {
     label: 'Fixed in Commit',
-    badgeClass: 'bg-teal-500/15 text-teal-300 border-teal-500/30 font-semibold',
+    badgeClass: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30 font-semibold',
   },
   REOPENED: {
     label: 'Reopened',
@@ -1025,11 +1025,11 @@ export function ReviewHistoryDrawer({
   }
 
   return (
-    <div className="rounded-xl border border-border/80 bg-background/95 p-4 space-y-3 shadow-md animate-in fade-in">
-      <div className="flex items-center justify-between border-b border-border/50 pb-2">
+    <div className="ci-card-surface p-4 space-y-3">
+      <div className="flex items-center justify-between border-b border-border/80 pb-2">
         <div className="flex items-center gap-2">
-          <History className="h-4 w-4 text-primary" />
-          <h4 className="text-xs font-bold uppercase tracking-wider text-foreground">
+          <History className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
+          <h4 className="text-[11px] font-mono font-semibold uppercase tracking-[0.06em] text-muted-foreground">
             Review History & Past Runs
           </h4>
         </div>
@@ -1168,11 +1168,11 @@ const ReviewFindingCard = memo(function ReviewFindingCard({
     <div
       key={finding.id}
       className={cn(
-        'rounded-xl border bg-card/60 transition-all overflow-hidden border-l-4',
+        'rounded-lg border bg-card/70 transition-colors overflow-hidden border-l-[3px]',
         sevMeta.borderClass,
         isCited
-          ? 'border-cyan-500/60 ring-2 ring-cyan-500/20 shadow-md'
-          : 'border-border/80 hover:border-border'
+          ? 'border-signal ring-1 ring-signal/30'
+          : 'border-border hover:border-foreground/25'
       )}
     >
       {/* Finding Header (Click to expand/collapse) */}
@@ -1417,10 +1417,10 @@ const ReviewFindingCard = memo(function ReviewFindingCard({
                 onClick={() => handleFeedback(finding.id, 'already_fixed')}
                 disabled={feedback?.submitting}
                 className={cn(
-                  'inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-mono border transition-colors',
+                  'inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-mono border transition-colors cursor-pointer',
                   feedback?.type === 'already_fixed'
-                    ? 'bg-sky-500/20 text-sky-300 border-sky-500/50 font-bold'
-                    : 'border-border/60 text-muted-foreground hover:bg-sky-500/10 hover:text-sky-400'
+                    ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/40 font-semibold'
+                    : 'border-border text-muted-foreground hover:bg-accent hover:text-foreground'
                 )}
                 title="Mark finding as already fixed"
               >

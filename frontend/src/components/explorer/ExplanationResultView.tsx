@@ -221,18 +221,18 @@ export function ExplanationResultView({
       {/* -------------------------------------------------------------- */}
       {/* Confidence Header & Grounding Status                           */}
       {/* -------------------------------------------------------------- */}
-      <div className="flex items-center justify-between gap-2 p-2.5 rounded-lg border border-border/70 bg-background/60 shadow-xs">
-        <span className="text-[11px] font-mono text-muted-foreground uppercase tracking-wider">
+      <div className="flex items-center justify-between gap-2 p-2.5 rounded-md border border-border bg-muted/20">
+        <span className="text-[11px] font-mono text-muted-foreground uppercase tracking-[0.06em]">
           Grounding Confidence:
         </span>
         <div
           className={cn(
-            'inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-medium border font-mono',
+            'inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-medium border font-mono',
             confidence === 'high'
-              ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30'
+              ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/30'
               : confidence === 'medium'
-              ? 'bg-blue-500/10 text-blue-400 border-blue-500/30'
-              : 'bg-amber-500/10 text-amber-400 border-amber-500/30'
+              ? 'bg-signal-secondary/70 dark:bg-muted text-orange-800 dark:text-signal-secondary border-signal/30'
+              : 'bg-amber-500/10 text-amber-700 dark:text-amber-400 border-amber-500/30'
           )}
         >
           {confidence === 'high' ? (
@@ -322,7 +322,7 @@ export function ExplanationResultView({
               </span>
             )}
             {expanded_callees && expanded_callees.length > 0 && (
-              <span className="font-mono text-sky-700 dark:text-sky-400 bg-sky-500/10 px-1.5 py-0.5 rounded border border-sky-500/25">
+              <span className="font-mono text-orange-700 dark:text-signal-secondary bg-signal-secondary/50 dark:bg-muted px-1.5 py-0.5 rounded border border-signal/25">
                 Callees: {expanded_callees.join(', ')}
               </span>
             )}
@@ -631,7 +631,7 @@ export function ExplanationResultView({
                   {execution_flow.map((flowStep, idx) => (
                     <div key={idx} className="flex flex-col items-center">
                       <div className="w-full flex items-center gap-2 p-2 rounded-lg bg-muted/30 border border-border/60 font-mono text-[11px] text-foreground">
-                        <span className="h-4 w-4 rounded-full bg-blue-500/20 text-blue-400 flex items-center justify-center text-[10px] font-bold shrink-0">
+                        <span className="h-4 w-4 rounded bg-muted border border-border text-foreground flex items-center justify-center text-[10px] font-bold shrink-0 tabular-nums">
                           {idx + 1}
                         </span>
                         <span className="truncate">{flowStep}</span>

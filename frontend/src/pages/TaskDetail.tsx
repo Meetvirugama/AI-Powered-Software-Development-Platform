@@ -44,10 +44,15 @@ import { PublicationPanel } from '../components/tasks/PublicationPanel';
 import { ToolApprovalModal } from '../components/tasks/ToolApprovalModal';
 import { SecurityAlertBanner } from '../components/tasks/SecurityAlertBanner';
 import { RecoveryPanel } from '../components/tasks/RecoveryPanel';
+import { TaskPipelineRail } from '../components/tasks/TaskPipelineRail';
 import { LoadingSpinner } from '../components/shared/LoadingSpinner';
 import { TaskDetailSkeleton } from '../components/shared/Skeletons';
 import { ErrorMessage } from '../components/shared/ErrorMessage';
+import { Button } from '../components/ui/Button';
+import { Badge } from '../components/ui/Badge';
+import { toast } from '../lib/toast';
 import { cn } from '../lib/utils';
+import { SafeExternalLink } from '../components/shared/SafeExternalLink';
 
 function formatDate(dateStr: string): string {
   try {
@@ -119,6 +124,7 @@ export function TaskDetail() {
     if (task?.task_id) {
       // Invalidate unified detail key prefix to trigger refetch of task details and all child telemetry queries
       queryClient.invalidateQueries({ queryKey: taskKeys.detail(task.task_id) });
+      toast.info('Refreshing task state');
     } else {
       refetch();
     }
@@ -130,6 +136,7 @@ export function TaskDetail() {
     setCancelError(null);
     try {
       await executeMutation.mutateAsync({});
+      toast.success('Execution started in isolated workspace');
     } catch (err) {
       setExecutionError(err as ApiError);
     }
@@ -141,6 +148,7 @@ export function TaskDetail() {
     setCancelError(null);
     try {
       await cancelMutation.mutateAsync();
+      toast.info('Task cancelled');
     } catch (err) {
       setCancelError(err as ApiError);
     }
@@ -187,128 +195,150 @@ export function TaskDetail() {
     );
   }
 
+  const hasTests =
+    task.repair_attempts_used > 0 ||
+    new Set<TaskStatus>([
+      TaskStatus.TESTING,
+      TaskStatus.REPAIRING,
+      TaskStatus.VERIFYING,
+      TaskStatus.READY_FOR_PUBLICATION,
+      TaskStatus.PUBLISHING,
+      TaskStatus.DRAFT_PR_CREATED,
+    ]).has(task.status);
+
+  const testsPassed = new Set<TaskStatus>([
+    TaskStatus.VERIFYING,
+    TaskStatus.READY_FOR_PUBLICATION,
+    TaskStatus.PUBLISHING,
+    TaskStatus.DRAFT_PR_CREATED,
+  ]).has(task.status);
+
   return (
-    <div className="flex flex-col h-full min-h-0 min-w-0 overflow-y-auto space-y-8 max-w-6xl mx-auto w-full pb-12">
+    <div className="flex flex-col h-full min-h-0 min-w-0 overflow-y-auto space-y-6 max-w-6xl mx-auto w-full pb-12">
       {/* ------------------------------------------------------------------ */}
-      {/* 1. Header & Navigation                                              */}
+      {/* 1. Header & Control Surface                                         */}
       {/* ------------------------------------------------------------------ */}
       <div className="space-y-4">
-        <div className="flex items-center justify-between gap-4 mb-2">
+        <div className="flex items-center justify-between gap-4">
           <Link
             to="/app/tasks"
-            className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground hover:text-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded"
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground hover:text-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded min-h-[36px]"
           >
-            <ChevronLeft className="h-3.5 w-3.5" />
+            <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Back to Tasks</span>
           </Link>
 
-          <button
+          <Button
             type="button"
+            variant="secondary"
+            size="sm"
             onClick={handleManualRefresh}
             disabled={isFetching}
-            className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground p-1 rounded hover:bg-accent transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             title="Refresh task"
           >
-            <RefreshCw className={cn('h-3.5 w-3.5', isFetching && 'animate-spin')} />
+            <RefreshCw className={cn('h-3.5 w-3.5', isFetching && 'animate-spin')} aria-hidden="true" />
             <span className="hidden sm:inline">Refresh</span>
-          </button>
+          </Button>
         </div>
 
-        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
-          <div className="space-y-1.5 min-w-0">
-            <div className="flex items-center gap-2.5 flex-wrap">
-              <span className="font-mono text-xs text-muted-foreground bg-muted px-2 py-0.5 rounded border border-border">
-                {task.task_id}
-              </span>
-              <TaskStatusBadge status={task.status} size="md" />
+        <div className="ci-card-surface p-5 sm:p-6 space-y-4">
+          <div className="flex flex-col lg:flex-row lg:items-start lg:justify-between gap-4">
+            <div className="space-y-2 min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="font-mono text-xs text-muted-foreground bg-muted px-2 py-0.5 rounded border border-border">
+                  {task.task_id}
+                </span>
+                <TaskStatusBadge status={task.status} size="md" />
 
-              {task.source?.issue_url && (
-                <a
-                  href={task.source.issue_url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 text-xs text-primary hover:underline bg-primary/10 border border-primary/20 px-2 py-0.5 rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                >
-                  <span>Issue #{task.source.issue_number}</span>
-                  <ExternalLink className="h-3 w-3" />
-                </a>
-              )}
+                {task.source?.issue_url && (
+                  <SafeExternalLink
+                    href={task.source.issue_url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-xs font-mono text-foreground hover:text-orange-700 dark:hover:text-signal-secondary bg-muted/60 border border-border px-2 py-0.5 rounded transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    <span>Issue #{task.source.issue_number}</span>
+                    <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                  </SafeExternalLink>
+                )}
+              </div>
+
+              <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-foreground break-words max-w-[65ch]">
+                {task.title}
+              </h1>
+
+              <p className="text-xs text-muted-foreground flex items-center gap-3 flex-wrap pt-0.5">
+                <span className="inline-flex items-center gap-1.5 font-mono text-foreground/90">
+                  <FolderGit2 className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
+                  {task.repository_id}
+                </span>
+
+                <span aria-hidden="true">·</span>
+
+                <span className="inline-flex items-center gap-1.5 tabular-nums">
+                  <Clock className="h-3.5 w-3.5 text-muted-foreground/75" aria-hidden="true" />
+                  Created {formatDate(task.created_at)}
+                </span>
+
+                {task.repair_attempts_used > 0 && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="inline-flex items-center gap-1 text-amber-700 dark:text-amber-400 font-mono tabular-nums">
+                      <Wrench className="h-3 w-3" aria-hidden="true" />
+                      Repair attempts: {task.repair_attempts_used}/{task.repair_attempts_max}
+                    </span>
+                  </>
+                )}
+              </p>
             </div>
 
-            <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-foreground break-words">
-              {task.title}
-            </h1>
-
-            <p className="text-xs text-muted-foreground flex items-center gap-3 flex-wrap">
-              <span className="inline-flex items-center gap-1 font-mono">
-                <FolderGit2 className="h-3.5 w-3.5 text-primary" />
-                {task.repository_id}
-              </span>
-
-              <span>•</span>
-
-              <span className="inline-flex items-center gap-1">
-                <Clock className="h-3.5 w-3.5 text-muted-foreground/70" />
-                Created {formatDate(task.created_at)}
-              </span>
-
-              {task.repair_attempts_used > 0 && (
-                <>
-                  <span>•</span>
-                  <span className="inline-flex items-center gap-1 text-amber-700 dark:text-amber-400 font-mono">
-                    <Wrench className="h-3 w-3" />
-                    Repair attempts: {task.repair_attempts_used}/{task.repair_attempts_max}
-                  </span>
-                </>
+            {/* Execution & Lifecycle Controls Toolbar */}
+            <div className="flex items-center gap-2.5 flex-wrap shrink-0">
+              {task.status === TaskStatus.APPROVED && (
+                <Button
+                  type="button"
+                  variant="cta"
+                  data-testid="start-execution-button"
+                  disabled={executeMutation.isPending || isUpdatingTaskStatus}
+                  onClick={handleStartExecution}
+                >
+                  {executeMutation.isPending ? (
+                    <>
+                      <LoadingSpinner size="sm" label="Starting execution..." />
+                      <span>Starting Execution...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Start Execution</span>
+                    </>
+                  )}
+                </Button>
               )}
-            </p>
-          </div>
 
-          {/* Execution & Lifecycle Controls Toolbar */}
-          <div className="flex items-center gap-2.5 flex-wrap">
-            {task.status === TaskStatus.APPROVED && (
-              <button
-                type="button"
-                data-testid="start-execution-button"
-                disabled={executeMutation.isPending || isUpdatingTaskStatus}
-                onClick={handleStartExecution}
-                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-md bg-emerald-700 text-white hover:bg-emerald-600 transition-colors shadow-xs disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              >
-                {executeMutation.isPending ? (
-                  <>
-                    <LoadingSpinner size="sm" label="Starting execution..." />
-                    <span>Starting Execution...</span>
-                  </>
-                ) : (
-                  <>
-                    <Play className="h-3.5 w-3.5" />
-                    <span>Start Execution</span>
-                  </>
-                )}
-              </button>
-            )}
-
-            {(canCancelTask(task.status) || cancelMutation.isPending) && (
-              <button
-                type="button"
-                data-testid="cancel-task-button"
-                disabled={isUpdatingTaskStatus}
-                onClick={handleCancelTask}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-md border border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-400 hover:bg-rose-500/20 transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              >
-                {cancelMutation.isPending ? (
-                  <>
-                    <LoadingSpinner size="sm" label="Cancelling task..." />
-                    <span>Cancelling...</span>
-                  </>
-                ) : (
-                  <>
-                    <Slash className="h-3.5 w-3.5" />
-                    <span>Cancel Task</span>
-                  </>
-                )}
-              </button>
-            )}
+              {(canCancelTask(task.status) || cancelMutation.isPending) && (
+                <Button
+                  type="button"
+                  variant="destructive"
+                  size="sm"
+                  data-testid="cancel-task-button"
+                  disabled={isUpdatingTaskStatus}
+                  onClick={handleCancelTask}
+                >
+                  {cancelMutation.isPending ? (
+                    <>
+                      <LoadingSpinner size="sm" label="Cancelling task..." />
+                      <span>Cancelling...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Slash className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Cancel Task</span>
+                    </>
+                  )}
+                </Button>
+              )}
+            </div>
           </div>
         </div>
 
@@ -317,10 +347,10 @@ export function TaskDetail() {
           <div
             role="alert"
             data-testid="execution-error-alert"
-            className="rounded-md border border-rose-500/30 bg-rose-500/10 p-3.5 text-xs text-rose-900 dark:text-rose-200 flex flex-wrap items-center justify-between gap-2"
+            className="rounded-lg border border-rose-500/30 border-l-[3px] border-l-rose-600 bg-rose-500/[0.06] px-4 py-3 text-xs text-rose-900 dark:text-rose-200 flex flex-wrap items-center justify-between gap-2"
           >
             <div className="flex items-center gap-2 min-w-0">
-              <AlertTriangle className="h-4 w-4 text-rose-700 dark:text-rose-400 shrink-0" />
+              <AlertTriangle className="h-4 w-4 text-rose-700 dark:text-rose-400 shrink-0" aria-hidden="true" />
               <span className="break-words">
                 {executionError?.message ||
                   cancelError?.message ||
@@ -344,12 +374,12 @@ export function TaskDetail() {
         {isExecutionActive(task.status) && (
           <div
             data-testid="active-execution-indicator"
-            className="rounded-md border border-sky-500/30 bg-sky-500/10 p-3.5 text-xs text-sky-900 dark:text-sky-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+            className="ci-card-surface border-l-[3px] border-l-signal px-4 py-3.5 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3"
           >
             <div className="flex items-center gap-2.5 min-w-0">
-              <RefreshCw className="h-4 w-4 text-sky-700 dark:text-sky-400 animate-spin shrink-0" />
+              <RefreshCw className="h-4 w-4 text-signal dark:text-signal-secondary animate-spin shrink-0" aria-hidden="true" />
               <div className="min-w-0">
-                <span className="font-semibold text-sky-800 dark:text-sky-300">
+                <span className="font-semibold text-foreground">
                   {task.status === TaskStatus.WORKSPACE_SETUP && 'Workspace Setup in Progress'}
                   {task.status === TaskStatus.EXECUTING && 'Task Execution Active'}
                   {task.status === TaskStatus.TESTING && 'Test Execution in Progress'}
@@ -357,14 +387,14 @@ export function TaskDetail() {
                   {task.status === TaskStatus.VERIFYING && 'Independent Verification in Progress'}
                   {task.status === TaskStatus.PUBLISHING && 'Publishing Draft Pull Request'}
                 </span>
-                <p className="text-[11px] text-sky-800/90 dark:text-sky-300/80">
+                <p className="text-[11px] text-muted-foreground">
                   Task execution is actively in progress. Task status and event timeline refresh automatically.
                 </p>
               </div>
             </div>
-            <span className="font-mono text-[11px] bg-sky-500/20 px-2.5 py-0.5 rounded text-sky-900 dark:text-sky-200 uppercase font-bold border border-sky-500/30 self-start sm:self-auto shrink-0">
+            <Badge tone="signal" className="self-start sm:self-auto shrink-0">
               {task.status.replace(/_/g, ' ')}
-            </span>
+            </Badge>
           </div>
         )}
 
@@ -376,287 +406,216 @@ export function TaskDetail() {
       </div>
 
       {/* ------------------------------------------------------------------ */}
-      {/* Quick-Jump Section Navigation                                      */}
+      {/* Split Pipeline Rail + Dossier Stream                               */}
       {/* ------------------------------------------------------------------ */}
-      <nav
-        aria-label="Task detail sections"
-        className="flex items-center gap-1.5 overflow-x-auto pb-1 text-xs border-b border-border/60 scrollbar-none"
-      >
-        <a
-          href="#section-overview"
-          className="px-3 py-1.5 rounded-md font-medium text-muted-foreground hover:text-foreground hover:bg-accent transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        >
-          Overview
-        </a>
-        <a
-          href="#section-plan"
-          className="px-3 py-1.5 rounded-md font-medium text-muted-foreground hover:text-foreground hover:bg-accent transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        >
-          Plan & Approvals
-        </a>
-        <a
-          href="#section-workspace"
-          className="px-3 py-1.5 rounded-md font-medium text-muted-foreground hover:text-foreground hover:bg-accent transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        >
-          Workspace
-        </a>
-        <a
-          href="#section-changes"
-          className="px-3 py-1.5 rounded-md font-medium text-muted-foreground hover:text-foreground hover:bg-accent transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        >
-          Changes
-        </a>
-        <a
-          href="#section-tests"
-          className="px-3 py-1.5 rounded-md font-medium text-muted-foreground hover:text-foreground hover:bg-accent transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        >
-          Tests & Repairs
-        </a>
-        <a
-          href="#section-verification"
-          className="px-3 py-1.5 rounded-md font-medium text-muted-foreground hover:text-foreground hover:bg-accent transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        >
-          Verification
-        </a>
-        <a
-          href="#section-publication"
-          className="px-3 py-1.5 rounded-md font-medium text-muted-foreground hover:text-foreground hover:bg-accent transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        >
-          Publication & PR
-        </a>
-        <a
-          href="#section-timeline"
-          className="px-3 py-1.5 rounded-md font-medium text-muted-foreground hover:text-foreground hover:bg-accent transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        >
-          Timeline
-        </a>
-      </nav>
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        <aside className="lg:col-span-3 min-w-0 lg:sticky lg:top-4">
+          <TaskPipelineRail
+            task={task}
+            hasPlan={Boolean(plan)}
+            hasWorkspace={Boolean(workspace)}
+            hasTests={hasTests}
+            testsPassed={testsPassed}
+            verificationPassed={verification?.status === 'PASS'}
+            hasDraftPR={task.status === TaskStatus.DRAFT_PR_CREATED}
+          />
+        </aside>
 
-      {/* ------------------------------------------------------------------ */}
-      {/* 2. Overview & Segregated Intake Details                             */}
-      {/* ------------------------------------------------------------------ */}
-      <div id="section-overview" className="rounded-lg border border-border bg-card p-6 shadow-xs space-y-6">
-        {/* Description */}
-        <div>
-          <h2 className="text-xs font-semibold uppercase text-muted-foreground tracking-wider mb-2">
-            Task Description
-          </h2>
-          <p className="text-sm text-foreground/90 leading-relaxed whitespace-pre-wrap bg-background/50 p-4 rounded-md border border-border/80">
-            {task.description || 'No description provided.'}
-          </p>
-        </div>
+        <div className="lg:col-span-9 min-w-0 space-y-6">
+          {/* -------------------------------------------------------------- */}
+          {/* Overview & Segregated Intake Details                           */}
+          {/* -------------------------------------------------------------- */}
+          <div id="section-overview" className="ci-card-surface p-5 sm:p-6 space-y-6">
+            <div>
+              <h2 className="text-[11px] font-mono font-semibold uppercase text-muted-foreground tracking-[0.06em] mb-2">
+                Task Description
+              </h2>
+              <p className="text-sm sm:text-base text-foreground/90 leading-relaxed whitespace-pre-wrap max-w-[65ch]">
+                {task.description || 'No description provided.'}
+              </p>
+            </div>
 
-        {/* Segregated Requirements */}
-        <div>
-          <h2 className="text-xs font-semibold uppercase text-muted-foreground tracking-wider mb-3 flex items-center gap-1.5">
-            <Layers className="h-4 w-4 text-primary" />
-            Segregated Requirements ({task.requirements?.length || 0})
-          </h2>
+            <div className="border-t border-border/80 pt-5">
+              <h2 className="text-[11px] font-mono font-semibold uppercase text-muted-foreground tracking-[0.06em] mb-3 flex items-center gap-1.5">
+                <Layers className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
+                Segregated Requirements ({task.requirements?.length || 0})
+              </h2>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-            {(task.requirements || []).map((req, idx) => (
-              <div
-                key={req.id || idx}
-                className="p-4 rounded-md border border-border/80 bg-background/40 space-y-2.5 min-w-0"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/50 pb-2">
-                  <span className="font-mono text-xs font-bold text-primary">
-                    {req.id || `req-${idx + 1}`}
-                  </span>
-                  <span className="text-[10px] font-mono uppercase bg-accent text-accent-foreground px-2 py-0.5 rounded border border-border">
-                    {req.category}
-                  </span>
-                </div>
-
-                <p className="text-xs text-foreground/90 leading-relaxed font-medium break-words">
-                  {req.description}
-                </p>
-
-                {req.target_files && req.target_files.length > 0 && (
-                  <div className="pt-1">
-                    <span className="text-[11px] text-muted-foreground flex items-center gap-1 mb-1">
-                      <FileCode2 className="h-3 w-3" /> Target files:
-                    </span>
-                    <div className="flex flex-wrap gap-1">
-                      {req.target_files.map((tf) => (
-                        <span
-                          key={tf}
-                          className="font-mono text-[11px] bg-background px-1.5 py-0.5 rounded border border-border/80 text-foreground break-all"
-                        >
-                          {tf}
-                        </span>
-                      ))}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                {(task.requirements || []).map((req, idx) => (
+                  <div
+                    key={req.id || idx}
+                    className="p-4 rounded-md border border-border bg-muted/20 space-y-2.5 min-w-0"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 pb-2">
+                      <span className="font-mono text-xs font-semibold text-foreground">
+                        {req.id || `req-${idx + 1}`}
+                      </span>
+                      <Badge tone="neutral">{req.category}</Badge>
                     </div>
-                  </div>
-                )}
 
-                {req.acceptance_criteria && req.acceptance_criteria.length > 0 && (
-                  <div className="pt-1 text-[11px] text-muted-foreground">
-                    <span className="font-medium">Acceptance criteria:</span>
-                    <ul className="list-disc list-inside mt-0.5 space-y-0.5 text-foreground/80">
-                      {req.acceptance_criteria.map((c, i) => (
-                        <li key={i}>{c}</li>
-                      ))}
-                    </ul>
+                    <p className="text-xs text-foreground/90 leading-relaxed font-medium break-words">
+                      {req.description}
+                    </p>
+
+                    {req.target_files && req.target_files.length > 0 && (
+                      <div className="pt-1">
+                        <span className="text-[11px] text-muted-foreground flex items-center gap-1 mb-1">
+                          <FileCode2 className="h-3 w-3" aria-hidden="true" /> Target files:
+                        </span>
+                        <div className="flex flex-wrap gap-1">
+                          {req.target_files.map((tf) => (
+                            <span
+                              key={tf}
+                              className="font-mono text-[11px] bg-background px-1.5 py-0.5 rounded border border-border text-foreground break-all"
+                            >
+                              {tf}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {req.acceptance_criteria && req.acceptance_criteria.length > 0 && (
+                      <div className="pt-1 text-[11px] text-muted-foreground">
+                        <span className="font-medium">Acceptance criteria:</span>
+                        <ul className="list-disc list-inside mt-0.5 space-y-0.5 text-foreground/80">
+                          {req.acceptance_criteria.map((c, i) => (
+                            <li key={i}>{c}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
                   </div>
+                ))}
+              </div>
+            </div>
+
+            {/* Assumptions & Constraints Grid */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-6 border-t border-border/80 pt-5">
+              <div className="min-w-0">
+                <h2 className="text-[11px] font-mono font-semibold uppercase text-muted-foreground tracking-[0.06em] mb-3 flex items-center gap-1.5">
+                  <HelpCircle className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
+                  Assumptions ({task.assumptions?.length || 0})
+                </h2>
+
+                {task.assumptions && task.assumptions.length > 0 ? (
+                  <div className="space-y-2.5">
+                    {task.assumptions.map((asm, idx) => (
+                      <div
+                        key={asm.id || idx}
+                        className="p-3 rounded-md border border-border bg-muted/20 text-xs space-y-1.5"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-mono text-[11px] font-semibold text-foreground">
+                            {asm.id || `asm-${idx + 1}`}
+                          </span>
+                          <div className="flex items-center gap-2">
+                            <span className="font-mono text-[10px] uppercase text-muted-foreground">
+                              {asm.risk_level} risk
+                            </span>
+                            {asm.unresolved && <Badge tone="warning">Unresolved</Badge>}
+                          </div>
+                        </div>
+                        <p className="text-foreground/90 break-words">{asm.description}</p>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-xs text-muted-foreground italic">No assumptions specified.</p>
                 )}
               </div>
-            ))}
-          </div>
-        </div>
 
-        {/* Assumptions & Constraints Grid */}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-6 pt-2">
-          {/* Assumptions */}
-          <div className="min-w-0">
-            <h2 className="text-xs font-semibold uppercase text-muted-foreground tracking-wider mb-3 flex items-center gap-1.5">
-              <HelpCircle className="h-4 w-4 text-muted-foreground" />
-              Assumptions ({task.assumptions?.length || 0})
-            </h2>
+              <div className="min-w-0">
+                <h2 className="text-[11px] font-mono font-semibold uppercase text-muted-foreground tracking-[0.06em] mb-3 flex items-center gap-1.5">
+                  <ShieldAlert className="h-3.5 w-3.5 text-amber-700 dark:text-amber-400" aria-hidden="true" />
+                  Constraints ({task.constraints?.length || 0})
+                </h2>
 
-            {task.assumptions && task.assumptions.length > 0 ? (
-              <div className="space-y-2.5">
-                {task.assumptions.map((asm, idx) => (
-                  <div
-                    key={asm.id || idx}
-                    className="p-3 rounded-md border border-border/80 bg-background/40 text-xs space-y-1.5"
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="font-mono text-[11px] font-semibold text-foreground">
-                        {asm.id || `asm-${idx + 1}`}
-                      </span>
-                      <div className="flex items-center gap-2">
-                        <span className="font-mono text-[10px] uppercase text-muted-foreground">
-                          {asm.risk_level} risk
-                        </span>
-                        {asm.unresolved && (
-                          <span className="font-mono text-[10px] bg-amber-500/10 text-amber-700 dark:text-amber-400 px-1.5 py-0.5 rounded border border-amber-500/20">
-                            Unresolved
+                {task.constraints && task.constraints.length > 0 ? (
+                  <div className="space-y-2.5">
+                    {task.constraints.map((cst, idx) => (
+                      <div
+                        key={cst.id || idx}
+                        className="p-3 rounded-md border border-border bg-muted/20 text-xs space-y-1.5"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-mono text-[11px] font-semibold text-amber-700 dark:text-amber-400">
+                            {cst.id || `cst-${idx + 1}`}
                           </span>
+                          <Badge tone="neutral">{cst.constraint_type}</Badge>
+                        </div>
+
+                        <p className="text-foreground/90 break-words">{cst.description}</p>
+
+                        {cst.forbidden_files && cst.forbidden_files.length > 0 && (
+                          <div className="text-[11px] text-muted-foreground font-mono break-all">
+                            Forbidden files: {cst.forbidden_files.join(', ')}
+                          </div>
+                        )}
+
+                        {cst.max_budget_tokens && (
+                          <div className="text-[11px] text-muted-foreground font-mono tabular-nums">
+                            Max tokens: {cst.max_budget_tokens.toLocaleString()}
+                          </div>
                         )}
                       </div>
-                    </div>
-                    <p className="text-foreground/90 break-words">{asm.description}</p>
+                    ))}
                   </div>
-                ))}
+                ) : (
+                  <p className="text-xs text-muted-foreground italic">No constraints specified.</p>
+                )}
               </div>
-            ) : (
-              <p className="text-xs text-muted-foreground italic">No assumptions specified.</p>
-            )}
+            </div>
           </div>
 
-          {/* Constraints */}
-          <div className="min-w-0">
-            <h2 className="text-xs font-semibold uppercase text-muted-foreground tracking-wider mb-3 flex items-center gap-1.5">
-              <ShieldAlert className="h-4 w-4 text-amber-700 dark:text-amber-400" />
-              Constraints ({task.constraints?.length || 0})
-            </h2>
+          <div id="section-plan" className="space-y-6">
+            <PlanReviewPanel task={task} />
+            <ApprovalHistoryPanel taskId={task.task_id} task={task} />
+          </div>
 
-            {task.constraints && task.constraints.length > 0 ? (
-              <div className="space-y-2.5">
-                {task.constraints.map((cst, idx) => (
-                  <div
-                    key={cst.id || idx}
-                    className="p-3 rounded-md border border-border/80 bg-background/40 text-xs space-y-1.5"
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="font-mono text-[11px] font-semibold text-amber-700 dark:text-amber-400">
-                        {cst.id || `cst-${idx + 1}`}
-                      </span>
-                      <span className="font-mono text-[10px] uppercase bg-muted px-1.5 py-0.5 rounded">
-                        {cst.constraint_type}
-                      </span>
-                    </div>
+          <div id="section-workspace">
+            <WorkspacePanel taskId={task.task_id} />
+          </div>
 
-                    <p className="text-foreground/90 break-words">{cst.description}</p>
+          <div id="section-changes" className="min-w-0">
+            <CodeChangesPanel
+              taskId={task.task_id}
+              repositoryId={task.repository_id}
+              plannedTargetFiles={task.requirements.flatMap((r) => r.target_files || [])}
+              plannedExpectedFiles={plan?.expected_files_to_modify || []}
+              verificationFindings={verification?.blocking_findings?.concat(verification?.warnings || [])}
+              canRevert={!['DRAFT_PR_CREATED', 'CANCELLED', 'PUBLISHING'].includes(task.status)}
+            />
+          </div>
 
-                    {cst.forbidden_files && cst.forbidden_files.length > 0 && (
-                      <div className="text-[11px] text-muted-foreground font-mono break-all">
-                        Forbidden files: {cst.forbidden_files.join(', ')}
-                      </div>
-                    )}
+          <div id="section-tests" className="space-y-6">
+            <RepairBudgetTracker
+              taskId={task.task_id}
+              repairAttemptsUsed={task.repair_attempts_used}
+              repairAttemptsMax={task.repair_attempts_max}
+            />
+            <TestExecutionPanel taskId={task.task_id} />
+          </div>
 
-                    {cst.max_budget_tokens && (
-                      <div className="text-[11px] text-muted-foreground font-mono">
-                        Max tokens: {cst.max_budget_tokens.toLocaleString()}
-                      </div>
-                    )}
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <p className="text-xs text-muted-foreground italic">No constraints specified.</p>
-            )}
+          <div id="section-verification">
+            <VerificationPanel
+              taskId={task.task_id}
+              currentRevision={workspace?.base_revision || task.base_revision}
+            />
+          </div>
+
+          <div id="section-publication">
+            <PublicationPanel
+              task={task}
+              workspace={workspace}
+            />
+          </div>
+
+          <div id="section-timeline">
+            <ExecutionTimeline taskId={task.task_id} />
           </div>
         </div>
-      </div>
-
-      {/* ------------------------------------------------------------------ */}
-      {/* 3. Structured Plan Review & Approval Panel                         */}
-      {/* ------------------------------------------------------------------ */}
-      <div id="section-plan" className="space-y-6">
-        <PlanReviewPanel task={task} />
-        <ApprovalHistoryPanel taskId={task.task_id} task={task} />
-      </div>
-
-      {/* ------------------------------------------------------------------ */}
-      {/* 4. Isolated Workspace Sandbox Panel                                */}
-      {/* ------------------------------------------------------------------ */}
-      <div id="section-workspace">
-        <WorkspacePanel taskId={task.task_id} />
-      </div>
-
-      {/* ------------------------------------------------------------------ */}
-      {/* 5. Code Changes & Diff Telemetry Panel                             */}
-      {/* ------------------------------------------------------------------ */}
-      <div id="section-changes" className="min-w-0">
-        <CodeChangesPanel
-          taskId={task.task_id}
-          repositoryId={task.repository_id}
-          plannedTargetFiles={task.requirements.flatMap((r) => r.target_files || [])}
-          plannedExpectedFiles={plan?.expected_files_to_modify || []}
-          verificationFindings={verification?.blocking_findings?.concat(verification?.warnings || [])}
-          canRevert={!['DRAFT_PR_CREATED', 'CANCELLED', 'PUBLISHING'].includes(task.status)}
-        />
-      </div>
-
-      {/* ------------------------------------------------------------------ */}
-      {/* 6. Bounded Self-Repair Budget & Test Execution Telemetry           */}
-      {/* ------------------------------------------------------------------ */}
-      <div id="section-tests" className="space-y-6">
-        <RepairBudgetTracker
-          taskId={task.task_id}
-          repairAttemptsUsed={task.repair_attempts_used}
-          repairAttemptsMax={task.repair_attempts_max}
-        />
-        <TestExecutionPanel taskId={task.task_id} />
-      </div>
-
-      {/* ------------------------------------------------------------------ */}
-      {/* 7. Independent Verification & Quality Review                       */}
-      {/* ------------------------------------------------------------------ */}
-      <div id="section-verification">
-        <VerificationPanel
-          taskId={task.task_id}
-          currentRevision={workspace?.base_revision || task.base_revision}
-        />
-      </div>
-
-      {/* ------------------------------------------------------------------ */}
-      {/* 8. Publication Authorization & GitHub Draft PR                     */}
-      {/* ------------------------------------------------------------------ */}
-      <div id="section-publication">
-        <PublicationPanel
-          task={task}
-          workspace={workspace}
-        />
-      </div>
-
-      {/* ------------------------------------------------------------------ */}
-      {/* 9. Chronological Event Timeline                                    */}
-      {/* ------------------------------------------------------------------ */}
-      <div id="section-timeline">
-        <ExecutionTimeline taskId={task.task_id} />
       </div>
 
       <ToolApprovalModal

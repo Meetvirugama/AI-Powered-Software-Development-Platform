@@ -82,14 +82,17 @@ describe('Repository Studio Responsive Layout (F-09)', () => {
     expect(resultsTab).toBeInTheDocument();
 
     // Default tab is Source
-    expect(sourceTab).toHaveClass('font-semibold');
+    expect(sourceTab).toHaveAttribute('aria-pressed', 'true');
+    expect(resultsTab).toHaveAttribute('aria-pressed', 'false');
 
     // Switch to Results tab
     fireEvent.click(resultsTab);
-    expect(resultsTab).toHaveClass('font-semibold');
+    expect(resultsTab).toHaveAttribute('aria-pressed', 'true');
+    expect(sourceTab).toHaveAttribute('aria-pressed', 'false');
 
     // Switch back to Source
     fireEvent.click(sourceTab);
-    expect(sourceTab).toHaveClass('font-semibold');
+    expect(sourceTab).toHaveAttribute('aria-pressed', 'true');
+    expect(resultsTab).toHaveAttribute('aria-pressed', 'false');
   });
 });

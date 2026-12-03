@@ -141,8 +141,8 @@ export function ProjectMemoryPanel({
         );
       case 'decision':
         return (
-          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-medium bg-sky-500/10 text-sky-700 dark:text-sky-400 border border-sky-500/25">
-            <Lightbulb className="h-2.5 w-2.5" /> Decision
+          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-medium bg-signal-secondary/70 dark:bg-muted text-orange-800 dark:text-signal-secondary border border-signal/30">
+            <Lightbulb className="h-2.5 w-2.5" aria-hidden="true" /> Decision
           </span>
         );
       case 'task_summary':
@@ -176,7 +176,7 @@ export function ProjectMemoryPanel({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-2xl bg-card border-l border-border h-full flex flex-col shadow-2xl overflow-hidden"
+        className="w-full max-w-2xl bg-card border-l border-border h-full flex flex-col shadow-lg overflow-hidden"
       >
         {/* Header */}
         <div className="p-4 border-b border-border flex items-center justify-between shrink-0 bg-muted/20">

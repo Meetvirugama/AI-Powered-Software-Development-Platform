@@ -29,6 +29,7 @@ from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
+from app.api.v1.dependencies import require_min_role
 from app.core.database import get_db
 from app.core.errors import APIError, ErrorCode
 from app.core.secret_redaction import redact_obj
@@ -48,8 +49,13 @@ from app.integrations.github.schemas import (
     TaskDiffRanges,
 )
 from app.integrations.github.service import GitHubSourceService
+from app.models.user import UserRole
 
 router = APIRouter(prefix="/repositories", tags=["github-source"])
+
+# Write operations (branch creation, commit staging, PR metadata) require at least DEVELOPER.
+# Repository ownership alone is not enough: a VIEWER who owns a repository must stay read-only.
+_REQUIRE_DEVELOPER = [Depends(require_min_role(UserRole.DEVELOPER))]
 
 
 # ---------------------------------------------------------------------------
@@ -252,6 +258,7 @@ async def get_pull_request_diff(
     status_code=200,
     summary="Create agent branch for task execution",
     description="Triggered when task transitions to EXECUTING. Creates agent/task-{task_id} from main.",
+    dependencies=_REQUIRE_DEVELOPER,
 )
 async def create_agent_branch_endpoint(
     repository_id: UUID,
@@ -292,6 +299,7 @@ async def create_agent_branch_endpoint(
     response_model=CommitStagingResponse,
     summary="Stage and commit agent workspace changes",
     description="Creates a local Git commit on the agent branch in the workspace. No remote push is executed.",
+    dependencies=_REQUIRE_DEVELOPER,
 )
 async def commit_workspace_changes_endpoint(
     repository_id: UUID,
@@ -334,6 +342,7 @@ async def commit_workspace_changes_endpoint(
     response_model=PRMetadata,
     summary="Prepare and persist PR metadata",
     description="Collects and stores branch, commit, test, and verification summaries required for Week 3 PR opening.",
+    dependencies=_REQUIRE_DEVELOPER,
 )
 def prepare_pr_metadata_endpoint(
     repository_id: UUID,

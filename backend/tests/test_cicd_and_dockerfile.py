@@ -133,8 +133,46 @@ class TestDockerfileAndDependencyHardening:
     def test_dockerignore_excludes_secrets_tests_and_caches(self) -> None:
         assert DOCKERIGNORE_PATH.is_file()
         entries = {line.strip() for line in DOCKERIGNORE_PATH.read_text(encoding="utf-8").splitlines() if line.strip() and not line.strip().startswith("#")}
-        for expected in (".git", ".env", ".env.*", "backend/tests/", "frontend/", "node_modules/"):
-            assert expected in entries
+        # SEC-07: secret patterns are recursive (**/) so a stray .env or key inside backend/ is excluded too.
+        for expected in (
+            ".git",
+            "**/.env",
+            "**/.env.*",
+            "**/*.pem",
+            "**/*.key",
+            "**/*.db",
+            "**/*.sqlite*",
+            "azure-env-production.json",
+            ".secrets.baseline",
+            ".workspaces/",
+            ".agents/",
+            "backend/tests/",
+            "frontend/",
+            "node_modules/",
+        ):
+            assert expected in entries, f".dockerignore must exclude {expected}"
+        assert "!**/.env.example" in entries
+
+    def test_runtime_stage_copies_only_runtime_files(self) -> None:
+        """SEC-07: the runtime image must not copy the whole build context."""
+        runtime_section = re.split(
+            r"\bAS\s+runtime\b", DOCKERFILE_PATH.read_text(encoding="utf-8"), maxsplit=1, flags=re.IGNORECASE
+        )[1]
+        copy_lines = [
+            line.strip() for line in runtime_section.splitlines()
+            if line.strip().upper().startswith("COPY ") and "--from=" not in line
+        ]
+        assert copy_lines, "runtime stage must copy the application"
+        for line in copy_lines:
+            sources = line.split()[1:-1]
+            sources = [s for s in sources if not s.startswith("--")]
+            assert "." not in sources, f"runtime stage must not copy the whole context: {line}"
+            assert "--chown=appuser:appuser" in line, f"copied files must be owned by appuser: {line}"
+        copied = " ".join(copy_lines)
+        for required in ("backend", "main.py", "startup.sh"):
+            assert required in copied, f"runtime stage must copy {required}"
+        for path in ("main.py", "startup.sh", "backend/alembic.ini"):
+            assert (REPO_ROOT / path).is_file(), f"{path} is required at runtime and must exist"
 
     def test_production_requirements_exclude_dev_and_scanner_tools(self) -> None:
         root_reqs = ROOT_REQS_PATH.read_text(encoding="utf-8").strip()
@@ -169,3 +207,39 @@ class TestDockerfileAndDependencyHardening:
             text=True,
         )
         assert proc.returncode == 0, f"Ruff static errors found:\n{proc.stdout}\n{proc.stderr}"
+
+
+SECURITY_WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "security-ci.yml"
+SCANNED_BACKEND_PACKAGES = ("backend/app", "backend/ai", "backend/agent", "backend/runner", "backend/sandbox", "backend/scanner")
+
+
+def _job_script(workflow: dict, job: str) -> str:
+    return "\n".join(str(step.get("run", "")) for step in workflow["jobs"][job]["steps"])
+
+
+class TestSecurityScannerCoverage:
+    """SEC-08: Bandit blocks on HIGH across all backend packages, Ruff S reports, npm audit blocks on high."""
+
+    @pytest.mark.parametrize(
+        ("path", "job"),
+        [(SECURITY_WORKFLOW_PATH, "static-security-analysis"), (WORKFLOW_PATH, "backend-lint-and-static")],
+    )
+    def test_bandit_blocks_on_high_for_every_backend_package(self, path: Path, job: str) -> None:
+        script = _job_script(yaml.safe_load(path.read_text(encoding="utf-8")), job)
+        blocking = [
+            line.strip() for line in script.splitlines()
+            if line.strip().startswith("bandit ") and "--severity-level high" in line and "|| true" not in line
+        ]
+        assert blocking, f"{path.name}:{job} must run a blocking high-severity bandit scan"
+        for package in SCANNED_BACKEND_PACKAGES:
+            assert package in blocking[0], f"blocking bandit scan in {path.name} must cover {package}"
+        assert "ruff check" in script and "--select S" in script
+
+    def test_frontend_npm_audit_job_blocks_on_high(self) -> None:
+        workflow = yaml.safe_load(SECURITY_WORKFLOW_PATH.read_text(encoding="utf-8"))
+        job = workflow["jobs"]["frontend-dependency-audit"]
+        assert job["defaults"]["run"]["working-directory"] == "frontend"
+        script = _job_script(workflow, "frontend-dependency-audit")
+        assert "npm ci --ignore-scripts" in script
+        audit_lines = [line for line in script.splitlines() if "npm audit" in line]
+        assert audit_lines and all("--audit-level=high" in line and "|| true" not in line for line in audit_lines)

@@ -80,21 +80,22 @@ export function AuthCallback() {
   if (sessionError) {
     return (
       <div className="flex flex-col items-center justify-center min-h-screen gap-4 bg-background p-6 text-center text-foreground">
-        <div className="w-full max-w-sm rounded-xl border border-border bg-card p-6 shadow-sm space-y-4">
+        <div className="w-full max-w-sm ci-card-surface p-6 space-y-4">
           <h2 className="text-base font-semibold">Sign in Verification Delayed</h2>
-          <p className="text-xs text-muted-foreground">
+          <p className="text-xs text-muted-foreground leading-relaxed">
             We could not verify your session with GitHub. Please check your network connection and try again.
           </p>
           <div className="flex items-center justify-center gap-3 pt-2">
             <button
+              type="button"
               onClick={() => retrySessionCheck()}
-              className="rounded-lg bg-primary px-4 py-2 text-xs font-medium text-primary-foreground hover:bg-primary/90 transition-colors"
+              className="rounded-md bg-cta px-4 py-2 text-xs font-semibold text-cta-foreground hover:brightness-95 transition-[filter,transform] cursor-pointer min-h-[38px]"
             >
               Retry Check
             </button>
             <a
               href="/login"
-              className="rounded-lg border border-border bg-background px-4 py-2 text-xs font-medium text-foreground hover:bg-accent transition-colors"
+              className="rounded-md border border-border bg-background px-4 py-2 text-xs font-medium text-foreground hover:bg-accent transition-colors min-h-[38px] inline-flex items-center"
             >
               Return to Login
             </a>
