@@ -344,3 +344,17 @@ def test_execute_raw_command_rejects_non_git_commands(tmp_path):
     runner = WorkspaceCommandRunner()
     with pytest.raises(WorkspacePolicyViolationError):
         runner.execute_raw_command(["sh", "-c", "echo pwned"], cwd=tmp_path)
+
+
+def test_execute_raw_command_rejects_disallowed_git_subcommands_and_flags(tmp_path):
+    """execute_raw_command must fail closed on unsafe git subcommands and execution flags."""
+    from sandbox.command_runner import WorkspaceCommandRunner
+    from sandbox.exceptions import WorkspacePolicyViolationError
+
+    runner = WorkspaceCommandRunner()
+    with pytest.raises(WorkspacePolicyViolationError):
+        runner.execute_raw_command(["git", "push", "origin", "main"], cwd=tmp_path)
+    with pytest.raises(WorkspacePolicyViolationError):
+        runner.execute_raw_command(["git", "-c", "core.fsmonitor=evil", "status"], cwd=tmp_path)
+    with pytest.raises(WorkspacePolicyViolationError):
+        runner.execute_raw_command(["git", "fetch", "--upload-pack=evil", "origin"], cwd=tmp_path)

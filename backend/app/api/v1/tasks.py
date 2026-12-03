@@ -931,15 +931,16 @@ def approve_task_plan(
         from ai.services.task_requirement_discovery import DiscoveredTaskRequirement
         discovered_reqs: list[DiscoveredTaskRequirement] = []
         for req in task.requirements:
-            if isinstance(req, dict) and req.get("requirement_id"):
+            req_id = (req.get("requirement_id") or req.get("id")) if isinstance(req, dict) else None
+            if req_id:
                 try:
                     discovered_reqs.append(
                         DiscoveredTaskRequirement(
-                            requirement_id=req["requirement_id"],
+                            requirement_id=req_id,
                             description=req.get("description", ""),
                             category=req.get("category", "implementation"),
                             priority=req.get("priority", "HIGH"),
-                            affected_files=req.get("affected_files", []),
+                            affected_files=req.get("affected_files") or req.get("target_files") or [],
                             affected_symbols=req.get("affected_symbols", []),
                             dependencies=req.get("dependencies", []),
                             acceptance_criteria=req.get("acceptance_criteria", []),

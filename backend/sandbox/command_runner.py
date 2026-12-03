@@ -488,16 +488,38 @@ class WorkspaceCommandRunner:
         cwd: Path,
         timeout_seconds: int = 30,
     ) -> RawCommandResult:
-        """Restricted host execution reserved strictly for internal git metadata operations."""
+        """Restricted host execution reserved strictly for safe internal git metadata operations."""
         cmd_parts = [str(part) for part in (command_list or ())]
-        if not cmd_parts or Path(cmd_parts[0]).name != "git":
+        if len(cmd_parts) < 2 or Path(cmd_parts[0]).name.lower() not in ("git", "git.exe"):
             raise WorkspacePolicyViolationError(
                 "execute_raw_command is restricted strictly to internal git operations."
+            )
+        allowed_git_subcommands = frozenset({
+            "fetch",
+            "rev-parse",
+            "rev-list",
+            "status",
+            "diff",
+            "log",
+            "branch",
+            "show",
+        })
+        subcmd = cmd_parts[1].strip().lower()
+        if subcmd not in allowed_git_subcommands:
+            raise WorkspacePolicyViolationError(
+                f"Git subcommand '{subcmd}' is not permitted in execute_raw_command."
             )
         for token in cmd_parts:
             if "\x00" in token:
                 raise WorkspacePolicyViolationError("Null byte detected in internal git command.")
+        for arg in cmd_parts[2:]:
+            arg_l = arg.strip().lower()
+            if arg_l in ("-c", "--config") or arg_l.startswith(("-c=", "--upload-pack", "--exec", "--receive-pack")):
+                raise WorkspacePolicyViolationError(
+                    f"Unsafe git flag '{arg}' blocked in execute_raw_command."
+                )
 
+        bounded_timeout = min(max(1, int(timeout_seconds)), MAX_TIMEOUT_SECONDS)
         popen_kwargs: dict[str, Any] = {
             "cwd": str(cwd),
             "env": self.sanitize_environment(),
@@ -510,7 +532,7 @@ class WorkspaceCommandRunner:
 
         proc = subprocess.Popen(cmd_parts, **popen_kwargs)
         try:
-            stdout, stderr = proc.communicate(timeout=timeout_seconds)
+            stdout, stderr = proc.communicate(timeout=bounded_timeout)
         except subprocess.TimeoutExpired:
             pid = getattr(proc, "pid", None)
             if pid:
