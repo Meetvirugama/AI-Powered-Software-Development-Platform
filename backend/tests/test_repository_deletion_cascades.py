@@ -664,3 +664,244 @@ async def test_sync_worker_discards_job_for_deleted_repository():
         # No git clone or indexing triggered
         assert not mock_gh.clone_repository.called
         assert not mock_db.commit.called
+
+
+# ---------------------------------------------------------------------------
+# 5. Chat Cascades, Tombstones, L1/Scoped Cache & Selective Indexing Purge
+# ---------------------------------------------------------------------------
+
+
+def test_repository_delete_removes_chat_conversations_and_messages(sqlite_session: Session):
+    """RepositoryRepository.delete explicitly removes ChatConversation and ChatMessageRecord rows."""
+    from app.models.chat_conversation import ChatConversation, ChatMessageRecord
+
+    repo, _ = _create_test_hierarchy(sqlite_session)
+    other_repo, _ = _create_test_hierarchy(sqlite_session)
+
+    conv = ChatConversation(
+        id=uuid.uuid4(),
+        user_id=repo.user_id,
+        repository_id=repo.id,
+        title="Repo A discussion",
+        message_count=1,
+    )
+    other_conv = ChatConversation(
+        id=uuid.uuid4(),
+        user_id=other_repo.user_id,
+        repository_id=other_repo.id,
+        title="Repo B discussion",
+        message_count=1,
+    )
+    sqlite_session.add_all([conv, other_conv])
+    sqlite_session.flush()
+
+    msg = ChatMessageRecord(
+        id=uuid.uuid4(),
+        conversation_id=conv.id,
+        role="user",
+        content="How does indexing work?",
+    )
+    other_msg = ChatMessageRecord(
+        id=uuid.uuid4(),
+        conversation_id=other_conv.id,
+        role="user",
+        content="Other repo question",
+    )
+    sqlite_session.add_all([msg, other_msg])
+    sqlite_session.commit()
+
+    conv_id, msg_id = conv.id, msg.id
+    other_conv_id, other_msg_id = other_conv.id, other_msg.id
+
+    assert RepositoryRepository(sqlite_session).delete(repo.id) is True
+    sqlite_session.expunge_all()
+
+    assert sqlite_session.get(ChatConversation, conv_id) is None
+    assert sqlite_session.get(ChatMessageRecord, msg_id) is None
+    assert sqlite_session.get(ChatConversation, other_conv_id) is not None
+    assert sqlite_session.get(ChatMessageRecord, other_msg_id) is not None
+
+
+def test_repository_delete_sets_tombstone_before_commit_and_clears_on_rollback():
+    """Deletion sets repo:deleted:{id} tombstone before DB work and clears it if DB delete fails."""
+    from app.repositories.repository_repository import REPO_DELETED_TOMBSTONE_PREFIX
+
+    repo_id = uuid.uuid4()
+    mock_session = MagicMock()
+    mock_session.get.return_value = Repository(id=repo_id, user_id=uuid.uuid4(), name="repo")
+    mock_session.execute.side_effect = RuntimeError("DB failure")
+    mock_redis = MagicMock()
+
+    with pytest.raises(RuntimeError, match="DB failure"):
+        RepositoryRepository(mock_session).delete(repo_id, redis_client=mock_redis)
+
+    tombstone_key = f"{REPO_DELETED_TOMBSTONE_PREFIX}{repo_id}"
+    mock_redis.set.assert_any_call(tombstone_key, "1", ex=3600)
+    mock_redis.delete.assert_any_call(tombstone_key)
+
+
+def test_cleanup_redis_and_filesystem_scoping_clears_all_scopes_and_preserves_other_repos(
+    tmp_path: Path, monkeypatch
+):
+    """Redis cleanup scans all scopes (retrieval:v2:*:{repo_id}:*) and clears only target repo L1/snapshot caches."""
+    from ai.intelligence.models import RepositoryIntelligenceSnapshot
+    from ai.intelligence.snapshot_manager import RepositoryIntelligenceSnapshotManager
+    from ai.retrieval.cache import get_retrieval_cache
+    from ai.retrieval.cache_keys import (
+        _LOCAL_REPO_INDEX_VERSIONS,
+        build_retrieval_cache_key,
+        set_repository_index_version,
+    )
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("REPOSITORY_INTELLIGENCE_DIR", str(tmp_path / "intel"))
+
+    target_repo = uuid.uuid4()
+    other_repo = uuid.uuid4()
+
+    # Populate L1 cache and local index version map
+    cache = get_retrieval_cache(force_new=True)
+    set_repository_index_version(target_repo, "v-target")
+    set_repository_index_version(other_repo, "v-other")
+    key_target = build_retrieval_cache_key("q1", target_repo, scope="graph")
+    key_other = build_retrieval_cache_key("q2", other_repo, scope="graph")
+    cache.l1.set_sync(key_target, [{"id": "c1"}])
+    cache.l1.set_sync(key_other, [{"id": "c2"}])
+
+    # Populate snapshot in-memory cache for both repos
+    RepositoryIntelligenceSnapshotManager._cache.clear()
+    RepositoryIntelligenceSnapshotManager._cache[f"{target_repo}:latest"] = (
+        1.0,
+        RepositoryIntelligenceSnapshot(repository_id=str(target_repo), commit_sha="abc"),
+    )
+    RepositoryIntelligenceSnapshotManager._cache[f"{other_repo}:latest"] = (
+        1.0,
+        RepositoryIntelligenceSnapshot(repository_id=str(other_repo), commit_sha="def"),
+    )
+
+    mock_redis = MagicMock()
+    mock_redis.scan.side_effect = [
+        (0, [f"retrieval:v2:graph:{target_repo}:1:h1".encode()]),
+    ]
+    mock_redis.lrange.return_value = []
+
+    cleanup_repository_redis_resources(target_repo, redis_client=mock_redis)
+    cleanup_repository_filesystem_resources(target_repo)
+
+    # Scan must use wildcard scope pattern retrieval:v2:*:{target_repo}:*
+    mock_redis.scan.assert_called_with(
+        cursor=0, match=f"retrieval:v2:*:{target_repo}:*", count=100
+    )
+    mock_redis.delete.assert_any_call(f"retrieval:index_version:{target_repo}")
+
+    # Target repo evicted from L1 & local version map; other repo preserved
+    assert cache.l1.get_sync(key_target) is None
+    assert cache.l1.get_sync(key_other) is not None
+    assert str(target_repo) not in _LOCAL_REPO_INDEX_VERSIONS
+    assert str(other_repo) in _LOCAL_REPO_INDEX_VERSIONS
+
+    # Target repo snapshot evicted from memory; other repo snapshot preserved
+    assert f"{target_repo}:latest" not in RepositoryIntelligenceSnapshotManager._cache
+    assert f"{other_repo}:latest" in RepositoryIntelligenceSnapshotManager._cache
+    RepositoryIntelligenceSnapshotManager._cache.clear()
+
+
+def test_purge_repository_indexing_data_removes_vectors_and_preserves_repository_row(
+    sqlite_session: Session,
+):
+    """purge_repository_indexing_data deletes chunks, symbols, edges, and files while keeping Repo & Tasks."""
+    from app.repositories.repository_repository import purge_repository_indexing_data
+
+    repo, entities = _create_test_hierarchy(sqlite_session)
+    other_repo, other_entities = _create_test_hierarchy(sqlite_session)
+    repo_id = repo.id
+
+    stats = purge_repository_indexing_data(sqlite_session, repo_id)
+    sqlite_session.commit()
+    sqlite_session.expunge_all()
+
+    assert stats["code_chunks"] == 1
+    assert stats["repository_files"] == 1
+    assert stats["code_symbols"] == 2
+    assert stats["symbol_edges"] == 1
+
+    # Vector & indexing tables cleared for target repo
+    assert sqlite_session.get(CodeChunk, entities["chunk"].id) is None
+    assert sqlite_session.get(RepositoryFile, entities["file"].id) is None
+    assert sqlite_session.get(CodeSymbol, entities["parent_sym"].id) is None
+    assert sqlite_session.get(CodeSymbol, entities["child_sym"].id) is None
+    assert sqlite_session.get(SymbolEdge, entities["edge"].id) is None
+
+    # Repository row, memories, and tasks preserved
+    assert sqlite_session.get(Repository, repo_id) is not None
+    assert sqlite_session.get(MemoryEntry, entities["memory"].id) is not None
+    assert sqlite_session.get(Task, entities["task"].id) is not None
+
+    # Other repository completely untouched
+    assert sqlite_session.get(CodeChunk, other_entities["chunk"].id) is not None
+    assert sqlite_session.get(RepositoryFile, other_entities["file"].id) is not None
+
+
+@pytest.mark.asyncio
+async def test_incremental_indexer_aborts_before_embedding_when_tombstone_set(tmp_path: Path):
+    """IncrementalIndexer aborts before calling embed_documents if repo:deleted tombstone is active."""
+    src_file = tmp_path / "mod.py"
+    src_file.write_text("def hello():\n    return 1\n", encoding="utf-8")
+
+    mock_session = AsyncMock()
+    mock_result_repo = MagicMock()
+    mock_result_repo.first.return_value = (1,)
+    mock_result_files = MagicMock()
+    mock_result_files.fetchall.return_value = []
+    mock_session.execute = AsyncMock(side_effect=[mock_result_repo, mock_result_files])
+
+    mock_emb = AsyncMock()
+    mock_emb.dimensions = 768
+    mock_emb.profile_version = "jina-code-v1"
+    mock_emb.embed_documents = AsyncMock()
+
+    indexer = IncrementalIndexer(db_session=lambda: mock_session, embedding_service=mock_emb)
+    repo_id = uuid.uuid4()
+    scanned = [type("SF", (), {"path": "mod.py", "size_bytes": 24, "language": "python", "is_binary": False})()]
+
+    with patch("indexer.incremental.is_repository_deleted_tombstone_async", new=AsyncMock(side_effect=[False, True])):
+        res = await indexer._run_sync(
+            session=mock_session,
+            repository_id=repo_id,
+            scanned_files=scanned,
+            root_path=str(tmp_path),
+        )
+
+    assert res == {"indexed": 0, "skipped": 0, "reconciled_removed": 0, "graph_edges": 0}
+    assert not mock_emb.embed_documents.called
+    mock_session.rollback.assert_called_once()
+    assert not mock_session.commit.called
+
+
+@pytest.mark.asyncio
+async def test_sync_worker_aborts_immediately_when_tombstone_is_set():
+    """process_sync_job aborts cleanly without cloning or retrying when deletion tombstone exists."""
+    from app.services.sync_worker import process_sync_job
+
+    job_id = uuid.uuid4()
+    repo_id = uuid.uuid4()
+    user_id = uuid.uuid4()
+
+    mock_redis = AsyncMock()
+    mock_redis.exists = AsyncMock(return_value=1)
+    mock_gh = MagicMock()
+
+    with patch("app.services.sync_worker.SessionLocal") as mock_sf:
+        result = await process_sync_job(
+            job_id=job_id,
+            repository_id=repo_id,
+            user_id=user_id,
+            github_service=mock_gh,
+            redis_client=mock_redis,
+        )
+
+    assert result is True
+    assert not mock_sf.called
+    assert not mock_gh.clone_repository.called
+
+

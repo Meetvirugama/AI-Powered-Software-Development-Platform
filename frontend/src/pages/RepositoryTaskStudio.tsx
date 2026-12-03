@@ -1544,6 +1544,7 @@ export function RepositoryTaskStudio() {
                     taskId={taskDetail.task_id}
                     repositoryId={repoId}
                     plannedTargetFiles={latestPlan?.expected_files ?? []}
+                    canRevert={!['DRAFT_PR_CREATED', 'CANCELLED', 'PUBLISHING'].includes(taskDetail.status)}
                   />
                 )}
 

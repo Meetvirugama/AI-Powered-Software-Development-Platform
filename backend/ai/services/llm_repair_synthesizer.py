@@ -28,7 +28,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from ai.prompts import load_prompt
-from ai.services.edit_synthesizer import EditBlock, EditSynthesizer
+from ai.services.edit_synthesizer import EditBlock, EditSynthesizer, extract_line_window
 from app.core.secret_redaction import redact
 from app.schemas.repair import (
     DiagnosedFailure,
@@ -271,20 +271,7 @@ class LLMRepairSynthesizer:
         radius: int = 25,
     ) -> str:
         """Extract a numbered +-radius line window centered around target_line."""
-        if not content or not target_line or target_line < 1:
-            return ""
-        lines = content.splitlines()
-        if not lines:
-            return ""
-        clamped = min(target_line, len(lines))
-        start_idx = max(0, clamped - 1 - radius)
-        end_idx = min(len(lines), clamped + radius)
-        formatted = []
-        for idx in range(start_idx, end_idx):
-            lineno = idx + 1
-            marker = ">>>" if lineno == target_line else "   "
-            formatted.append(f"{marker} {lineno:4d} | {lines[idx]}")
-        return "\n".join(formatted)
+        return extract_line_window(content, target_line, radius=radius, include_line_numbers=True)
 
     @staticmethod
     def generate_unified_diff(file_path: str, original_content: str, patched_content: str) -> str:

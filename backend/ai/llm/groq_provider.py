@@ -411,9 +411,12 @@ class GroqProvider(LLMProvider):
         last_error: LLMError | None = None
         max_attempts = self._key_pool.max_attempts(self._max_retries)
         tried_keys: set[str] = set()
+        attempt = 0
+        payload_adjustments = 0
 
         async with self._semaphore:
-            for attempt in range(1, max_attempts + 1):
+            while attempt < max_attempts:
+                attempt += 1
                 api_key = await self._key_pool.acquire(exclude=tried_keys)
                 tried_keys.add(api_key)
                 client = self._get_client()
@@ -439,161 +442,96 @@ class GroqProvider(LLMProvider):
                         )
 
                     if resp.status_code == 400:
-                        err_body = _redact_key(resp.text[:200], self._api_keys, api_key)
+                        raw_text_full = resp.text or ""
+                        err_body = _redact_key(raw_text_full[:200], self._api_keys, api_key)
+                        err_inspect = _redact_key(raw_text_full[:1000], self._api_keys, api_key)
                         try:
                             err_data = resp.json()
                             if isinstance(err_data, dict):
-                                raw_msg = err_data.get("error", {}).get("message", err_body)
+                                err_obj = err_data.get("error", {}) or {}
+                                raw_msg = err_obj.get("message", err_body)
+                                err_code = err_obj.get("code", "")
                                 err_body = _redact_key(str(raw_msg), self._api_keys, api_key)
+                                err_inspect = f"{err_code} {err_body} {err_inspect}"
                         except (json.JSONDecodeError, ValueError, TypeError):
                             logger.debug("groq_400_raw_body_fallback")
 
-                        # If constrained JSON schema fails, fall back cleanly without response_format
-                        if (
-                            "json" in str(err_body).lower()
-                            or "schema" in str(err_body).lower()
-                            or "response_format" in str(err_body).lower()
-                        ) and "response_format" in payload:
-                            logger.info("groq_retrying_without_response_format_constraint")
-                            payload.pop("response_format", None)
-                            next_key = self._next_key()
-                            resp = await client.post(
-                                _GROQ_CHAT_URL,
-                                headers={
-                                    "Authorization": f"Bearer {next_key}",
-                                    "Content-Type": "application/json",
-                                },
-                                json=payload,
+                        # Degrade constrained response_format gracefully: json_schema -> json_object -> plain
+                        err_lower = err_inspect.lower()
+                        is_format_error = any(
+                            kw in err_lower
+                            for kw in (
+                                "json",
+                                "schema",
+                                "response_format",
+                                "strict",
+                                "grammar",
+                                "minlength",
+                                "maxlength",
+                                "minimum",
+                                "maximum",
+                                "additionalproperties",
+                                "failed to validate",
+                                "failed_generation",
+                                "unsupported",
                             )
-                            latency_ms = (time.monotonic_ns() - start_ns) / 1_000_000
-                            api_key = next_key
-                            if resp.status_code == 200:
-                                return self._parse_response(
-                                    resp.json(),
-                                    latency_ms=latency_ms,
-                                    model=resolved_model,
-                                    schema=request.response_schema,
-                                )
-                            if resp.status_code == 400:
-                                retry_err_body = _redact_key(
-                                    resp.text[:200], self._api_keys, api_key
-                                )
-                                raise LLMUnavailableError(
-                                    f"Groq 400 Bad Request: {retry_err_body}",
-                                    status_code=400,
-                                    provider=self.provider_name,
-                                )
-                        else:
-                            raise LLMUnavailableError(
-                                f"Groq 400 Bad Request: {err_body}",
-                                status_code=400,
-                                provider=self.provider_name,
-                            )
+                        )
+                        if is_format_error and "response_format" in payload and payload_adjustments < 4:
+                            cur_rf = payload.get("response_format")
+                            if isinstance(cur_rf, dict) and cur_rf.get("type") == "json_schema":
+                                logger.info("groq_degrading_json_schema_to_json_object")
+                                payload["response_format"] = {"type": "json_object"}
+                            else:
+                                logger.info("groq_retrying_without_response_format_constraint")
+                                payload.pop("response_format", None)
+                            payload_adjustments += 1
+                            attempt = max(0, attempt - 1)
+                            tried_keys.discard(api_key)
+                            continue
+                        raise LLMUnavailableError(
+                            f"Groq 400 Bad Request: {err_body}",
+                            status_code=400,
+                            provider=self.provider_name,
+                        )
 
                     if resp.status_code == 413:
-                        curr_max = int(payload.get("max_tokens", 3200))
                         raw_413 = resp.text
                         limit_tok, requested_tok = _parse_413_token_bounds(raw_413)
-
-                        retry_max_tokens: int | None = None
-                        if limit_tok is not None and requested_tok is not None:
-                            estimated_input = max(0, requested_tok - curr_max)
-                            candidate = limit_tok - estimated_input - 32
-                            if _MIN_VIABLE_RETRY_OUTPUT_TOKENS <= candidate < curr_max:
-                                retry_max_tokens = min(1800, candidate)
-                        elif curr_max > 1800:
-                            retry_max_tokens = 1800
-
-                        if retry_max_tokens is not None:
-                            logger.warning(
-                                "groq_413_payload_too_large_reducing_max_tokens",
-                                extra={
-                                    "old_max_tokens": curr_max,
-                                    "new_max_tokens": retry_max_tokens,
-                                    "limit_tokens": limit_tok,
-                                    "requested_tokens": requested_tok,
-                                },
-                            )
-                            payload["max_tokens"] = retry_max_tokens
-                            next_key = self._next_key()
-                            resp = await client.post(
-                                _GROQ_CHAT_URL,
-                                headers={
-                                    "Authorization": f"Bearer {next_key}",
-                                    "Content-Type": "application/json",
-                                },
-                                json=payload,
-                            )
-                            latency_ms = (time.monotonic_ns() - start_ns) / 1_000_000
-                            api_key = next_key
-                            if resp.status_code == 200:
-                                return self._parse_response(
-                                    resp.json(),
-                                    latency_ms=latency_ms,
-                                    model=resolved_model,
-                                    schema=request.response_schema,
-                                )
-                            if resp.status_code in (401, 403):
-                                raise LLMAuthenticationError(
-                                    f"Groq authentication failed (HTTP {resp.status_code}).",
-                                    status_code=resp.status_code,
-                                    provider=self.provider_name,
-                                )
-                            if resp.status_code == 429:
-                                retry_after = parse_retry_after(getattr(resp, "headers", None))
-                                raise LLMRateLimitError(
-                                    "Groq rate limit exceeded (HTTP 429).",
-                                    retry_after=retry_after,
-                                    provider=self.provider_name,
-                                )
-                            if resp.status_code >= 500:
-                                safe_5xx = _redact_key(resp.text[:200], self._api_keys, api_key)
-                                raise LLMUnavailableError(
-                                    f"Groq server error (HTTP {resp.status_code}): {safe_5xx}",
-                                    status_code=resp.status_code,
-                                    provider=self.provider_name,
-                                )
-                        if resp.status_code == 413:
-                            safe_413 = _redact_key(resp.text[:250], self._api_keys, api_key)
-                            final_limit, final_req = _parse_413_token_bounds(resp.text)
-                            raise LLMPayloadTooLargeError(
-                                f"Groq payload too large (HTTP 413): {safe_413}",
-                                provider=self.provider_name,
-                                requested_tokens=final_req or requested_tok,
-                                limit_tokens=final_limit or limit_tok,
-                            )
+                        if payload_adjustments < 4 and self._compact_payload_for_413(
+                            payload,
+                            limit_tokens=limit_tok,
+                            requested_tokens=requested_tok,
+                        ):
+                            payload_adjustments += 1
+                            attempt = max(0, attempt - 1)
+                            tried_keys.discard(api_key)
+                            continue
+                        safe_413 = _redact_key(raw_413[:250], self._api_keys, api_key)
+                        raise LLMPayloadTooLargeError(
+                            f"Groq payload too large (HTTP 413): {safe_413}",
+                            provider=self.provider_name,
+                            requested_tokens=requested_tok,
+                            limit_tokens=limit_tok,
+                        )
 
                     if resp.status_code == 404:
-                        if resolved_model != _DEFAULT_MODEL:
+                        if resolved_model != _DEFAULT_MODEL and payload_adjustments < 3:
                             logger.warning(
                                 "groq_model_not_found_retrying_default",
                                 extra={"model": resolved_model, "default": _DEFAULT_MODEL},
                             )
                             resolved_model = _DEFAULT_MODEL
                             payload["model"] = _DEFAULT_MODEL
-                            resp = await client.post(
-                                _GROQ_CHAT_URL,
-                                headers={
-                                    "Authorization": f"Bearer {api_key}",
-                                    "Content-Type": "application/json",
-                                },
-                                json=payload,
-                            )
-                            latency_ms = (time.monotonic_ns() - start_ns) / 1_000_000
-                            if resp.status_code == 200:
-                                return self._parse_response(
-                                    resp.json(),
-                                    latency_ms=latency_ms,
-                                    model=resolved_model,
-                                    schema=request.response_schema,
-                                )
-                        if resp.status_code == 404:
-                            safe_404 = _redact_key(resp.text[:200], self._api_keys, api_key)
-                            raise LLMUnavailableError(
-                                f"Groq model '{resolved_model}' not found (HTTP 404): {safe_404}",
-                                status_code=404,
-                                provider=self.provider_name,
-                            )
+                            payload_adjustments += 1
+                            attempt = max(0, attempt - 1)
+                            tried_keys.discard(api_key)
+                            continue
+                        safe_404 = _redact_key(resp.text[:200], self._api_keys, api_key)
+                        raise LLMUnavailableError(
+                            f"Groq model '{resolved_model}' not found (HTTP 404): {safe_404}",
+                            status_code=404,
+                            provider=self.provider_name,
+                        )
 
                     if resp.status_code in (401, 403):
                         await self._key_pool.mark_invalid(api_key)
@@ -677,6 +615,86 @@ class GroqProvider(LLMProvider):
 
     def _next_key(self) -> str:
         return self._key_pool.acquire_sync()
+
+    @staticmethod
+    def _compact_payload_for_413(
+        payload: dict[str, Any],
+        *,
+        limit_tokens: int | None = None,
+        requested_tokens: int | None = None,
+    ) -> bool:
+        """Intelligently shrink payload size / max_tokens after HTTP 413 when doing so can fit."""
+        curr_max = int(payload.get("max_tokens") or 3200)
+
+        # When Groq provides exact (Limit, Requested) bounds, avoid futile retries if input alone
+        # already meets/exceeds the TPM limit unless a schema downgrade or prompt compaction applies.
+        if limit_tokens is not None and requested_tokens is not None:
+            estimated_input = max(0, requested_tokens - curr_max)
+            candidate = limit_tokens - estimated_input - 32
+            if _MIN_VIABLE_RETRY_OUTPUT_TOKENS <= candidate < curr_max:
+                new_max = min(1800, candidate)
+                logger.warning(
+                    "groq_413_payload_too_large_reducing_max_tokens",
+                    extra={
+                        "old_max_tokens": curr_max,
+                        "new_max_tokens": new_max,
+                        "limit_tokens": limit_tokens,
+                        "requested_tokens": requested_tokens,
+                    },
+                )
+                payload["max_tokens"] = new_max
+                return True
+        else:
+            if curr_max > 1800:
+                logger.warning(
+                    "groq_413_payload_too_large_reducing_max_tokens",
+                    extra={"old_max_tokens": curr_max, "new_max_tokens": 1800},
+                )
+                payload["max_tokens"] = 1800
+                return True
+
+        cur_rf = payload.get("response_format")
+        if isinstance(cur_rf, dict) and cur_rf.get("type") == "json_schema":
+            logger.warning("groq_413_downgrading_json_schema_to_json_object")
+            payload["response_format"] = {"type": "json_object"}
+            if curr_max > 1200 and requested_tokens is None:
+                payload["max_tokens"] = 1200
+            return True
+
+        if requested_tokens is None and curr_max > 1024:
+            logger.warning(
+                "groq_413_payload_too_large_reducing_max_tokens",
+                extra={"old_max_tokens": curr_max, "new_max_tokens": 1024},
+            )
+            payload["max_tokens"] = 1024
+            return True
+
+        msgs = payload.get("messages")
+        if isinstance(msgs, list):
+            longest_idx = -1
+            longest_len = 0
+            for idx, msg in enumerate(msgs):
+                if isinstance(msg, dict) and msg.get("role") != "system":
+                    c = msg.get("content")
+                    if isinstance(c, str) and len(c) > longest_len:
+                        longest_len = len(c)
+                        longest_idx = idx
+            if longest_idx >= 0 and longest_len > 4000:
+                raw = msgs[longest_idx]["content"]
+                target_len = max(3000, int(longest_len * 0.55))
+                head_len = int(target_len * 0.65)
+                tail_len = target_len - head_len
+                msgs[longest_idx]["content"] = (
+                    raw[:head_len]
+                    + "\n\n[... middle content omitted to fit Groq payload limit ...]\n\n"
+                    + raw[-tail_len:]
+                )
+                logger.warning(
+                    "groq_413_compacted_user_prompt",
+                    extra={"old_chars": longest_len, "new_chars": len(msgs[longest_idx]["content"])},
+                )
+                return True
+        return False
 
     def _resolve_model(self, requested: str) -> str:
         cleaned = (requested or "").strip()
@@ -806,14 +824,20 @@ class GroqProvider(LLMProvider):
                 )
             )
 
+        usage = data.get("usage", {})
+        finish_reason = choice.get("finish_reason")
+
         if not content and not tool_calls:
+            if finish_reason == "length" and schema is not None:
+                raise LLMValidationError(
+                    "Groq response truncated at max_tokens before emitting JSON content.",
+                    raw_response="",
+                    provider=self.provider_name,
+                )
             raise LLMUnavailableError(
                 "Groq response message contained no content or tool calls.",
                 provider=self.provider_name,
             )
-
-        usage = data.get("usage", {})
-        finish_reason = choice.get("finish_reason")
 
         if schema is not None and not tool_calls:
             self._validate_structured_output(content, schema)
@@ -904,7 +928,7 @@ class GroqProvider(LLMProvider):
                                 status_code=resp.status_code,
                                 provider=self.provider_name,
                             )
-                            if attempt < _MAX_RETRIES:
+                            if attempt < max_attempts:
                                 wait_time = _BACKOFF_BASE_SECONDS * (2 ** (attempt - 1))
                                 await asyncio.sleep(wait_time)
                             continue

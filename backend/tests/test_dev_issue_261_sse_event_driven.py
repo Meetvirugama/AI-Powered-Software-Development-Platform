@@ -246,3 +246,132 @@ async def test_sse_tenant_isolation_filter():
 
         await gen.aclose()
 
+
+@pytest.mark.asyncio
+async def test_emit_sse_event_nonblocking_from_worker_thread_delivers_across_loops():
+    """BUG-01: emit_sse_event_nonblocking from a sync thread delivers to stream_events without loop error."""
+    import threading
+    from app.services.sse_redis_streams import (
+        configure_sse_broker,
+        emit_sse_event_nonblocking,
+        publish_task_status_event,
+    )
+
+    user_id = str(uuid4())
+    req = _make_dummy_request(user_id=user_id)
+    loop = asyncio.get_running_loop()
+    configure_sse_broker(redis_client=None, loop=loop)
+
+    with patch("app.api.v1.events.get_redis_async", side_effect=ConnectionError("No Redis")):
+        response = await stream_events(req)
+        gen = response.body_iterator
+        init_frame = await anext(gen)
+        assert "connected" in init_frame
+
+        # First bind ring buffer on main loop, then emit from a separate worker thread
+        def _worker():
+            emit_sse_event_nonblocking(
+                publish_task_status_event(
+                    user_id=user_id,
+                    task_id="task-thread-1",
+                    status="EXECUTING",
+                )
+            )
+
+        t = threading.Thread(target=_worker)
+        t.start()
+        t.join(timeout=2.0)
+
+        frame = await asyncio.wait_for(anext(gen), timeout=1.5)
+        assert "task.status.updated" in frame
+        assert "task-thread-1" in frame
+        await gen.aclose()
+
+
+@pytest.mark.asyncio
+async def test_sse_broker_ring_buffer_handles_separate_asyncio_run_loops():
+    """BUG-01: _InMemoryStreamRingBuffer does not fail when accessed from distinct event loops."""
+    import threading
+    from app.services.sse_redis_streams import (
+        configure_sse_broker,
+        emit_sse_event_nonblocking,
+        publish_task_status_event,
+    )
+
+    user_id = str(uuid4())
+    req = _make_dummy_request(user_id=user_id)
+    # Deliberately clear main loop so emit_sse_event_nonblocking uses asyncio.run() in thread
+    configure_sse_broker(redis_client=None, loop=None)
+
+    with patch("app.api.v1.events.get_redis_async", side_effect=ConnectionError("No Redis")):
+        response = await stream_events(req)
+        gen = response.body_iterator
+        await anext(gen)
+
+        def _worker():
+            emit_sse_event_nonblocking(
+                publish_task_status_event(
+                    user_id=user_id,
+                    task_id="task-separate-loop",
+                    status="VERIFIED",
+                )
+            )
+
+        t = threading.Thread(target=_worker)
+        t.start()
+        t.join(timeout=2.0)
+
+        frame = await asyncio.wait_for(anext(gen), timeout=1.5)
+        assert "task-separate-loop" in frame
+        await gen.aclose()
+
+
+@pytest.mark.asyncio
+async def test_sse_ticket_endpoint_authenticates_single_use_and_rejects_replay(
+    client, test_user, auth_headers
+):
+    """BUG-22: POST /api/v1/events/ticket issues single-use ticket consumed once by stream_events."""
+    # Unauthenticated ticket request fails closed with 401
+    unauth_resp = client.post("/api/v1/events/ticket")
+    assert unauth_resp.status_code == 401
+
+    resp = client.post("/api/v1/events/ticket", headers=auth_headers)
+    assert resp.status_code == 200
+    body = resp.json()
+    ticket = body["ticket"]
+    assert isinstance(ticket, str) and len(ticket) >= 16
+
+    # First consumption succeeds
+    req1 = _make_dummy_request(query_params={"ticket": ticket})
+    with patch("app.api.v1.events.get_redis_async", side_effect=ConnectionError("No Redis")):
+        sse_resp1 = await stream_events(req1)
+        gen1 = sse_resp1.body_iterator
+        frame1 = await anext(gen1)
+        assert '"authenticated": true' in frame1
+        await gen1.aclose()
+
+    # Replay must NOT authenticate
+    req2 = _make_dummy_request(query_params={"ticket": ticket})
+    with patch("app.api.v1.events.get_redis_async", side_effect=ConnectionError("No Redis")):
+        sse_resp2 = await stream_events(req2)
+        gen2 = sse_resp2.body_iterator
+        frame2 = await anext(gen2)
+        assert '"authenticated": false' in frame2
+        await gen2.aclose()
+
+
+@pytest.mark.asyncio
+async def test_stream_events_offloads_repository_list_to_run_db():
+    """BUG-18: stream_events uses run_db instead of synchronous DB query on the event loop."""
+    user_id = str(uuid4())
+    req = _make_dummy_request(user_id=user_id)
+
+    with patch("app.api.v1.events.run_db", new=AsyncMock(return_value=[])) as mock_run_db, \
+         patch("app.api.v1.events.get_redis_async", side_effect=ConnectionError("No Redis")):
+        response = await stream_events(req)
+        gen = response.body_iterator
+        await anext(gen)
+        assert mock_run_db.called
+        await gen.aclose()
+
+

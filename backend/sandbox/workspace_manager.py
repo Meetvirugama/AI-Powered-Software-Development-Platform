@@ -102,6 +102,7 @@ from sandbox.exceptions import (
 from sandbox.path_guard import WorkspacePathGuard
 from sandbox.resource_monitor import WorkspaceResourceMonitor
 from sandbox.test_runner import WorkspaceTestRunner
+from sandbox.workspace_security import copy_repository_safely
 
 logger = logging.getLogger(__name__)
 
@@ -320,8 +321,9 @@ class WorkspaceManager:
     ) -> None:
         if not token or not re.fullmatch(r"https://github\.com/[\w.-]+/[\w.-]+\.git", url):
             raise WorkspaceCreationError("Authenticated GitHub repository access is required.")
-        if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", revision):
+        if not re.fullmatch(r"[0-9a-fA-F]{40}|[0-9a-fA-F]{64}", revision):
             raise WorkspaceCreationError("Workspace checkout requires the full approved commit SHA.")
+        normalized_revision = revision.lower()
         _validate_ref_or_option(branch, "branch name")
         if branch.casefold() in PROTECTED_BRANCHES:
             raise WorkspaceProtectedBranchError("Workspace checkout requires a task branch.")
@@ -339,11 +341,12 @@ class WorkspaceManager:
                 raise WorkspaceCreationError(f"Git {args[0]} failed while preparing the approved commit.")
             return proc.stdout.strip()
 
-        git("init")
+        init_args = ["init", "--object-format=sha256"] if len(normalized_revision) == 64 else ["init"]
+        git(*init_args)
         git("remote", "add", "origin", url)
-        git("fetch", "--no-tags", "--depth=1", "origin", revision, authenticated=True)
+        git("fetch", "--no-tags", "--depth=1", "origin", normalized_revision, authenticated=True)
         git("checkout", "-b", branch, "FETCH_HEAD")
-        if git("rev-parse", "HEAD") != revision:
+        if git("rev-parse", "HEAD").lower() != normalized_revision:
             raise WorkspaceCreationError("The checked-out commit differs from the approved revision.")
 
     @staticmethod
@@ -404,46 +407,10 @@ class WorkspaceManager:
                     extra={"error": str(e)},
                 )
 
-        # Fallback to isolated directory copy if repo_root is provided, or create empty sandbox
+        # Fallback to isolated directory copy using shared secret/symlink security policy
         workspace_path.mkdir(parents=True, exist_ok=True)
         if repo_root and repo_root.exists():
-            for item in repo_root.iterdir():
-                if item.name in (".workspaces", "venv", "__pycache__", ".pytest_cache", "node_modules"):
-                    continue
-                if item.name == ".git":
-                    # Copy .git (excluding worktrees) to preserve full git history & reduce subprocess calls (BUG-FINAL-09)
-                    dest = workspace_path / ".git"
-                    try:
-                        shutil.copytree(
-                            item,
-                            dest,
-                            symlinks=False,
-                            ignore=shutil.ignore_patterns("worktrees", "*.lock"),
-                        )
-                    except (shutil.Error, OSError) as exc:
-                        logger.debug("Worktrees copy notice: %s", exc)
-                    continue
-                if item.is_symlink():
-                    continue
-                dest = workspace_path / item.name
-                if item.is_dir():
-                    resolved_repo_root = repo_root.resolve()
-
-                    def _ignore_unsafe_entries(src_dir: str, names: list[str], root: Path = resolved_repo_root) -> set[str]:
-                        ignored = set(shutil.ignore_patterns(".git*", "__pycache__")(src_dir, names))
-                        for name in names:
-                            candidate = Path(src_dir) / name
-                            if candidate.is_symlink():
-                                try:
-                                    target = candidate.resolve()
-                                    target.relative_to(root)
-                                except (ValueError, OSError):
-                                    ignored.add(name)
-                        return ignored
-
-                    shutil.copytree(item, dest, symlinks=True, ignore=_ignore_unsafe_entries)
-                elif item.is_file():
-                    shutil.copy2(item, dest, follow_symlinks=False)
+            copy_repository_safely(repo_root, workspace_path, include_git=True)
 
         # In directory_copy mode, checkout task branch or initialize repository baseline
         if (workspace_path / ".git").exists():

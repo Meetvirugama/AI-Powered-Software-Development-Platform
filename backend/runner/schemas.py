@@ -70,7 +70,14 @@ class RunnerExecuteRequest(BaseModel):
     cwd: str | None = Field(default=None, description="Relative or absolute sub-path in workspace.")
     timeout_seconds: int = Field(default=30, ge=1, le=300, description="Execution timeout budget.")
     custom_env: dict[str, str] = Field(default_factory=dict, description="Safe environment overrides.")
-    network_enabled: bool = Field(default=False, description="Whether network egress is permitted (Phase A vs Phase B).")
+    execution_policy: str = Field(
+        default="offline_exec",
+        description="Server-enforced execution policy: 'offline_exec' (default, no network) or 'dependency_install'.",
+    )
+    network_enabled: bool = Field(
+        default=False,
+        description="Deprecated caller hint; rejected unless permitted by server-side execution_policy.",
+    )
 
 
 class RunnerFileReadResponse(BaseModel):

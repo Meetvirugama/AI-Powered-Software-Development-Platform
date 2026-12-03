@@ -21,6 +21,7 @@ class AutonomousWorkflowStatus(str, Enum):
     """Lifecycle states for autonomous task execution workflow."""
 
     QUEUED = "QUEUED"
+    CLAIMED = "CLAIMED"
     RUNNING = "RUNNING"
     SYNTHESIZING = "SYNTHESIZING"
     VALIDATING = "VALIDATING"
@@ -28,6 +29,8 @@ class AutonomousWorkflowStatus(str, Enum):
     REPAIRING = "REPAIRING"
     VERIFYING = "VERIFYING"
     WAITING_FOR_APPROVAL = "WAITING_FOR_APPROVAL"
+    RETRYING = "RETRYING"
+    NEEDS_REVIEW = "NEEDS_REVIEW"
     COMPLETED = "COMPLETED"
     FAILED = "FAILED"
     CANCELLED = "CANCELLED"

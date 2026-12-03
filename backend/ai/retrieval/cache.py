@@ -43,6 +43,7 @@ __all__ = [
     "RetrievalResultCache",
     "TwoLevelRetrievalCache",
     "get_retrieval_cache",
+    "invalidate_repository_local_cache",
 ]
 
 
@@ -559,3 +560,17 @@ def get_retrieval_cache(
             enabled=getattr(settings, "retrieval_cache_enabled", True),
         )
     return _GLOBAL_RETRIEVAL_CACHE
+
+
+def invalidate_repository_local_cache(repository_id: UUID | str) -> int:
+    """Synchronously evict a repository's L1 retrieval entries and local index version."""
+    from .cache_keys import clear_repository_index_version
+
+    clear_repository_index_version(repository_id)
+    if _GLOBAL_RETRIEVAL_CACHE is None:
+        return 0
+    l1 = getattr(_GLOBAL_RETRIEVAL_CACHE, "l1", None)
+    lru = getattr(l1, "_lru", None) if l1 is not None else None
+    if lru is not None and hasattr(lru, "invalidate_repository"):
+        return int(lru.invalidate_repository(repository_id) or 0)
+    return 0

@@ -28,7 +28,7 @@ from app.schemas.health import (
     ReadinessResponse,
     WorkerHeartbeatSummary,
 )
-from sandbox.container_backend import container_runtime_available
+from sandbox.container_backend import container_runtime_available, gvisor_runtime_registered
 
 logger = logging.getLogger(__name__)
 
@@ -133,18 +133,25 @@ async def _sandbox_backend_ready(settings: Settings) -> bool:
                 result = await client.get(f"{settings.runner_base_url.rstrip('/')}/health")
                 result.raise_for_status()
                 data = result.json()
+            gvisor_ok = data.get("gvisor_verified") is True if settings.is_production else True
             return (
                 isinstance(data, dict)
                 and data.get("status") == "healthy"
                 and data.get("backend") == "container"
                 and data.get("shared_workspace_ready") is True
+                and gvisor_ok
             )
         except (httpx.HTTPError, httpx.InvalidURL, ValueError):
             logger.debug("readiness_check_runner_failed")
             return False
     if backend == "container":
-        return await asyncio.to_thread(container_runtime_available)
-    return backend == "local"
+        docker_ok = await asyncio.to_thread(container_runtime_available)
+        if not docker_ok:
+            return False
+        if settings.is_production:
+            return await asyncio.to_thread(gvisor_runtime_registered)
+        return True
+    return backend == "local" and not settings.is_production
 
 
 def _count_webhook_backlog() -> int:
@@ -330,10 +337,19 @@ async def health_readiness(request: Request, response: Response) -> ReadinessRes
             logger.debug("readiness_check_oldest_running_job_failed")
 
     if redis_health.status == "healthy":
-        try:
+        def _collect_redis_ops_metrics() -> tuple[
+            list[WorkerHeartbeatSummary],
+            list[str],
+            float | None,
+            int | None,
+            int | None,
+            int | None,
+        ]:
             r = get_redis()
             now_ts = time.time()
             keys = _collect_worker_heartbeat_keys(r)
+            collected_workers: list[WorkerHeartbeatSummary] = []
+            collected_versions: list[str] = []
             for k in keys:
                 raw_val = r.get(k)
                 if not isinstance(raw_val, (str, bytes)) or not raw_val:
@@ -350,9 +366,9 @@ async def health_readiness(request: Request, response: Response) -> ReadinessRes
                     if (
                         isinstance(commit_sha, str)
                         and commit_sha
-                        and commit_sha not in worker_versions
+                        and commit_sha not in collected_versions
                     ):
-                        worker_versions.append(commit_sha)
+                        collected_versions.append(commit_sha)
                     raw_job_started = hb_data.get("job_started_at")
                     job_started_at: float | None = None
                     job_age_s: float | None = None
@@ -361,7 +377,7 @@ async def health_readiness(request: Request, response: Response) -> ReadinessRes
                     ):
                         job_started_at = float(raw_job_started)
                         job_age_s = max(0.0, now_ts - job_started_at)
-                    active_workers.append(
+                    collected_workers.append(
                         WorkerHeartbeatSummary(
                             worker_id=str(hb_data.get("worker_id") or k),
                             commit_sha=commit_sha if isinstance(commit_sha, str) else None,
@@ -381,19 +397,34 @@ async def health_readiness(request: Request, response: Response) -> ReadinessRes
                     )
                 except Exception as exc:
                     logger.debug("Failed parsing worker heartbeat JSON: %s", exc)
-            if active_workers:
-                sync_worker_heartbeat_age_s = min(w.heartbeat_age_s for w in active_workers)
 
+            min_hb_age = (
+                min(w.heartbeat_age_s for w in collected_workers) if collected_workers else None
+            )
+            q_depth: int | None = None
+            p_depth: int | None = None
+            d_depth: int | None = None
             if hasattr(r, "llen"):
                 raw_q = r.llen("sync_jobs")
                 if isinstance(raw_q, int) and not isinstance(raw_q, bool):
-                    queue_depth = raw_q
+                    q_depth = raw_q
                 raw_p = r.llen("sync_jobs:processing")
                 if isinstance(raw_p, int) and not isinstance(raw_p, bool):
-                    processing_depth = raw_p
+                    p_depth = raw_p
                 raw_d = r.llen("sync_jobs:dead_letter")
                 if isinstance(raw_d, int) and not isinstance(raw_d, bool):
-                    dead_letter_depth = raw_d
+                    d_depth = raw_d
+            return collected_workers, collected_versions, min_hb_age, q_depth, p_depth, d_depth
+
+        try:
+            (
+                active_workers,
+                worker_versions,
+                sync_worker_heartbeat_age_s,
+                queue_depth,
+                processing_depth,
+                dead_letter_depth,
+            ) = await asyncio.wait_for(asyncio.to_thread(_collect_redis_ops_metrics), timeout=3.0)
         except Exception as exc:
             logger.debug("operational_metrics_redis_error", extra={"error": str(exc)})
 
@@ -406,8 +437,38 @@ async def health_readiness(request: Request, response: Response) -> ReadinessRes
     if not worker_liveness_ok and ((queue_depth or 0) > 0 or (processing_depth or 0) > 0):
         worker_progress_ok = False
 
+    workflow_worker_alive: bool | None = None
+    workflow_queue_depth: int | None = None
+    workflow_processing_depth: int | None = None
+    workflow_retry_depth: int | None = None
+    workflow_dead_letter_depth: int | None = None
+    if redis_health.status == "healthy":
+        def _collect_workflow_ops_metrics() -> tuple[bool, dict[str, int]]:
+            from app.workers.workflow_worker import (
+                get_workflow_queue_metrics,
+                is_workflow_worker_alive,
+            )
+
+            r_wf = get_redis()
+            return is_workflow_worker_alive(r_wf), get_workflow_queue_metrics(r_wf)
+
+        try:
+            workflow_worker_alive, wf_metrics = await asyncio.wait_for(
+                asyncio.to_thread(_collect_workflow_ops_metrics),
+                timeout=3.0,
+            )
+            workflow_queue_depth = wf_metrics["queue_depth"]
+            workflow_processing_depth = wf_metrics["processing_depth"]
+            workflow_retry_depth = wf_metrics["retry_depth"]
+            workflow_dead_letter_depth = wf_metrics["dead_letter_depth"]
+        except Exception as wf_exc:
+            logger.debug("workflow_metrics_readiness_error: %s", wf_exc)
+
     scanner_availability = await asyncio.to_thread(_collect_scanner_availability)
     sandbox_backend_ok = await _sandbox_backend_ready(settings)
+    gvisor_verified: bool | None = None
+    if settings.sandbox_backend.strip().lower() == "container":
+        gvisor_verified = await asyncio.to_thread(gvisor_runtime_registered)
 
     operations = OperationalReadinessMetrics(
         app_commit_sha=getattr(settings, "app_commit_sha", None),
@@ -423,6 +484,12 @@ async def health_readiness(request: Request, response: Response) -> ReadinessRes
         webhook_backlog=webhook_backlog,
         scanner_availability=scanner_availability,
         sandbox_backend_ok=sandbox_backend_ok,
+        gvisor_verified=gvisor_verified,
+        workflow_worker_alive=workflow_worker_alive,
+        workflow_queue_depth=workflow_queue_depth,
+        workflow_processing_depth=workflow_processing_depth,
+        workflow_retry_depth=workflow_retry_depth,
+        workflow_dead_letter_depth=workflow_dead_letter_depth,
     )
 
     # Determine overall status

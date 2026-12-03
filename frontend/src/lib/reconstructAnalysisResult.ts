@@ -32,6 +32,7 @@ export type ReopenedAnalysisResult =
   | {
       kind: 'review';
       runId: string;
+      target: AnalysisTarget;
       reviewResult: ReviewReportResponse;
     }
   | {
@@ -267,6 +268,7 @@ export function reconstructAnalysisResult(
     return {
       kind: 'review',
       runId,
+      target,
       reviewResult,
     };
   }

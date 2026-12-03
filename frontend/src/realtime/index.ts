@@ -6,7 +6,7 @@
  * with jittered exponential backoff and cursor resume when connectivity drops.
  */
 import { NAMED_SSE_EVENTS, type SseEnvelope, type SseHandlers } from "./events";
-import { API_BASE_URL } from "../services/api";
+import { API_BASE_URL, apiClient, getStoredToken } from "../services/api";
 
 const SSE_ENDPOINT = `${API_BASE_URL.replace(/\/+$/, "")}/events`;
 
@@ -79,13 +79,16 @@ export class RealtimeClient {
     };
   }
 
-  private buildEndpointUrl(): string {
+  private buildEndpointUrl(ticket?: string | null): string {
     const params: string[] = [];
     if (this.lastEventId) {
       params.push(`last_event_id=${encodeURIComponent(this.lastEventId)}`);
     }
     if (this.channel) {
       params.push(`channel=${encodeURIComponent(this.channel)}`);
+    }
+    if (ticket) {
+      params.push(`ticket=${encodeURIComponent(ticket)}`);
     }
     if (params.length === 0) {
       return SSE_ENDPOINT;
@@ -137,8 +140,32 @@ export class RealtimeClient {
       return;
     }
 
+    const token = getStoredToken();
+    if (token) {
+      void (async () => {
+        let ticket: string | null = null;
+        try {
+          const resp = await apiClient.post<{ ticket?: string }>("/events/ticket");
+          if (typeof resp.data?.ticket === "string" && resp.data.ticket) {
+            ticket = resp.data.ticket;
+          }
+        } catch {
+          // Fall back to cookie auth if ticket request fails
+        }
+        if (this.status === "DISCONNECTED" || this.eventSource) {
+          return;
+        }
+        this.openEventSource(ticket);
+      })();
+      return;
+    }
+
+    this.openEventSource(null);
+  }
+
+  private openEventSource(ticket: string | null) {
     try {
-      const endpointUrl = this.buildEndpointUrl();
+      const endpointUrl = this.buildEndpointUrl(ticket);
       this.eventSource = new EventSource(endpointUrl, { withCredentials: true });
 
       this.eventSource.onopen = () => {

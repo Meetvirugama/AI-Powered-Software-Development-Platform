@@ -640,10 +640,11 @@ export interface RepositoryTaskChangesTabProps {
   taskId: string;
   repositoryId: string;
   plannedTargetFiles: string[];
+  canRevert?: boolean;
 }
 
 export const RepositoryTaskChangesTab: React.FC<RepositoryTaskChangesTabProps> = memo(
-  ({ taskId, repositoryId, plannedTargetFiles }) => (
+  ({ taskId, repositoryId, plannedTargetFiles, canRevert }) => (
     <div className="space-y-4 animate-in fade-in duration-150">
       <div className="flex items-center justify-between gap-3">
         <div>
@@ -660,6 +661,7 @@ export const RepositoryTaskChangesTab: React.FC<RepositoryTaskChangesTabProps> =
         taskId={taskId}
         repositoryId={repositoryId}
         plannedTargetFiles={plannedTargetFiles}
+        canRevert={canRevert}
       />
     </div>
   )

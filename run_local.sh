@@ -64,11 +64,12 @@ echo "Applying database migrations..."
 $PYTHON_BIN -m alembic -c backend/alembic.ini upgrade head || echo "Database migration notice: Continuing local startup."
 
 # 6. Trap Ctrl+C (SIGINT) and SIGTERM to kill all background processes cleanly
+WORKFLOW_WORKER_PID=""
 cleanup() {
     echo ""
     echo "Shutting down local servers..."
-    kill "$BACKEND_PID" "$FRONTEND_PID" 2>/dev/null || true
-    wait "$BACKEND_PID" "$FRONTEND_PID" 2>/dev/null || true
+    kill "$BACKEND_PID" "$FRONTEND_PID" ${WORKFLOW_WORKER_PID:+"$WORKFLOW_WORKER_PID"} 2>/dev/null || true
+    wait "$BACKEND_PID" "$FRONTEND_PID" ${WORKFLOW_WORKER_PID:+"$WORKFLOW_WORKER_PID"} 2>/dev/null || true
     echo "Local servers stopped."
     exit 0
 }
@@ -78,6 +79,13 @@ trap cleanup SIGINT SIGTERM
 echo "Starting Backend API on http://localhost:8000..."
 $UVICORN_BIN main:app --reload --host 0.0.0.0 --port 8000 --timeout-graceful-shutdown 1 --timeout-keep-alive 5 &
 BACKEND_PID=$!
+
+# 6b. Optionally start the durable Redis workflow worker (ENABLE_WORKFLOW_WORKER=1)
+if [ "${ENABLE_WORKFLOW_WORKER:-0}" = "1" ]; then
+    echo "Starting Standalone Workflow Worker (app.workers.workflow_worker)..."
+    PYTHONPATH=backend "$PYTHON_BIN" -m app.workers.workflow_worker &
+    WORKFLOW_WORKER_PID=$!
+fi
 
 # 7. Start Frontend (Vite)
 echo "Starting Frontend UI on http://localhost:5173..."

@@ -533,9 +533,15 @@ async def publish_review_to_github(
     github_service = getattr(request.app.state, "github_service", None)
     if not github_service:
         from app.core.config import get_settings
-        from app.services.github_service import GitHubService
+        from app.core.redis import get_redis
+        from app.integrations.github.service import GitHubService
 
-        github_service = GitHubService(settings=get_settings(), db=db)
+        redis_client = None
+        try:
+            redis_client = get_redis()
+        except Exception:
+            redis_client = None
+        github_service = GitHubService(redis=redis_client, settings=get_settings(), db=db)
 
     pub_service = ReviewPublicationService()
     res = await pub_service.publish_pull_request_review(

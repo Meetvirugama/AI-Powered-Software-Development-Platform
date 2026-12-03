@@ -203,6 +203,56 @@ class MCPElicitationService:
     def __init__(self, default_ttl_seconds: int = 3600) -> None:
         self.default_ttl_seconds = default_ttl_seconds
 
+    @staticmethod
+    def _emit_elicitation_sse(
+        *,
+        user_id: Any,
+        task_id: Any,
+        elicitation: TaskApproval,
+        kind: str,
+        method: str,
+        extra_params: dict[str, Any] | None = None,
+    ) -> None:
+        """Emit rich MCP elicitation requested/resolved SSE events non-blockingly."""
+        try:
+            from app.services.sse_redis_streams import (
+                emit_sse_event_nonblocking,
+                publish_mcp_notification,
+            )
+
+            payload = dict(getattr(elicitation, "elicitation_payload", None) or {})
+            elicit_type = str(getattr(elicitation, "elicitation_type", None) or "form")
+            message = (
+                payload.get("prompt")
+                or payload.get("purpose")
+                or payload.get("message")
+                or f"MCP {elicit_type} elicitation"
+            )
+            params: dict[str, Any] = {
+                "elicitation_id": str(elicitation.id),
+                "task_id": str(task_id),
+                "type": elicit_type,
+                "elicitation_type": elicit_type,
+                "session_id": str(elicitation.session_id or ""),
+                "elicitation_payload": payload,
+                "message": str(message),
+            }
+            if extra_params:
+                params.update(extra_params)
+
+            emit_sse_event_nonblocking(
+                publish_mcp_notification(
+                    user_id=str(user_id or "system"),
+                    channel="platform_events",
+                    server_name="mcp-platform-core",
+                    method=method,
+                    params=params,
+                    kind=kind,
+                )
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Non-blocking SSE notification failed: %s", exc)
+
     def request_form_elicitation(
         self,
         session: Session,
@@ -247,23 +297,13 @@ class MCPElicitationService:
             task.id,
             session_id,
         )
-        try:
-            from app.services.sse_redis_streams import (
-                emit_sse_event_nonblocking,
-                publish_mcp_notification,
-            )
-            emit_sse_event_nonblocking(
-                publish_mcp_notification(
-                    user_id=str(user_id or getattr(task, "user_id", None) or "system"),
-                    channel="platform_events",
-                    server_name="mcp-platform-core",
-                    method="elicitation/create",
-                    params={"elicitation_id": str(elicitation.id), "type": "form", "session_id": session_id.strip()},
-                    kind="elicitation",
-                )
-            )
-        except Exception as exc:  # noqa: BLE001
-            logger.debug("Non-blocking SSE notification failed: %s", exc)
+        self._emit_elicitation_sse(
+            user_id=user_id or getattr(task, "user_id", None),
+            task_id=task.id,
+            elicitation=elicitation,
+            kind="elicitation",
+            method="elicitation/create",
+        )
         return elicitation
 
     def request_url_elicitation(
@@ -309,6 +349,13 @@ class MCPElicitationService:
             elicitation.id,
             task.id,
             session_id,
+        )
+        self._emit_elicitation_sse(
+            user_id=user_id or getattr(task, "user_id", None),
+            task_id=task.id,
+            elicitation=elicitation,
+            kind="elicitation",
+            method="elicitation/create",
         )
         return elicitation
 
@@ -361,9 +408,10 @@ class MCPElicitationService:
             raise APIError(410, ErrorCode.APPROVAL_EXPIRED, "Elicitation request has expired")
 
         normalized_action = action.strip().lower()
-        if normalized_action in ("submit", "confirm", "approve"):
+        if normalized_action in ("submit", "confirm", "approve", "accept"):
             if elicitation.elicitation_type == "form":
-                schema = (elicitation.elicitation_payload or {}).get("schema", {})
+                payload = elicitation.elicitation_payload or {}
+                schema = payload.get("schema") or payload.get("requestedSchema") or {}
                 validate_mcp_form_response(schema, data or {})
                 elicitation.elicitation_response = redact_obj(data or {})
             elif elicitation.elicitation_type == "url":
@@ -375,7 +423,7 @@ class MCPElicitationService:
             elicitation.decision = "APPROVED"
             elicitation.consumed_at = now
             elicitation.user_id = user_id or elicitation.user_id
-        elif normalized_action in ("cancel", "reject"):
+        elif normalized_action in ("cancel", "reject", "decline"):
             elicitation.status = "rejected"
             elicitation.decision = "REJECTED"
             elicitation.elicitation_response = {"cancelled": True}
@@ -384,7 +432,7 @@ class MCPElicitationService:
             raise APIError(
                 400,
                 ErrorCode.BAD_REQUEST,
-                f"Invalid elicitation action '{action}'. Allowed: submit, cancel",
+                f"Invalid elicitation action '{action}'. Allowed: submit, accept, cancel, decline",
             )
 
         session.commit()
@@ -394,6 +442,18 @@ class MCPElicitationService:
             elicitation.id,
             normalized_action,
             user_id,
+        )
+        self._emit_elicitation_sse(
+            user_id=user_id or elicitation.user_id,
+            task_id=task_id,
+            elicitation=elicitation,
+            kind="elicitation_resolved",
+            method="elicitation/resolved",
+            extra_params={
+                "status": elicitation.status,
+                "decision": elicitation.decision,
+                "action": normalized_action,
+            },
         )
         return elicitation
 

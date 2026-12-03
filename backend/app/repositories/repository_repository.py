@@ -17,6 +17,157 @@ from app.models.sync_job import SYNC_ERROR_MAX_CHARS, SyncJob, SyncJobStage, Syn
 
 logger = logging.getLogger(__name__)
 
+REPO_DELETED_TOMBSTONE_PREFIX = "repo:deleted:"
+REPO_DELETED_TOMBSTONE_TTL_SECONDS = 3600
+
+
+def _resolve_sync_redis(redis_client: Any = None) -> Any:
+    if redis_client is not None:
+        return redis_client
+    try:
+        from app.core.redis import get_redis
+
+        return get_redis()
+    except Exception:
+        return None
+
+
+def mark_repository_deleted_tombstone(
+    repo_id: uuid.UUID,
+    redis_client: Any = None,
+    ttl_seconds: int = REPO_DELETED_TOMBSTONE_TTL_SECONDS,
+) -> None:
+    """Set a short-lived Redis tombstone so in-flight workers abort before committing stale chunks."""
+    client = _resolve_sync_redis(redis_client)
+    if client is None or not hasattr(client, "set"):
+        return
+    try:
+        client.set(f"{REPO_DELETED_TOMBSTONE_PREFIX}{repo_id}", "1", ex=ttl_seconds)
+    except Exception as exc:
+        logger.debug("repo_deleted_tombstone_set_skipped", extra={"repo_id": str(repo_id), "error": str(exc)})
+
+
+def clear_repository_deleted_tombstone(
+    repo_id: uuid.UUID,
+    redis_client: Any = None,
+) -> None:
+    """Clear the deletion tombstone (used if the DB deletion transaction rolls back)."""
+    client = _resolve_sync_redis(redis_client)
+    if client is None or not hasattr(client, "delete"):
+        return
+    try:
+        client.delete(f"{REPO_DELETED_TOMBSTONE_PREFIX}{repo_id}")
+    except Exception as exc:
+        logger.debug("repo_deleted_tombstone_clear_skipped", extra={"repo_id": str(repo_id), "error": str(exc)})
+
+
+def is_repository_deleted_tombstone(
+    repo_id: uuid.UUID,
+    redis_client: Any = None,
+) -> bool:
+    """Return True when a Redis deletion tombstone is present for repo_id."""
+    client = _resolve_sync_redis(redis_client)
+    if client is None or not hasattr(client, "exists"):
+        return False
+    try:
+        val = client.exists(f"{REPO_DELETED_TOMBSTONE_PREFIX}{repo_id}")
+        return isinstance(val, (int, bool)) and not isinstance(val, bool) and val > 0 or val is True
+    except Exception:
+        return False
+
+
+async def is_repository_deleted_tombstone_async(
+    repo_id: uuid.UUID,
+    redis_client: Any = None,
+) -> bool:
+    """Async check for whether repo_id has an active Redis deletion tombstone."""
+    import inspect
+
+    client = redis_client
+    if client is None:
+        try:
+            from app.core.redis import get_redis_async
+
+            client = await get_redis_async()
+        except Exception:
+            client = None
+    if client is None or not hasattr(client, "exists"):
+        return False
+    try:
+        res = client.exists(f"{REPO_DELETED_TOMBSTONE_PREFIX}{repo_id}")
+        if inspect.isawaitable(res):
+            res = await res
+        if isinstance(res, bool):
+            return res
+        return isinstance(res, int) and res > 0
+    except Exception:
+        return False
+
+
+def purge_repository_indexing_data(
+    session: Session,
+    repo_id: uuid.UUID,
+    *,
+    include_memories: bool = False,
+) -> dict[str, int]:
+    """Delete vector chunks, symbols, graph edges, and indexed files for repo_id inside the caller's transaction.
+
+    Verifies fail-closed that zero CodeChunk (and MemoryEntry when include_memories=True) rows remain.
+    """
+    from sqlalchemy import delete, update
+
+    from app.models.code_chunk import CodeChunk
+    from app.models.code_symbol import CodeSymbol
+    from app.models.memory_entry import MemoryEntry
+    from app.models.repository_file import RepositoryFile
+    from app.models.symbol_edge import SymbolEdge
+
+    def _rowcount(res: Any) -> int:
+        rc = getattr(res, "rowcount", 0)
+        return rc if isinstance(rc, int) and not isinstance(rc, bool) and rc >= 0 else 0
+
+    chunk_res = session.execute(delete(CodeChunk).where(CodeChunk.repository_id == repo_id))
+    edge_res = session.execute(delete(SymbolEdge).where(SymbolEdge.repository_id == repo_id))
+    session.execute(
+        update(CodeSymbol)
+        .where(CodeSymbol.repository_id == repo_id, CodeSymbol.parent_id.isnot(None))
+        .values(parent_id=None)
+    )
+    sym_res = session.execute(delete(CodeSymbol).where(CodeSymbol.repository_id == repo_id))
+    file_res = session.execute(delete(RepositoryFile).where(RepositoryFile.repository_id == repo_id))
+
+    mem_deleted = 0
+    if include_memories:
+        mem_res = session.execute(delete(MemoryEntry).where(MemoryEntry.repository_id == repo_id))
+        mem_deleted = _rowcount(mem_res)
+
+    session.flush()
+
+    remaining_chunks = session.scalar(
+        select(func.count(CodeChunk.id)).where(CodeChunk.repository_id == repo_id)
+    )
+    if isinstance(remaining_chunks, int) and not isinstance(remaining_chunks, bool) and remaining_chunks > 0:
+        raise RuntimeError(
+            f"Vector purge verification failed: {remaining_chunks} code_chunks still remain for repository {repo_id}"
+        )
+
+    if include_memories:
+        remaining_memories = session.scalar(
+            select(func.count(MemoryEntry.id)).where(MemoryEntry.repository_id == repo_id)
+        )
+        if isinstance(remaining_memories, int) and not isinstance(remaining_memories, bool) and remaining_memories > 0:
+            raise RuntimeError(
+                f"Vector purge verification failed: {remaining_memories} memory_entries still remain for repository {repo_id}"
+            )
+
+    return {
+        "code_chunks": _rowcount(chunk_res),
+        "symbol_edges": _rowcount(edge_res),
+        "code_symbols": _rowcount(sym_res),
+        "repository_files": _rowcount(file_res),
+        "memory_entries": mem_deleted,
+    }
+
 
 def normalize_repo_path(path: str) -> str:
     """Strip whitespace and leading "./" / "/" prefixes without eating dot-files.
@@ -310,25 +461,26 @@ class RepositoryRepository:
     def delete(self, repo_id: uuid.UUID, redis_client: Any = None) -> bool:
         """Atomically delete a repository and all related dependent records without swallowing errors.
 
-        Executes atomic database deletion, followed by safe post-commit cleanup of external
-        filesystem resources (workspaces, clones, intelligence snapshots) and Redis keys/queues.
+        Sets a Redis deletion tombstone before DB work so active sync workers abort cleanly,
+        deletes all relational and pgvector records atomically, and cleans up external
+        filesystem/Redis/in-memory resources post-commit.
         """
         repo = self.get_by_id(repo_id)
         if not repo:
             return False
 
+        from sqlalchemy import delete, update
+
         from app.models.analysis_finding import AnalysisFinding
         from app.models.analysis_run import AnalysisRun
-        from app.models.code_chunk import CodeChunk
-        from app.models.code_symbol import CodeSymbol
-        from app.models.symbol_edge import SymbolEdge
-        from app.models.repository_file import RepositoryFile
-        from app.models.sync_job import SyncJob
-        from app.models.memory_entry import MemoryEntry
+        from app.models.chat_conversation import ChatConversation, ChatMessageRecord
         from app.models.pull_request import PullRequest
+        from app.models.sync_job import SyncJob
         from app.models.task import GitHubIssue, Task
         from app.models.webhook_event import GitHubWebhookEvent
-        from sqlalchemy import delete, update
+
+        # Signal in-flight workers/indexers before deleting so they abort before persisting new chunks
+        mark_repository_deleted_tombstone(repo_id, redis_client=redis_client)
 
         workspace_paths: list[str] = []
         try:
@@ -346,20 +498,25 @@ class RepositoryRepository:
                 self.session.delete(task_obj)
             self.session.flush()
 
+            conv_ids_subq = select(ChatConversation.id).where(ChatConversation.repository_id == repo_id)
+            self.session.execute(
+                delete(ChatMessageRecord).where(ChatMessageRecord.conversation_id.in_(conv_ids_subq))
+            )
+            self.session.execute(delete(ChatConversation).where(ChatConversation.repository_id == repo_id))
+
             self.session.execute(delete(GitHubIssue).where(GitHubIssue.repository_id == repo_id))
             self.session.execute(delete(AnalysisFinding).where(AnalysisFinding.repository_id == repo_id))
             self.session.execute(delete(AnalysisRun).where(AnalysisRun.repository_id == repo_id))
             self.session.execute(delete(PullRequest).where(PullRequest.repository_id == repo_id))
-            self.session.execute(delete(CodeChunk).where(CodeChunk.repository_id == repo_id))
-            self.session.execute(delete(SymbolEdge).where(SymbolEdge.repository_id == repo_id))
-            self.session.execute(delete(CodeSymbol).where(CodeSymbol.repository_id == repo_id))
-            self.session.execute(delete(RepositoryFile).where(RepositoryFile.repository_id == repo_id))
+
+            purge_repository_indexing_data(self.session, repo_id, include_memories=True)
+
             self.session.execute(delete(SyncJob).where(SyncJob.repository_id == repo_id))
-            self.session.execute(delete(MemoryEntry).where(MemoryEntry.repository_id == repo_id))
             self.session.delete(repo)
             self.session.commit()
         except Exception as exc:
             self.session.rollback()
+            clear_repository_deleted_tombstone(repo_id, redis_client=redis_client)
             logger.error("repository_deletion_failed", extra={"repo_id": str(repo_id), "error": str(exc)})
             raise
 
@@ -400,10 +557,13 @@ def cleanup_repository_filesystem_resources(
     except Exception as exc:
         logger.debug("cleanup_intelligence_dir_skipped", extra={"error": str(exc), "repo_id": str(repo_id)})
 
-    # Also clear in-memory snapshot cache if loaded
+    # Evict only this repository's entries from the in-memory snapshot cache
     try:
         from ai.intelligence.snapshot_manager import RepositoryIntelligenceSnapshotManager
-        RepositoryIntelligenceSnapshotManager._cache.clear()
+
+        prefix = f"{repo_id}:"
+        for cache_key in [k for k in list(RepositoryIntelligenceSnapshotManager._cache.keys()) if k.startswith(prefix)]:
+            RepositoryIntelligenceSnapshotManager._cache.pop(cache_key, None)
     except Exception as exc:
         logger.debug("Failed to clear snapshot cache: %s", exc)
 
@@ -437,33 +597,43 @@ def cleanup_repository_redis_resources(
     repo_id: uuid.UUID,
     redis_client: Any = None,
 ) -> dict[str, int]:
-    """Invalidate Redis cache keys, locks, and queued jobs for a deleted repository."""
+    """Invalidate Redis and L1 retrieval cache keys, locks, and queued jobs for a repository."""
+    keys_invalidated = 0
+    jobs_drained = 0
+
+    # Always evict process-local L1 retrieval cache & index version even if Redis is unavailable
+    try:
+        from ai.retrieval.cache import invalidate_repository_local_cache
+
+        keys_invalidated += invalidate_repository_local_cache(repo_id)
+    except Exception as exc:
+        logger.debug("local_retrieval_cache_invalidation_skipped", extra={"error": str(exc), "repo_id": str(repo_id)})
+
     if redis_client is None:
         try:
             from app.core.redis import get_redis
+
             redis_client = get_redis()
         except Exception:
             redis_client = None
 
     if redis_client is None:
-        return {"keys_invalidated": 0, "jobs_drained": 0}
-
-    keys_invalidated = 0
-    jobs_drained = 0
+        return {"keys_invalidated": keys_invalidated, "jobs_drained": jobs_drained}
 
     # 1. Invalidate SourceRevisionCache: gh_src:{repo_id}:*
     try:
         from app.integrations.github.cache import SourceRevisionCache
+
         cache = SourceRevisionCache(redis_client=redis_client)
         cache.invalidate_repository(repo_id)
         keys_invalidated += 1
     except Exception as exc:
         logger.debug("source_revision_cache_invalidation_skipped", extra={"error": str(exc), "repo_id": str(repo_id)})
 
-    # 2. Invalidate RetrievalResultCache: retrieval:v2:default:{repo_id}:*
+    # 2. Invalidate RetrievalResultCache across all scopes: retrieval:v2:*:{repo_id}:*
     try:
         cursor = 0
-        match_pat = f"retrieval:v2:default:{repo_id}:*"
+        match_pat = f"retrieval:v2:*:{repo_id}:*"
         while True:
             if hasattr(redis_client, "scan"):
                 cursor, keys = redis_client.scan(cursor=cursor, match=match_pat, count=100)
@@ -476,6 +646,13 @@ def cleanup_repository_redis_resources(
                 break
     except Exception as exc:
         logger.debug("retrieval_cache_invalidation_skipped", extra={"error": str(exc), "repo_id": str(repo_id)})
+
+    # 2b. Delete Redis retrieval index version key
+    try:
+        if hasattr(redis_client, "delete"):
+            redis_client.delete(f"retrieval:index_version:{repo_id}")
+    except Exception as exc:
+        logger.debug("retrieval_index_version_delete_skipped", extra={"error": str(exc), "repo_id": str(repo_id)})
 
     # 3. Remove worker repository lock: sync_lock:repo:{repo_id}
     try:

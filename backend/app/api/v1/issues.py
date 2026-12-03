@@ -469,6 +469,21 @@ async def create_github_issue(
             raise _map_github_service_exception(exc) from exc
         except Exception as exc:
             logger.warning("github_service_create_issue_fallback", extra={"error": redact(str(exc))})
+    else:
+        # Fallback when app.state.github_service was unavailable at startup: try GitHubSourceService
+        try:
+            source_svc = GitHubSourceService(db)
+            gh_created = await source_svc.create_issue_for_repo(
+                repo.id,
+                user_id,
+                title=title,
+                body=body,
+                labels=labels,
+            )
+        except (GitHubPermissionDeniedError, GitHubRateLimitError, GitHubNotFoundError, GitHubAuthError) as exc:
+            raise _map_github_service_exception(exc) from exc
+        except Exception as exc:
+            logger.warning("github_source_service_create_issue_fallback", extra={"error": redact(str(exc))})
 
     def _persist_created_issue_and_task():
         if gh_created is not None:

@@ -87,6 +87,7 @@ EXPECTED_MILESTONE_REVISIONS = (
     "n2b3c4d5e6f7",  # add sync job progress, stage, error details, and duration tracking
     "o3c4d5e6f7a8",  # server-side repository chat history (conversations + messages)
     "p4d5e6f7a8b9",  # denormalize repository counts and latest sync error
+    "q5e6f7a8b9c0",  # widen repositories.active_commit_sha for SHA-256 commit hashes
 )
 
 

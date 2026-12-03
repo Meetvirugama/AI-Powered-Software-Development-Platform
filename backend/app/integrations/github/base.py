@@ -7,10 +7,31 @@ actual GitHub API mechanics.
 
 from __future__ import annotations
 
+import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
+
+
+FULL_COMMIT_SHA_PATTERN = r"^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$"
+_FULL_COMMIT_SHA_RE = re.compile(FULL_COMMIT_SHA_PATTERN)
+ZERO_COMMIT_SHAS: frozenset[str] = frozenset({"0" * 40, "0" * 64})
+
+
+def is_full_commit_sha(value: str | None) -> bool:
+    """Return True when value is a full SHA-1 (40 hex) or SHA-256 (64 hex) commit hash."""
+    return isinstance(value, str) and bool(_FULL_COMMIT_SHA_RE.fullmatch(value.strip()))
+
+
+def normalize_commit_sha(value: str | None) -> str | None:
+    """Return a lowercase full commit SHA (40 or 64 hex chars), or None if invalid."""
+    if not isinstance(value, str):
+        return None
+    cleaned = value.strip()
+    if _FULL_COMMIT_SHA_RE.fullmatch(cleaned):
+        return cleaned.lower()
+    return None
 
 
 # ---------------------------------------------------------------------------

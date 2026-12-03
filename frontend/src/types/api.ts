@@ -317,6 +317,8 @@ export interface AvailableRepository {
   default_branch: string;
   /** Detected primary language, or null if unknown. */
   language: string | null;
+  /** Whether the GitHub repository is private. */
+  is_private?: boolean;
   /**
    * True when this GitHub repository is already connected to the platform
    * (i.e. it exists in our `repositories` table).

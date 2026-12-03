@@ -101,7 +101,7 @@ class Settings(BaseSettings):
     embedding_profile_version: str = "jina-code-v1"
     embedding_document_task_type: str = "retrieval.passage"
     embedding_query_task_type: str = "retrieval.query"
-    ai_request_timeout_seconds: float = 30.0
+    ai_request_timeout_seconds: float = 60.0
     ai_max_retries: int = 3
     ai_max_output_tokens: int = 2048
     ai_temperature_default: float = 0.2
@@ -352,6 +352,13 @@ class Settings(BaseSettings):
     sync_worker_max_concurrent_jobs: int = 2
     indexer_pipeline_prefetch_batches: int = 2
     sync_job_timeout_seconds: int = 600
+    workflow_worker_lease_ttl_seconds: int = 120
+    workflow_worker_heartbeat_interval_seconds: int = 20
+    workflow_worker_max_retries: int = 3
+    workflow_worker_retry_base_delay_seconds: float = 5.0
+    workflow_worker_max_concurrent_jobs: int = 1
+    workflow_worker_shutdown_grace_seconds: int = 30
+    allow_api_thread_workflow_fallback: bool = False
     retention_purge_interval_seconds: float = 3600.0
     retention_days: int = 30
     embedding_max_requests_per_minute: int = 120
@@ -363,23 +370,24 @@ class Settings(BaseSettings):
     embedding_circuit_cooldown_seconds: float = 45.0
 
     # --- Secure Sandbox & Runner Configuration (Issue #200 / F20) ---------
+    # Resource defaults tuned for 2 vCPU / 8 GB RAM Azure VM (Standard B2as v2)
     sandbox_backend: str = "local"
     task_workspace_root: str | None = None
     runner_base_url: str | None = None
     runner_auth_secret: str | None = None
     runner_request_timeout: float = 60.0
     runner_allow_unauthenticated_dev: bool = False
-    sandbox_cpu_limit: float = 2.0
-    sandbox_memory_limit: str = "4g"
-    sandbox_pid_limit: int = 512
+    sandbox_cpu_limit: float = 1.0
+    sandbox_memory_limit: str = "1536m"
+    sandbox_pid_limit: int = 128
     sandbox_disk_limit_mb: int = 500
     sandbox_file_limit_mb: int = 5
     sandbox_output_limit_bytes: int = 102_400
     sandbox_default_timeout: int = 30
     sandbox_max_lifetime: int = 3600
     sandbox_idle_timeout: int = 600
-    sandbox_max_concurrent_tasks: int = 5
-    sandbox_runtime: str = "runc"
+    sandbox_max_concurrent_tasks: int = 2
+    sandbox_runtime: str = "runsc"
     sandbox_python_image: str = "python:3.12-slim"
     sandbox_node_image: str = "node:20-slim"
     sandbox_use_gvisor: bool = True
@@ -454,6 +462,14 @@ class Settings(BaseSettings):
             raise ValueError("SYNC_WORKER_MAX_CONCURRENT_JOBS must be at least 1.")
         if self.indexer_pipeline_prefetch_batches < 1:
             raise ValueError("INDEXER_PIPELINE_PREFETCH_BATCHES must be at least 1.")
+        if self.workflow_worker_heartbeat_interval_seconds <= 0:
+            raise ValueError("WORKFLOW_WORKER_HEARTBEAT_INTERVAL_SECONDS must be greater than 0.")
+        if self.workflow_worker_heartbeat_interval_seconds * 2 >= self.workflow_worker_lease_ttl_seconds:
+            raise ValueError(
+                "WORKFLOW_WORKER_LEASE_TTL_SECONDS must be more than twice WORKFLOW_WORKER_HEARTBEAT_INTERVAL_SECONDS."
+            )
+        if self.workflow_worker_max_concurrent_jobs < 1:
+            raise ValueError("WORKFLOW_WORKER_MAX_CONCURRENT_JOBS must be at least 1.")
 
         # Validate embedding reliability & agent GitHub tool timeout settings
         if self.agent_github_tool_timeout_seconds <= 0:
@@ -576,7 +592,11 @@ class Settings(BaseSettings):
                             "Production configuration error: Remote production Redis connection must use TLS (rediss://)."
                         )
 
-            # Validate sandbox backend in production: never permit local host subprocess (F20)
+            # Validate sandbox backend in production: never permit local host subprocess or gVisor bypass (F20)
+            if not self.sandbox_use_gvisor:
+                raise ValueError(
+                    "Production configuration error: SANDBOX_USE_GVISOR must be True in production (gVisor runsc is mandatory)."
+                )
             clean_backend = (self.sandbox_backend or "").strip().lower()
             if clean_backend in ("local", "subprocess", "localsubprocess"):
                 self.sandbox_backend = "container"
