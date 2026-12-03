@@ -12,10 +12,15 @@ Covers:
 
 from __future__ import annotations
 
+import os
+import socket
 import uuid
+from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
 
+import pytest
 from fastapi.testclient import TestClient
+from redis import Redis
 from redis.exceptions import ConnectionError as RedisConnectionError
 from sqlalchemy import event, inspect
 
@@ -179,7 +184,36 @@ def test_task_search_paginates_matches_beyond_first_200_rows(client: TestClient,
     assert {"plans", "approvals", "workspace", "events"} <= inspect(task).unloaded
 
 
-def test_metrics_cache_and_etag_skip_aggregate_queries(client: TestClient, db_session, fake_redis, monkeypatch) -> None:
+@pytest.fixture(params=["fake", "live"])
+def metrics_caches(request, fake_redis, monkeypatch):
+    if request.param == "fake":
+        class OfflineCache:
+            def get(self, *_args):
+                raise RedisConnectionError("Redis unavailable")
+
+            setex = get
+
+        yield fake_redis, OfflineCache()
+        return
+
+    redis_url = os.environ.get("PERF_TEST_REDIS_URL")
+    if not redis_url:
+        pytest.skip("PERF_TEST_REDIS_URL is not configured")
+    with ExitStack() as stack:
+        cache = stack.enter_context(Redis.from_url(redis_url, decode_responses=True, socket_timeout=1))
+        assert cache.ping()
+        # Reserve a loopback port without listening so the real Redis client gets a refused connection.
+        port = stack.enter_context(socket.socket())
+        port.bind(("127.0.0.1", 0))
+        offline = stack.enter_context(Redis(
+            host="127.0.0.1", port=port.getsockname()[1], socket_connect_timeout=0.5, socket_timeout=0.5,
+        ))
+        monkeypatch.setattr("app.api.v1.repositories.get_redis", lambda: cache)
+        yield cache, offline
+
+
+def test_metrics_cache_and_etag_skip_aggregate_queries(client: TestClient, db_session, metrics_caches, monkeypatch) -> None:
+    cache, offline = metrics_caches
     _, (repo,), headers = _seed_user_with_repos(db_session)
     repo.last_indexed_commit_sha = "a" * 40
     db_session.commit()
@@ -196,7 +230,10 @@ def test_metrics_cache_and_etag_skip_aggregate_queries(client: TestClient, db_se
         fresh = client.get(url, headers=headers)
         assert fresh.status_code == 200
         assert len(statements) == 4
-        assert sum(key.startswith("repo:metrics:") for key in fake_redis.store) == 1
+        key = f"repo:metrics:{repo.id}:{fresh.headers['etag']}"
+        assert cache.get(key) is not None
+        if isinstance(cache, Redis):
+            assert 0 < cache.ttl(key) <= 300
 
         statements.clear()
         cached = client.get(url, headers=headers)
@@ -211,16 +248,10 @@ def test_metrics_cache_and_etag_skip_aggregate_queries(client: TestClient, db_se
         changed = client.get(url, headers={**headers, "If-None-Match": fresh.headers["etag"]})
         assert changed.status_code == 200
         assert changed.headers["etag"] != fresh.headers["etag"]
+        assert changed.json()["last_indexed_commit_sha"] == "b" * 40
         assert len(statements) == 4
 
-        def unavailable(*_args):
-            raise RedisConnectionError("Redis unavailable")
-
-        class OfflineCache:
-            get = staticmethod(unavailable)
-            setex = staticmethod(unavailable)
-
-        monkeypatch.setattr("app.api.v1.repositories.get_redis", OfflineCache)
+        monkeypatch.setattr("app.api.v1.repositories.get_redis", lambda: offline)
         statements.clear()
         fallback = client.get(url, headers=headers)
         assert fallback.json() == changed.json()
