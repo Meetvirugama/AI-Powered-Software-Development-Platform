@@ -704,8 +704,11 @@ class IncrementalIndexer:
                                 profiles[fid_uuid] = str(
                                     meta_obj.get("embedding_profile_version", "v1")
                                 )
-                        except Exception:
-                            pass
+                        except (json.JSONDecodeError, TypeError, ValueError) as parse_exc:
+                            logger.debug(
+                                "chunk_metadata_parse_skipped",
+                                extra={"file_id": str(fid_uuid), "error": str(parse_exc)},
+                            )
         return counts, profiles
 
     async def _prepare_file_batch(
