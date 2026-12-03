@@ -35,8 +35,8 @@ def _wait_wake_redis(timeout_s: int = 20) -> bool:
         if cli is not None:
             cli.blpop(["inv:wake"], timeout=timeout_s)
             return True
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("investigation_wake_redis_failed", extra={"error": str(exc)})
     return False
 
 
@@ -149,8 +149,8 @@ async def run_worker(
         await close_shared_http_client()
         close_redis()
         await close_redis_async()
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("investigation_worker_cleanup_error", extra={"error": str(exc)})
     logger.info("investigation_worker_stopped", extra={"worker_id": active_id})
 
 

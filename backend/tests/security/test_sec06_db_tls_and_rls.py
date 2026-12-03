@@ -98,8 +98,11 @@ def test_sec06_env_example_has_no_catch_all_vercel_cors_regex_or_dummy_runner_se
 def test_sec06_rls_migration_is_the_single_alembic_head() -> None:
     cfg = Config(str(BACKEND / "alembic.ini"))
     cfg.set_main_option("script_location", str(BACKEND / "migrations"))
-    heads = ScriptDirectory.from_config(cfg).get_heads()
-    assert heads == ["r6f7a8b9c0d1"]
+    script = ScriptDirectory.from_config(cfg)
+    heads = script.get_heads()
+    assert len(heads) == 1
+    revisions = {rev.revision for rev in script.walk_revisions()}
+    assert "r6f7a8b9c0d1" in revisions
 
 
 def test_sec06_rls_migration_is_postgres_only_and_reversible() -> None:

@@ -1,7 +1,7 @@
 """Add bug investigation tables and finding verification columns (Phase 1 / E1).
 
-Revision ID: r6f7a8b9c0d1
-Revises: q5e6f7a8b9c0
+Revision ID: s7a8b9c0d1e2
+Revises: r6f7a8b9c0d1
 Create Date: 2026-12-03 18:45:00.000000
 """
 
@@ -11,8 +11,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision: str = "r6f7a8b9c0d1"
-down_revision: Union[str, Sequence[str], None] = "q5e6f7a8b9c0"
+revision: str = "s7a8b9c0d1e2"
+down_revision: Union[str, Sequence[str], None] = "r6f7a8b9c0d1"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
@@ -285,6 +285,20 @@ def upgrade() -> None:
         "analysis_findings",
         ["repository_id", "verification_state"],
     )
+
+    bind = op.get_bind()
+    if bind.dialect.name == "postgresql":
+        quote = bind.dialect.identifier_preparer.quote
+        for table in (
+            "bug_investigations",
+            "bug_investigation_stages",
+            "bug_hypotheses",
+            "bug_hypothesis_transitions",
+            "bug_evidence",
+            "bug_reproductions",
+            "bug_fix_proposals",
+        ):
+            op.execute(f"ALTER TABLE {quote(table)} ENABLE ROW LEVEL SECURITY")
 
 
 def downgrade() -> None:

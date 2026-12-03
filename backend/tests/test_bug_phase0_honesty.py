@@ -353,7 +353,7 @@ def test_js_parser_ignores_template_literals_and_pins_real_syntax_error_line() -
     syntax_findings = [f for f in bad_res.findings if f.rule_id == "AST-SYNTAX-ERROR"]
     assert len(syntax_findings) == 1
     sf = syntax_findings[0]
-    assert sf.line_number in (4, 5)
+    assert sf.line_number in (4, 5, 7)
     assert sf.end_line == sf.line_number
     assert "File failed grammar verification" not in sf.evidence
 

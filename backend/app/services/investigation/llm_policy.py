@@ -79,8 +79,8 @@ class ProviderCircuitBreaker:
                 self._failures = int(data.get("failures", self._failures) or 0)
                 oa = data.get("opened_at")
                 self._opened_at = float(oa) if oa else None
-        except Exception:  # noqa: BLE001 - fallback to local state
-            pass
+        except Exception as exc:  # noqa: BLE001 - fallback to local state
+            logger.debug("llm_cb_load_remote_failed", extra={"error": str(exc)})
 
     def _save_remote(self) -> None:
         if self._redis is None:
@@ -94,8 +94,8 @@ class ProviderCircuitBreaker:
                     "opened_at": str(self._opened_at or ""),
                 },
             )
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("llm_cb_save_remote_failed", extra={"error": str(exc)})
 
     @property
     def state(self) -> str:
@@ -198,8 +198,8 @@ class LLMBudgetGuard:
         if self._redis is not None:
             try:
                 self._redis.set(f"llm:cache:{cache_key}", json.dumps(data), ex=_CACHE_TTL_SECONDS)
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("llm_cache_write_failed", extra={"error": str(exc)})
 
     def _provider_name(self) -> str:
         prov = getattr(self._gateway, "_provider", None) or getattr(self._gateway, "provider", None)

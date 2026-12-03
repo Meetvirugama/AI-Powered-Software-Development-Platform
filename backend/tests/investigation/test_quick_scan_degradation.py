@@ -437,7 +437,7 @@ def test_alembic_r6_migration_upgrade_and_downgrade_sqlite(tmp_path: Path) -> No
     cfg.set_main_option("sqlalchemy.url", f"sqlite:///{db_file.as_posix()}")
 
     # Create prerequisite tables missing SQLite pgvector in earliest revision: test our target upgrade directly
-    # from q5e6f7a8b9c0 when baseline tables exist.
+    # from r6f7a8b9c0d1 when baseline tables exist.
     engine = create_engine(f"sqlite:///{db_file.as_posix()}")
     try:
         from sqlalchemy import Column, MetaData, String, Table
@@ -453,8 +453,8 @@ def test_alembic_r6_migration_upgrade_and_downgrade_sqlite(tmp_path: Path) -> No
     finally:
         engine.dispose()
 
-    command.stamp(cfg, "q5e6f7a8b9c0")
-    command.upgrade(cfg, "r6f7a8b9c0d1")
+    command.stamp(cfg, "r6f7a8b9c0d1")
+    command.upgrade(cfg, "s7a8b9c0d1e2")
 
     check_engine = create_engine(f"sqlite:///{db_file.as_posix()}")
     try:
@@ -477,7 +477,7 @@ def test_alembic_r6_migration_upgrade_and_downgrade_sqlite(tmp_path: Path) -> No
     finally:
         check_engine.dispose()
 
-    command.downgrade(cfg, "q5e6f7a8b9c0")
+    command.downgrade(cfg, "r6f7a8b9c0d1")
     downgraded_engine = create_engine(f"sqlite:///{db_file.as_posix()}")
     try:
         insp_down = inspect(downgraded_engine)

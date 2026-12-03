@@ -217,7 +217,8 @@ describe('BugScannerView — Clean Scan Gating & Insufficient Context (SYNC-014)
 
     expect(screen.getByText('75% Complete')).toBeInTheDocument();
     expect(screen.getByText('Builtin Rules')).toBeInTheDocument();
-    expect(screen.getByText('AI Reasoning')).toBeInTheDocument();
+    expect(screen.getAllByText('AI Reasoning').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByTitle(/AIReasoning: FAILED/)).toBeInTheDocument();
     expect(screen.getByText('· FAILED')).toBeInTheDocument();
   });
 });

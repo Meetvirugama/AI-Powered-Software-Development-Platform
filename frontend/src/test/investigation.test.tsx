@@ -42,7 +42,7 @@ describe('Phase 3 Background Investigations Frontend', () => {
       />
     );
 
-    expect(screen.getByText('RUNNING')).toBeInTheDocument();
+    expect(screen.getAllByText('RUNNING')).toHaveLength(2);
     expect(screen.getByText('45% complete', { exact: false })).toBeInTheDocument();
     expect(screen.getByText('recon')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /cancel/i }));
