@@ -6,14 +6,19 @@ import asyncio
 import inspect
 import json
 import logging
+import secrets
+import threading
 import time
+from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
+from app.api.v1.dependencies import get_request_user_id
 from app.core.auth import _get_token
-from app.core.database import get_db
+from app.core.database import get_db, run_db
+import app.core.redis as _redis_module
 from app.core.redis import get_redis, get_redis_async
 from app.core.security import decode_access_token
 from app.repositories.repository_repository import RepositoryRepository
@@ -34,9 +39,99 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["events"])
 
+_SSE_TICKET_PREFIX = "sse_ticket:"
+_SSE_TICKET_TTL_SECONDS = 30
+_LOCAL_SSE_TICKETS: dict[str, tuple[str, float]] = {}
+_LOCAL_SSE_TICKETS_LOCK = threading.Lock()
+
+
+def _store_local_ticket(ticket: str, user_id_str: str) -> None:
+    now = time.monotonic()
+    with _LOCAL_SSE_TICKETS_LOCK:
+        for k in [k for k, (_, exp) in _LOCAL_SSE_TICKETS.items() if exp <= now]:
+            _LOCAL_SSE_TICKETS.pop(k, None)
+        if len(_LOCAL_SSE_TICKETS) >= 1000:
+            _LOCAL_SSE_TICKETS.pop(next(iter(_LOCAL_SSE_TICKETS)), None)
+        _LOCAL_SSE_TICKETS[ticket] = (user_id_str, now + _SSE_TICKET_TTL_SECONDS)
+
+
+def _consume_local_ticket(ticket: str) -> str | None:
+    now = time.monotonic()
+    with _LOCAL_SSE_TICKETS_LOCK:
+        entry = _LOCAL_SSE_TICKETS.pop(ticket, None)
+    if entry is None:
+        return None
+    uid, exp = entry
+    return uid if exp > now else None
+
+
+async def _store_sse_ticket(ticket: str, user_id_str: str) -> None:
+    key = f"{_SSE_TICKET_PREFIX}{ticket}"
+    try:
+        r_async = await get_redis_async()
+        if r_async is not None:
+            res = r_async.set(key, user_id_str, ex=_SSE_TICKET_TTL_SECONDS)
+            if inspect.isawaitable(res):
+                await res
+            return
+    except Exception as exc:
+        logger.debug("sse_ticket_async_store_fallback: %s", exc)
+    try:
+        r_sync = _redis_module.get_redis()
+        if r_sync is not None and hasattr(r_sync, "set"):
+            await asyncio.to_thread(r_sync.set, key, user_id_str, ex=_SSE_TICKET_TTL_SECONDS)
+            return
+    except Exception as exc:
+        logger.debug("sse_ticket_sync_store_fallback: %s", exc)
+    _store_local_ticket(ticket, user_id_str)
+
+
+async def _consume_sse_ticket(ticket: str) -> str | None:
+    if not ticket:
+        return None
+    key = f"{_SSE_TICKET_PREFIX}{ticket}"
+    try:
+        r_async = await get_redis_async()
+        if r_async is not None:
+            if hasattr(r_async, "getdel"):
+                val = await r_async.getdel(key)
+            else:
+                val = await r_async.get(key)
+                if val is not None:
+                    await r_async.delete(key)
+            if val:
+                return val.decode("utf-8") if isinstance(val, bytes) else str(val)
+    except Exception as exc:
+        logger.debug("sse_ticket_async_consume_fallback: %s", exc)
+    try:
+        r_sync = _redis_module.get_redis()
+        if r_sync is not None:
+            if hasattr(r_sync, "getdel"):
+                val = await asyncio.to_thread(r_sync.getdel, key)
+            elif hasattr(r_sync, "get") and hasattr(r_sync, "delete"):
+                val = await asyncio.to_thread(r_sync.get, key)
+                if val is not None:
+                    await asyncio.to_thread(r_sync.delete, key)
+            else:
+                val = None
+            if val:
+                return val.decode("utf-8") if isinstance(val, bytes) else str(val)
+    except Exception as exc:
+        logger.debug("sse_ticket_sync_consume_fallback: %s", exc)
+    return _consume_local_ticket(ticket)
+
+
+@router.post("/events/ticket", summary="Issue single-use ticket for SSE EventSource authentication")
+async def create_sse_ticket(request: Request) -> dict[str, Any]:
+    """Issue a short-lived single-use SSE ticket bound to the authenticated user."""
+    user_id = get_request_user_id(request)
+    ticket = secrets.token_urlsafe(32)
+    await _store_sse_ticket(ticket, str(user_id))
+    return {"ticket": ticket, "expires_in": _SSE_TICKET_TTL_SECONDS}
+
 
 async def _resolve_optional_user_id(request: Request) -> UUID | None:
-    """Resolve authenticated user_id from request.state or JWT token/cookie if present."""
+    """Resolve authenticated user_id from request.state, JWT token/cookie, or single-use SSE ticket."""
     state_uid = getattr(request.state, "user_id", None)
     if state_uid:
         try:
@@ -46,6 +141,14 @@ async def _resolve_optional_user_id(request: Request) -> UUID | None:
 
     token = _get_token(request)
     if not token:
+        raw_ticket = (request.query_params.get("ticket") or "").strip()
+        if raw_ticket:
+            ticket_uid = await _consume_sse_ticket(raw_ticket)
+            if ticket_uid:
+                try:
+                    return UUID(str(ticket_uid))
+                except (ValueError, TypeError):
+                    return None
         return None
     try:
         claims = decode_access_token(token)
@@ -147,7 +250,7 @@ async def stream_events(
             db = next(gen) if hasattr(gen, "__next__") else gen
             try:
                 if hasattr(db, "execute"):
-                    repos = RepositoryRepository(db).list_by_user(user_uuid)
+                    repos = await run_db(db, RepositoryRepository(db).list_by_user, user_uuid)
                     owned_repo_ids = {str(r.id) for r in repos if hasattr(r, "id")}
             except Exception:
                 owned_repo_ids = None
@@ -157,7 +260,7 @@ async def stream_events(
         else:
             try:
                 with SessionLocal() as db:
-                    repos = RepositoryRepository(db).list_by_user(user_uuid)
+                    repos = await run_db(db, RepositoryRepository(db).list_by_user, user_uuid)
                     owned_repo_ids = {str(r.id) for r in repos if hasattr(r, "id")}
             except Exception:
                 owned_repo_ids = None

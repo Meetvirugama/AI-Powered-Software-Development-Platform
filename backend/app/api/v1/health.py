@@ -330,10 +330,19 @@ async def health_readiness(request: Request, response: Response) -> ReadinessRes
             logger.debug("readiness_check_oldest_running_job_failed")
 
     if redis_health.status == "healthy":
-        try:
+        def _collect_redis_ops_metrics() -> tuple[
+            list[WorkerHeartbeatSummary],
+            list[str],
+            float | None,
+            int | None,
+            int | None,
+            int | None,
+        ]:
             r = get_redis()
             now_ts = time.time()
             keys = _collect_worker_heartbeat_keys(r)
+            collected_workers: list[WorkerHeartbeatSummary] = []
+            collected_versions: list[str] = []
             for k in keys:
                 raw_val = r.get(k)
                 if not isinstance(raw_val, (str, bytes)) or not raw_val:
@@ -350,9 +359,9 @@ async def health_readiness(request: Request, response: Response) -> ReadinessRes
                     if (
                         isinstance(commit_sha, str)
                         and commit_sha
-                        and commit_sha not in worker_versions
+                        and commit_sha not in collected_versions
                     ):
-                        worker_versions.append(commit_sha)
+                        collected_versions.append(commit_sha)
                     raw_job_started = hb_data.get("job_started_at")
                     job_started_at: float | None = None
                     job_age_s: float | None = None
@@ -361,7 +370,7 @@ async def health_readiness(request: Request, response: Response) -> ReadinessRes
                     ):
                         job_started_at = float(raw_job_started)
                         job_age_s = max(0.0, now_ts - job_started_at)
-                    active_workers.append(
+                    collected_workers.append(
                         WorkerHeartbeatSummary(
                             worker_id=str(hb_data.get("worker_id") or k),
                             commit_sha=commit_sha if isinstance(commit_sha, str) else None,
@@ -381,19 +390,34 @@ async def health_readiness(request: Request, response: Response) -> ReadinessRes
                     )
                 except Exception as exc:
                     logger.debug("Failed parsing worker heartbeat JSON: %s", exc)
-            if active_workers:
-                sync_worker_heartbeat_age_s = min(w.heartbeat_age_s for w in active_workers)
 
+            min_hb_age = (
+                min(w.heartbeat_age_s for w in collected_workers) if collected_workers else None
+            )
+            q_depth: int | None = None
+            p_depth: int | None = None
+            d_depth: int | None = None
             if hasattr(r, "llen"):
                 raw_q = r.llen("sync_jobs")
                 if isinstance(raw_q, int) and not isinstance(raw_q, bool):
-                    queue_depth = raw_q
+                    q_depth = raw_q
                 raw_p = r.llen("sync_jobs:processing")
                 if isinstance(raw_p, int) and not isinstance(raw_p, bool):
-                    processing_depth = raw_p
+                    p_depth = raw_p
                 raw_d = r.llen("sync_jobs:dead_letter")
                 if isinstance(raw_d, int) and not isinstance(raw_d, bool):
-                    dead_letter_depth = raw_d
+                    d_depth = raw_d
+            return collected_workers, collected_versions, min_hb_age, q_depth, p_depth, d_depth
+
+        try:
+            (
+                active_workers,
+                worker_versions,
+                sync_worker_heartbeat_age_s,
+                queue_depth,
+                processing_depth,
+                dead_letter_depth,
+            ) = await asyncio.wait_for(asyncio.to_thread(_collect_redis_ops_metrics), timeout=3.0)
         except Exception as exc:
             logger.debug("operational_metrics_redis_error", extra={"error": str(exc)})
 

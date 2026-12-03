@@ -710,7 +710,7 @@ async def github_webhook(
                 if r_clean is not None:
                     await r_clean.delete(f"webhook_delivery:{delivery_id}")
                 else:
-                    get_redis().delete(f"webhook_delivery:{delivery_id}")
+                    await asyncio.to_thread(get_redis().delete, f"webhook_delivery:{delivery_id}")
             except Exception:
                 logger.warning("webhook_dedup_key_release_failed", extra={"delivery_id": delivery_id})
         raise APIError(

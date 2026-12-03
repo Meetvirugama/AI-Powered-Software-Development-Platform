@@ -31,6 +31,8 @@ async def process_single_webhook_event(
     event_id: UUID,
     github_service: Any = None,
     dispatcher: WebhookEventDispatcher | None = None,
+    llm_gateway: Any = None,
+    app_state: Any = None,
 ) -> bool:
     """Execute a single claimed webhook event."""
     if dispatcher is None:
@@ -66,6 +68,8 @@ async def process_single_webhook_event(
                 event=event,
                 db=db,
                 github_service=github_service,
+                llm_gateway=llm_gateway,
+                app_state=app_state,
             )
             event_repo.mark_succeeded(event.id, expected_claimed_at=claimed_at)
             logger.info(
@@ -124,6 +128,8 @@ async def webhook_worker_run_once(
     github_service: Any = None,
     dispatcher: WebhookEventDispatcher | None = None,
     lease_seconds: int = 300,
+    llm_gateway: Any = None,
+    app_state: Any = None,
 ) -> bool:
     """Claim and process at most one pending webhook event."""
     with SessionLocal() as db:
@@ -137,6 +143,8 @@ async def webhook_worker_run_once(
         event_id=claimed_event.id,
         github_service=github_service,
         dispatcher=dispatcher,
+        llm_gateway=llm_gateway,
+        app_state=app_state,
     )
     return True
 
@@ -155,12 +163,16 @@ async def webhook_worker_loop(
             logger.info("webhook_worker_loop_stopped_via_event")
             break
 
-        github_service = getattr(app.state, "github_service", None) if app and hasattr(app, "state") else None
+        app_state = getattr(app, "state", None) if app is not None else None
+        github_service = getattr(app_state, "github_service", None) if app_state is not None else None
+        llm_gateway = getattr(app_state, "llm_gateway", None) if app_state is not None else None
 
         try:
             processed = await webhook_worker_run_once(
                 github_service=github_service,
                 dispatcher=dispatcher,
+                llm_gateway=llm_gateway,
+                app_state=app_state,
             )
             if processed:
                 # If an event was processed, drain immediately without delay

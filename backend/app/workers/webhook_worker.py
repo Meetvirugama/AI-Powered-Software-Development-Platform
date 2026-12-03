@@ -33,21 +33,25 @@ __all__ = [
 
 
 class _WorkerAppState:
-    def __init__(self, github_service: Any = None) -> None:
+    def __init__(self, github_service: Any = None, llm_gateway: Any = None) -> None:
         self.github_service = github_service
+        self.llm_gateway = llm_gateway
 
 
 class _WorkerApp:
-    def __init__(self, github_service: Any = None) -> None:
-        self.state = _WorkerAppState(github_service=github_service)
+    def __init__(self, github_service: Any = None, llm_gateway: Any = None) -> None:
+        self.state = _WorkerAppState(github_service=github_service, llm_gateway=llm_gateway)
 
 
 async def run_worker() -> None:
+    from app.core.lifespan import _LoopBoundGateway, build_llm_gateway
+
     settings = get_settings()
     configure_logging(settings.log_level)
     logger.info("Starting standalone webhook worker process...")
 
     redis = await get_redis_async()
+    loop = asyncio.get_running_loop()
     github_service = None
     try:
         github_service = GitHubService(redis=redis, settings=settings)
@@ -55,8 +59,16 @@ async def run_worker() -> None:
     except Exception as exc:
         logger.warning("webhook_worker_github_service_init_failed", extra={"error": str(exc)})
 
-    app_proxy = _WorkerApp(github_service=github_service)
-    loop = asyncio.get_running_loop()
+    llm_gateway = None
+    try:
+        raw_gw = build_llm_gateway(settings_obj=settings, redis_client=redis)
+        if raw_gw is not None:
+            llm_gateway = _LoopBoundGateway(raw_gw, loop=loop)
+            logger.info("llm_gateway_ready for webhook worker")
+    except Exception as exc:
+        logger.warning("webhook_worker_llm_gateway_init_failed", extra={"error": str(exc)})
+
+    app_proxy = _WorkerApp(github_service=github_service, llm_gateway=llm_gateway)
     stop_event = asyncio.Event()
 
     def _handle_signal():
@@ -93,6 +105,12 @@ async def run_worker() -> None:
             await worker_task
         except (asyncio.CancelledError, Exception):
             pass
+
+    try:
+        if llm_gateway is not None and hasattr(llm_gateway, "aclose"):
+            await llm_gateway.aclose()
+    except Exception as exc:
+        logger.debug("Failed closing LLM gateway during worker stop: %s", exc)
 
     try:
         close_redis()

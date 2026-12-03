@@ -172,23 +172,42 @@ export async function streamRepositoryQuestion(
     }
   };
 
+  const emitBufferedEvent = (rawEvent: string) => {
+    let eventName = 'message';
+    const dataLines: string[] = [];
+    for (const line of rawEvent.split('\n')) {
+      if (line.startsWith('event:')) eventName = line.slice(6).trim();
+      else if (line.startsWith('data:')) dataLines.push(line.slice(5).trimStart());
+    }
+    if (dataLines.length) handleEvent(eventName, dataLines.join('\n'));
+  };
+
   try {
     while (true) {
       const { value, done } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
+      if (done) {
+        const flushed = decoder.decode();
+        if (flushed) {
+          buffer = (buffer + flushed).replace(/\r\n/g, '\n');
+        }
+        break;
+      }
+      buffer = (buffer + decoder.decode(value, { stream: true })).replace(/\r\n/g, '\n');
       let sep: number;
       while ((sep = buffer.indexOf('\n\n')) !== -1) {
         const rawEvent = buffer.slice(0, sep);
         buffer = buffer.slice(sep + 2);
-        let eventName = 'message';
-        const dataLines: string[] = [];
-        for (const line of rawEvent.split('\n')) {
-          if (line.startsWith('event:')) eventName = line.slice(6).trim();
-          else if (line.startsWith('data:')) dataLines.push(line.slice(5).trimStart());
-        }
-        if (dataLines.length) handleEvent(eventName, dataLines.join('\n'));
+        emitBufferedEvent(rawEvent);
       }
+    }
+    while ((buffer = buffer.replace(/\r\n/g, '\n')).indexOf('\n\n') !== -1) {
+      const sep = buffer.indexOf('\n\n');
+      const rawEvent = buffer.slice(0, sep);
+      buffer = buffer.slice(sep + 2);
+      emitBufferedEvent(rawEvent);
+    }
+    if (buffer.trim()) {
+      emitBufferedEvent(buffer.trim());
     }
   } finally {
     reader.releaseLock?.();
