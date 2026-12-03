@@ -60,7 +60,7 @@ export function FilePreviewModal({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="relative flex flex-col w-full max-w-5xl max-h-[90vh] rounded-xl border border-border bg-card shadow-2xl overflow-hidden"
+        className="ci-stage-enter relative flex flex-col w-full max-w-5xl max-h-[90dvh] rounded-lg border border-border bg-card shadow-lg overflow-hidden"
       >
         {/* Modal Header */}
         <div className="flex items-center justify-between border-b border-border px-5 py-3 bg-muted/20 gap-3">

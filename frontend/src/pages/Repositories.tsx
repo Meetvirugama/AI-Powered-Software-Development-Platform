@@ -181,8 +181,8 @@ export function Repositories() {
       <div className="shrink-0 space-y-4 pb-5 border-b border-border">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           <div className="flex flex-col gap-0.5">
-            <h1 className="text-xl font-semibold text-foreground tracking-tight">Connect a Repository</h1>
-            <p className="text-sm text-muted-foreground">
+            <h1 className="text-xl font-medium text-foreground tracking-tight">Connect a Repository</h1>
+            <p className="text-[14px] text-muted-foreground">
               Repositories accessible through your GitHub App installation.
             </p>
           </div>
@@ -191,7 +191,7 @@ export function Repositories() {
               type="button"
               onClick={() => refreshFromGitHub()}
               disabled={isManualRefreshing || isFetching}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground hover:bg-accent transition-colors disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer"
+              className="inline-flex h-8 items-center gap-1.5 rounded-md border border-border bg-card px-3 text-xs font-medium text-foreground hover:bg-accent transition-colors disabled:opacity-50 cursor-pointer"
               title="Bypass GitHub discovery cache and fetch latest repositories"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${isManualRefreshing ? 'animate-spin' : ''}`} />
@@ -215,7 +215,7 @@ export function Repositories() {
               placeholder="Search repositories…"
               value={searchInput}
               onChange={(e) => handleSearchChange(e.target.value)}
-              className="w-full rounded-lg border border-border bg-card py-2 pl-9 pr-8 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring transition-colors"
+              className="w-full h-9 rounded-md border border-border bg-card pl-9 pr-8 text-base sm:text-[13px] text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring transition-colors"
               aria-label="Search repositories"
             />
             {searchInput && (
@@ -413,72 +413,68 @@ function AvailableRepositoryCard({
 
   return (
     <article
-      className="flex flex-col gap-3.5 rounded-xl border border-border bg-card p-4 transition-colors hover:border-foreground/20"
+      className="flex flex-col gap-3 rounded-lg border border-border bg-card ci-card-surface p-4 transition-colors hover:border-foreground/20"
       aria-label={`Repository ${repo.full_name}`}
     >
-      {/* Header: name + language badge */}
+      {/* Header: name + language metadata */}
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0 flex-1">
           {repoDetailPath ? (
             <Link
               to={repoDetailPath}
-              className="block max-w-full text-left font-semibold text-foreground hover:underline transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded cursor-pointer"
+              className="block max-w-full text-left font-medium text-foreground hover:underline rounded cursor-pointer"
               title={`Open ${repo.full_name}`}
             >
-              <h3 className="truncate text-sm">{repo.name}</h3>
+              <h3 className="truncate text-[15px]">{repo.name}</h3>
             </Link>
           ) : (
             <h3
-              className="truncate text-sm font-semibold text-foreground"
+              className="truncate text-[15px] font-medium text-foreground"
               title={repo.full_name}
             >
               {repo.name}
             </h3>
           )}
-          <p className="truncate text-xs text-muted-foreground mt-0.5">{repo.owner}</p>
+          <p className="truncate text-xs text-muted-foreground mt-0.5">
+            {repo.owner}
+            {repo.language ? ` · ${repo.language}` : ''}
+          </p>
         </div>
-        {repo.language && (
-          <span className="shrink-0 rounded-md bg-muted px-2 py-0.5 text-[11px] text-muted-foreground font-mono">
-            {repo.language}
-          </span>
-        )}
       </div>
 
-      {/* Branch info + Connected status badge */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5 text-xs text-muted-foreground min-w-0">
+      {/* Branch info + understated status dot */}
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div className="flex items-center gap-1.5 text-muted-foreground min-w-0 font-mono">
           <GitBranch className="h-3.5 w-3.5 flex-shrink-0" />
           <span className="truncate">{repo.default_branch}</span>
         </div>
         {repo.is_connected && (
           <span
-            className="inline-flex items-center gap-1 rounded-full border border-emerald-500/25 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-400"
+            className="inline-flex items-center gap-1.5 font-medium text-emerald-700 dark:text-emerald-400"
             aria-label={`${repo.name} is connected`}
           >
-            <CheckCircle2 className="h-3 w-3" />
+            <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" aria-hidden="true" />
             Connected
           </span>
         )}
       </div>
 
-      {/* Per-card connect error */}
       {connectError && (
         <div
           role="alert"
-          className="flex items-start gap-2 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+          className="flex items-start gap-2 rounded-md border border-destructive/30 border-l-2 border-l-destructive bg-destructive/8 px-3 py-2 text-xs text-destructive"
         >
           <AlertCircle className="mt-0.5 h-3.5 w-3.5 flex-shrink-0" />
           <span>{connectError}</span>
         </div>
       )}
 
-      {/* Action area */}
       <div className="mt-auto">
         {repo.is_connected ? (
           repoDetailPath ? (
             <Link
               to={repoDetailPath}
-              className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-border bg-background px-3 py-2 text-xs font-medium text-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer"
+              className="inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-md border border-border bg-background px-3 text-xs font-medium text-foreground transition-colors hover:bg-accent cursor-pointer"
               aria-label={`Open ${repo.name}`}
             >
               <FolderOpen className="h-3.5 w-3.5" />
@@ -488,7 +484,7 @@ function AvailableRepositoryCard({
             <button
               type="button"
               disabled
-              className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-emerald-500/25 bg-emerald-500/10 px-3 py-2 text-xs font-medium text-emerald-700 dark:text-emerald-400 cursor-not-allowed opacity-80"
+              className="inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-md border border-border bg-muted/50 px-3 text-xs font-medium text-emerald-700 dark:text-emerald-400 cursor-not-allowed opacity-80"
               aria-label={`${repo.name} is already connected`}
             >
               <CheckCircle2 className="h-3.5 w-3.5" />
@@ -496,12 +492,11 @@ function AvailableRepositoryCard({
             </button>
           )
         ) : connectError ? (
-          // Error state — allow retry
           <button
             type="button"
             onClick={onRetry}
             disabled={isConnecting}
-            className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-primary px-3 py-2 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-60 cursor-pointer"
+            className="inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-md bg-cta text-cta-foreground px-3 text-xs font-medium transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60 cursor-pointer"
             aria-label={`Retry connecting ${repo.name}`}
           >
             {isConnecting ? (
@@ -517,12 +512,11 @@ function AvailableRepositoryCard({
             )}
           </button>
         ) : (
-          // Normal unconnected state — Connect button
           <button
             type="button"
             onClick={() => onConnect(repo)}
             disabled={isConnecting}
-            className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-primary px-3 py-2 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-60 cursor-pointer"
+            className="inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-md bg-cta text-cta-foreground px-3 text-xs font-medium transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60 cursor-pointer"
             aria-label={`Connect ${repo.name}`}
           >
             {isConnecting ? (
@@ -577,7 +571,7 @@ function EmptyNoRepositories({ onRefresh }: { onRefresh?: () => void }) {
       <div className="max-w-md">
         <p className="font-semibold text-lg text-foreground">No repositories found</p>
         <p className="mt-1 text-sm text-muted-foreground">
-          No repositories are available because the <strong>Code Intelligence</strong> GitHub App is not yet installed on your GitHub account or organizations.
+          No repositories are available because the <strong>MoonLit</strong> GitHub App is not yet installed on your GitHub account or organizations.
         </p>
       </div>
       <div className="flex flex-wrap items-center justify-center gap-3">

@@ -22,8 +22,11 @@ import type {
   TaskConstraint,
   TaskConstraintType,
 } from '../../types/task';
-import { LoadingSpinner } from '../shared/LoadingSpinner';
 import { ErrorMessage } from '../shared/ErrorMessage';
+import { StickyFlowFooter } from '../ui/StickyFlowFooter';
+import { Button } from '../ui/Button';
+import { useShake } from '../../hooks/useShake';
+import { cn } from '../../lib/utils';
 
 const REQUIREMENT_CATEGORIES: TaskRequirementCategory[] = [
   'functional',
@@ -108,6 +111,7 @@ export function CreateTaskForm() {
 
   // Client-side validation errors
   const [clientErrors, setClientErrors] = useState<Record<string, string>>({});
+  const { shakeClassName, triggerShake } = useShake();
   const reqCounterRef = useRef(2);
   const asmCounterRef = useRef(1);
   const cstCounterRef = useRef(1);
@@ -284,7 +288,10 @@ export function CreateTaskForm() {
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (!validate()) return;
+    if (!validate()) {
+      triggerShake();
+      return;
+    }
 
     const chosenRepo = repositoryId.trim() || (repoData?.items?.[0]?.id ?? '');
 
@@ -384,7 +391,12 @@ export function CreateTaskForm() {
 
       {/* Disjointness or general validation error */}
       {clientErrors.disjointness && (
-        <div className="rounded-md border border-destructive/40 bg-destructive/10 p-4 text-sm text-destructive flex items-start gap-2.5">
+        <div
+          className={cn(
+            'rounded-md border border-destructive/40 bg-destructive/10 p-4 text-sm text-destructive flex items-start gap-2.5',
+            shakeClassName
+          )}
+        >
           <AlertCircle className="h-5 w-5 shrink-0 mt-0.5" />
           <span>{clientErrors.disjointness}</span>
         </div>
@@ -532,7 +544,10 @@ export function CreateTaskForm() {
             placeholder="e.g. Fix Token Budget Overflow in AST Analyzer"
             value={title}
             onChange={(e) => setTitle(e.target.value)}
-            className="w-full py-2 px-3 text-sm bg-background border border-border rounded-md text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className={cn(
+              'w-full py-2 px-3 text-sm bg-background border rounded-md text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+              clientErrors.title ? cn('border-destructive', shakeClassName) : 'border-border'
+            )}
           />
           {clientErrors.title && (
             <p className="mt-1 text-xs text-destructive">{clientErrors.title}</p>
@@ -553,7 +568,10 @@ export function CreateTaskForm() {
             placeholder="Provide a detailed description of the goal, problem statement, or requested changes..."
             value={description}
             onChange={(e) => setDescription(e.target.value)}
-            className="w-full py-2 px-3 text-sm bg-background border border-border rounded-md text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className={cn(
+              'w-full py-2 px-3 text-sm bg-background border rounded-md text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+              clientErrors.description ? cn('border-destructive', shakeClassName) : 'border-border'
+            )}
           />
           {clientErrors.description && (
             <p className="mt-1 text-xs text-destructive">{clientErrors.description}</p>
@@ -905,36 +923,27 @@ export function CreateTaskForm() {
         )}
       </div>
 
-      {/* ------------------------------------------------------------------ */}
-      {/* Submit Action                                                      */}
-      {/* ------------------------------------------------------------------ */}
-      <div className="flex flex-wrap items-center justify-end gap-3 pt-4 border-t border-border">
-        <button
-          type="button"
-          onClick={() => navigate('/app/tasks')}
-          className="px-4 py-2 text-xs font-medium rounded-md border border-border bg-card text-muted-foreground hover:text-foreground hover:bg-accent transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        >
-          Cancel
-        </button>
-
-        <button
-          type="submit"
-          disabled={createTaskMutation.isPending}
-          className="inline-flex items-center gap-2 px-5 py-2 text-xs font-semibold rounded-md bg-primary text-primary-foreground hover:bg-primary/90 transition-colors shadow-xs disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        >
-          {createTaskMutation.isPending ? (
-            <>
-              <LoadingSpinner size="sm" label="Creating task..." />
-              <span>Registering Task...</span>
-            </>
-          ) : (
-            <>
-              <span>Create Task</span>
-              <ArrowRight className="h-3.5 w-3.5" />
-            </>
-          )}
-        </button>
-      </div>
+      {/* Sticky Submit Footer */}
+      <StickyFlowFooter
+        className="mx-0 px-0 bg-background/95"
+        left={
+          <Button variant="secondary" size="md" onClick={() => navigate('/app/tasks')}>
+            Cancel
+          </Button>
+        }
+        right={
+          <Button
+            type="submit"
+            variant="cta"
+            size="md"
+            disabled={createTaskMutation.isPending}
+            isLoading={createTaskMutation.isPending}
+          >
+            <span>{createTaskMutation.isPending ? 'Registering Task...' : 'Create Task'}</span>
+            {!createTaskMutation.isPending && <ArrowRight className="h-3.5 w-3.5" />}
+          </Button>
+        }
+      />
     </form>
   );
 }

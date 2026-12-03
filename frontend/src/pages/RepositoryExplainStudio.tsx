@@ -23,6 +23,8 @@ import { ExplanationResultView } from '../components/explorer/ExplanationResultV
 import { AnalysisHistoryDrawer } from '../components/explorer/AnalysisHistoryDrawer';
 import { StudioLayout } from '../components/studios/StudioLayout';
 import { ErrorMessage } from '../components/shared/ErrorMessage';
+import { Button } from '../components/ui/Button';
+import { Badge } from '../components/ui/Badge';
 import { cn } from '../lib/utils';
 import type {
   SourceReference,
@@ -31,15 +33,15 @@ import type {
 } from '../types/analysis';
 
 const BADGE_COLOR_MAP: Record<string, string> = {
-  imported_dependency: 'bg-sky-500/10 text-sky-700 dark:text-sky-400 border-sky-500/25',
-  called_dependency: 'bg-teal-500/10 text-teal-700 dark:text-teal-400 border-teal-500/25',
+  imported_dependency: 'bg-signal-secondary/70 dark:bg-muted text-orange-800 dark:text-signal-secondary border-signal/30',
+  called_dependency: 'bg-accent text-foreground border-border',
   caller: 'bg-muted text-foreground border-border',
   type_definition: 'bg-amber-500/10 text-amber-700 dark:text-amber-400 border-amber-500/25',
   database_model: 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/25',
-  associated_test: 'bg-cyan-500/10 text-cyan-700 dark:text-cyan-400 border-cyan-500/25',
+  associated_test: 'bg-muted text-foreground border-border',
   co_change_coupled: 'bg-rose-500/10 text-rose-700 dark:text-rose-400 border-rose-500/25',
   indirect_dependency: 'bg-muted text-muted-foreground border-border',
-  semantic_match: 'bg-teal-500/10 text-teal-700 dark:text-teal-400 border-teal-500/25',
+  semantic_match: 'bg-accent text-orange-800 dark:text-signal-secondary border-signal/30',
 };
 
 export function RepositoryExplainStudio() {
@@ -229,16 +231,16 @@ export function RepositoryExplainStudio() {
       historyTitle="View explanation history"
       actionButton={
         <div className="flex items-center gap-2">
-          <div className="inline-flex items-center rounded-md bg-muted/60 p-0.5 border border-border/70" title="Explanation Level (task.md §6.D)">
+          <div className="inline-flex items-center rounded-md bg-muted/60 p-0.5 border border-border" title="Explanation Level (task.md §6.D)">
             {(['concise', 'detailed', 'deep_technical'] as const).map((lvl) => (
               <button
                 key={lvl}
                 type="button"
                 onClick={() => setExplanationLevel(lvl)}
                 className={cn(
-                  'px-2 py-1 text-[11px] font-medium rounded transition-all cursor-pointer',
+                  'px-2 py-1 text-[11px] font-medium rounded-sm transition-all cursor-pointer',
                   explanationLevel === lvl
-                    ? 'bg-background text-foreground shadow-xs font-semibold'
+                    ? 'bg-background text-foreground font-semibold'
                     : 'text-muted-foreground hover:text-foreground'
                 )}
               >
@@ -247,35 +249,37 @@ export function RepositoryExplainStudio() {
             ))}
           </div>
           <label
-            className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md border border-border/70 bg-muted/40 text-[11px] font-medium text-foreground cursor-pointer select-none"
+            className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md border border-border bg-muted/40 text-[11px] font-medium text-foreground cursor-pointer select-none"
             title="Follow the call graph 1 level (both callers and callees) with source snippets (F07-C3)"
           >
             <input
               type="checkbox"
               checked={explainAtDepth || explanationLevel === 'deep_technical'}
               onChange={(e) => setExplainAtDepth(e.target.checked)}
-              className="rounded border-border text-primary focus:ring-primary h-3 w-3"
+              className="rounded border-border accent-cta text-signal focus:ring-ring h-3 w-3"
             />
             <span>Explain at Depth (1-Hop)</span>
           </label>
-          <button
+          <Button
+            type="button"
+            variant="cta"
+            size="sm"
             onClick={handleRunExplain}
             disabled={!selectedFile || explainMutation.isPending}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-medium transition-colors shadow-xs disabled:opacity-50 cursor-pointer"
           >
             {explainMutation.isPending ? (
               <>
-                <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                <RefreshCw className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
                 <span>Explaining...</span>
               </>
             ) : (
               <>
-                <Sparkles className="h-3.5 w-3.5" />
+                <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>Explain with Repository Context</span>
                 <span className="hidden lg:inline text-[10px] opacity-75 font-mono ml-1">⌘↵</span>
               </>
             )}
-          </button>
+          </Button>
         </div>
       }
       sourcePanel={
@@ -526,9 +530,7 @@ export function RepositoryExplainStudio() {
             <div className="space-y-4">
               <div className="flex items-center justify-between pb-3 border-b border-border">
                 <div className="flex items-center gap-2">
-                  <span className="px-2 py-0.5 rounded text-[11px] font-mono bg-primary/10 text-primary border border-primary/20">
-                    Repository Intelligence Grounded
-                  </span>
+                  <Badge tone="signal">Repository Intelligence Grounded</Badge>
                   {result.run_id && (
                     <span className="text-[10px] text-muted-foreground font-mono">
                       Run #{result.run_id.slice(0, 8)}
@@ -536,14 +538,16 @@ export function RepositoryExplainStudio() {
                   )}
                 </div>
 
-                <button
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
                   onClick={() => handleAskFollowUp()}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md border border-border bg-background hover:bg-accent text-foreground transition-colors cursor-pointer"
                 >
-                  <MessageSquare className="h-3.5 w-3.5 text-primary" />
+                  <MessageSquare className="h-3.5 w-3.5 text-signal dark:text-signal-secondary" aria-hidden="true" />
                   <span>Ask Follow-up in Chat</span>
-                  <ArrowRight className="h-3 w-3" />
-                </button>
+                  <ArrowRight className="h-3 w-3" aria-hidden="true" />
+                </Button>
               </div>
 
               <ExplanationResultView
@@ -556,31 +560,31 @@ export function RepositoryExplainStudio() {
             </div>
           ) : (
             <div className="flex-1 flex flex-col items-center justify-center p-8 text-center max-w-md mx-auto space-y-4">
-              <div className="h-12 w-12 rounded-2xl bg-primary/10 border border-primary/20 flex items-center justify-center text-primary shadow-xs">
-                <BookOpen className="h-6 w-6" />
+              <div className="h-11 w-11 rounded-lg bg-muted border border-border flex items-center justify-center text-foreground">
+                <BookOpen className="h-5 w-5" aria-hidden="true" />
               </div>
               <div>
                 <h3 className="text-base font-semibold text-foreground tracking-tight">
-                  Intelligent Code Explainer Studio
+                  Code Explainer Studio
                 </h3>
                 <p className="text-xs text-muted-foreground mt-1.5 leading-relaxed">
-                  Deep repository understanding grounded in persistent AST knowledge graphs. Select
-                  a file, adjust automatically discovered dependencies above, and click &ldquo;Explain
-                  with Repository Context&rdquo;.
+                  Analyze symbols and control flow grounded in indexed repository files and dependency edges.
                 </p>
               </div>
 
               <div className="w-full pt-2">
-                <button
+                <Button
+                  type="button"
+                  variant="cta"
                   onClick={handleRunExplain}
                   disabled={!selectedFile}
-                  className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-medium rounded-md bg-primary hover:bg-primary/90 text-primary-foreground transition-colors shadow-xs cursor-pointer"
+                  className="w-full"
                 >
-                  <Sparkles className="h-3.5 w-3.5" />
+                  <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>
                     Explain Current File ({selectedFile?.path.split('/').pop() ?? 'None'})
                   </span>
-                </button>
+                </Button>
               </div>
             </div>
           )}

@@ -1,0 +1,145 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-03T19:45:00Z",
+  "title": "Design System: MoonLit",
+  "extensions": {
+    "colorMeta": {
+      "bg-canvas": {
+        "role": "neutral",
+        "displayName": "Obsidian Canvas",
+        "canonical": "#0A0A0A",
+        "tonalRamp": ["#0A0A0A", "#131211", "#1C1917", "#292524", "#44403C"]
+      },
+      "light-bg-canvas": {
+        "role": "neutral",
+        "displayName": "Pure Light Surface",
+        "canonical": "#FFFFFF",
+        "tonalRamp": ["#FFFFFF", "#FFF7ED", "#FFEDD5", "#E5E2DF", "#292524"]
+      },
+      "primary-accent": {
+        "role": "primary",
+        "displayName": "MoonLit Ember",
+        "canonical": "#EA580C",
+        "tonalRamp": ["#7C2D12", "#C2410C", "#EA580C", "#FB923C", "#FFEDD5"]
+      },
+      "secondary-accent": {
+        "role": "accent",
+        "displayName": "MoonLit Apricot",
+        "canonical": "#FB923C",
+        "tonalRamp": ["#9A3412", "#EA580C", "#FB923C", "#FDBA74", "#FFEDD5"]
+      },
+      "status-warning": {
+        "role": "warning",
+        "displayName": "Amber Caution",
+        "canonical": "oklch(76.9% 0.188 70.08)",
+        "tonalRamp": ["#78350F", "#B45309", "#D97706", "#F59E0B", "#FBBF24"]
+      },
+      "status-error": {
+        "role": "danger",
+        "displayName": "Critical Red",
+        "canonical": "oklch(63.7% 0.237 25.33)",
+        "tonalRamp": ["#7F1D1D", "#B91C1C", "#DC2626", "#EF4444", "#F87171"]
+      }
+    },
+    "typographyMeta": {
+      "sans": {
+        "displayName": "IBM Plex Sans",
+        "purpose": "Primary interface, telemetry headings, form labels, and navigation."
+      },
+      "mono": {
+        "displayName": "JetBrains Mono Variable",
+        "purpose": "Code frames, unified diffs, file:line citations, SHA hashes, and tabular counters."
+      },
+      "display": {
+        "displayName": "IBM Plex Sans Display",
+        "purpose": "Login editorial headlines with tight -0.025em tracking."
+      }
+    },
+    "shadows": [
+      {
+        "name": "hairline-dark",
+        "value": "0 0 0 1px #27272A",
+        "purpose": "Default structural panel containment in dark mode."
+      },
+      {
+        "name": "overlay-crisp",
+        "value": "0 16px 40px -12px rgba(0, 0, 0, 0.55)",
+        "purpose": "Floating CommandPalette, modals, and popovers."
+      }
+    ],
+    "motion": [
+      {
+        "name": "ease-out-quart",
+        "value": "cubic-bezier(0.22, 1, 0.36, 1)",
+        "purpose": "All UI entrances, exits, popovers, and pill highlights (150ms–240ms)."
+      },
+      {
+        "name": "ease-instant",
+        "value": "cubic-bezier(0.2, 0, 0, 1)",
+        "purpose": "High-frequency shortcuts and code tab switches (<= 80ms)."
+      }
+    ],
+    "breakpoints": [
+      { "name": "sm", "value": "640px" },
+      { "name": "md", "value": "768px" },
+      { "name": "lg", "value": "1024px" },
+      { "name": "xl", "value": "1280px" },
+      { "name": "2xl", "value": "1536px" }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "High-contrast Signal Emerald primary action button with tactile press feedback.",
+      "html": "<button class=\"ci-btn-primary\">Approve &amp; Run Sandbox</button>",
+      "css": ".ci-btn-primary { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 36px; padding: 0 14px; border-radius: 6px; border: 1px solid #10B981; background: #10B981; color: #052E16; font-family: 'IBM Plex Sans', sans-serif; font-size: 13px; font-weight: 600; cursor: pointer; transition: background 150ms cubic-bezier(0.22, 1, 0.36, 1), transform 120ms ease; } .ci-btn-primary:active { transform: scale(0.98); }"
+    },
+    {
+      "name": "Status Pill",
+      "kind": "chip",
+      "refersTo": "badge-status",
+      "description": "Tabular live indicator pairing an explicit state dot with monospace metadata.",
+      "html": "<span class=\"ci-status-pill\"><span></span>SSE LIVE · PASS 1/3</span>",
+      "css": ".ci-status-pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px; border-radius: 9999px; border: 1px solid #27272A; background: #111114; color: #38BDF8; font-family: 'JetBrains Mono Variable', monospace; font-size: 11px; font-variant-numeric: tabular-nums; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "Minimalist Engineering Telemetry (Precision Split · IDE Activity Rail · Split Pipeline Rail)",
+    "overview": "MoonLit pairs an Obsidian #0A0A0A Dark canvas (#FFF7ED ink) and Crisp #FFFFFF Light mode (#292524 ink) with IBM Plex Sans, JetBrains Mono Variable, MoonLit Ember (#EA580C / #FB923C / #FFEDD5) accents, and a strict 92/6/2 monochrome-first hairline discipline.",
+    "keyCharacteristics": [
+      "92/6/2 monochrome-first contrast; zero violet, zero ambient glow, clean #EA580C / #FB923C ember restraint",
+      "Single 48px consolidated top bar (portaled inside repos) + 48px vertical IDE Activity Rail recovering ~92px code height",
+      "Flat hairline dividers instead of nested cards-inside-cards or rounded badge soup around static metadata",
+      "Explicit WCAG AA contrast with #0A0A0A dark ink over #EA580C CTA fills and terse literal engineering copy"
+    ],
+    "rules": [
+      {
+        "name": "Zero Violet Mandate",
+        "body": "Never introduce purple, violet, or indigo hues. Use MoonLit Ember (#EA580C) for primary actions and MoonLit Apricot (#FB923C / #FFEDD5) for secondary highlights.",
+        "section": "colors"
+      },
+      {
+        "name": "Tabular Telemetry Numbers",
+        "body": "All line numbers, counts, percentages, durations, and stage timers use font-variant-numeric: tabular-nums to prevent layout shift.",
+        "section": "typography"
+      },
+      {
+        "name": "Composite-Only Budget",
+        "body": "Animate only transform, opacity, and clip-path. Ban transition-all and high-frequency spring bloat.",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "Use real file:line citations, AST symbols, and unified diffs in empty states and product proof.",
+      "Keep primary actions pinned cleanly on the right of StickyFlowFooter with cancellation separated on the left.",
+      "Maintain >= 44px mobile touch targets and 100dvh/100svh viewport sizing."
+    ],
+    "donts": [
+      "Do not render nested card wrappers inside full-bleed studio panes.",
+      "Do not place white foreground text on #10B981 emerald fills.",
+      "Do not write unit tests asserting volatile Tailwind visual classes."
+    ]
+  }
+}

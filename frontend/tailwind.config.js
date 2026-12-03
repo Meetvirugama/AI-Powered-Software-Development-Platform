@@ -16,6 +16,24 @@ export default {
       },
     },
     extend: {
+      fontFamily: {
+        sans: [
+          "'IBM Plex Sans'",
+          "-apple-system",
+          "BlinkMacSystemFont",
+          "'Segoe UI'",
+          "sans-serif",
+        ],
+        mono: [
+          "'JetBrains Mono Variable'",
+          "ui-monospace",
+          "SFMono-Regular",
+          "Menlo",
+          "Monaco",
+          "Consolas",
+          "monospace",
+        ],
+      },
       colors: {
         border: "hsl(var(--border))",
         input: "hsl(var(--input))",
@@ -25,6 +43,14 @@ export default {
         primary: {
           DEFAULT: "hsl(var(--primary))",
           foreground: "hsl(var(--primary-foreground))",
+        },
+        cta: {
+          DEFAULT: "hsl(var(--cta))",
+          foreground: "hsl(var(--cta-foreground))",
+        },
+        signal: {
+          DEFAULT: "hsl(var(--signal))",
+          secondary: "hsl(var(--signal-secondary))",
         },
         secondary: {
           DEFAULT: "hsl(var(--secondary))",

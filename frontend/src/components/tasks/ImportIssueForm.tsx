@@ -16,6 +16,9 @@ import type { GitHubIssue } from '../../types/task';
 import { LoadingSpinner } from '../shared/LoadingSpinner';
 import { WindowedRow } from '../shared/WindowedRow';
 import { ErrorMessage } from '../shared/ErrorMessage';
+import { Badge } from '../ui/Badge';
+import { Button } from '../ui/Button';
+import { useShake } from '../../hooks/useShake';
 import { cn } from '../../lib/utils';
 import { SafeExternalLink } from '../shared/SafeExternalLink';
 
@@ -92,6 +95,7 @@ export function ImportIssueForm() {
 
   // Import mutation hook
   const importMutation = useImportIssue(activeRepoId);
+  const { shakeClassName, triggerShake } = useShake();
 
   async function handleImport() {
     if (!selectedIssueNumber || !activeRepoId) return;
@@ -103,14 +107,18 @@ export function ImportIssueForm() {
       });
       navigate(`/app/tasks/${res.task_id}`);
     } catch {
-      // Handled by mutation error state
+      triggerShake();
     }
   }
 
   return (
     <div className="space-y-6">
       {/* Backend / Mutation Error */}
-      {importMutation.isError && <ErrorMessage error={importMutation.error} />}
+      {importMutation.isError && (
+        <div className={shakeClassName}>
+          <ErrorMessage error={importMutation.error} />
+        </div>
+      )}
 
       {/* ------------------------------------------------------------------ */}
       {/* 1. Repository Selection Bar                                         */}
@@ -193,7 +201,7 @@ export function ImportIssueForm() {
               placeholder="Search this page by title, #number, or label..."
               value={issueSearch}
               onChange={(e) => setIssueSearch(e.target.value)}
-              className="w-full pl-9 pr-3 py-2 text-sm bg-background border border-border rounded-md text-foreground placeholder:text-muted-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="w-full h-9 pl-9 pr-3 text-base sm:text-sm bg-card border border-border rounded-md text-foreground placeholder:text-muted-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             />
           </div>
 
@@ -264,10 +272,10 @@ export function ImportIssueForm() {
                       </div>
 
                       {issue.is_imported && (
-                        <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 px-2 py-0.5 rounded-full">
+                        <Badge tone="success">
                           <CheckCircle2 className="h-3 w-3 shrink-0" />
                           Imported
-                        </span>
+                        </Badge>
                       )}
                     </div>
 
@@ -296,14 +304,14 @@ export function ImportIssueForm() {
             )}
           </div>
           {(issuePage > 1 || hasNextIssuePage) && (
-            <nav aria-label="Issue pages" className="flex items-center justify-between gap-3 text-sm">
-              <button type="button" onClick={() => changeIssuePage(issuePage - 1)} disabled={issuePage === 1}>
+            <nav aria-label="Issue pages" className="flex items-center justify-between gap-3 text-xs text-muted-foreground">
+              <Button size="sm" variant="secondary" onClick={() => changeIssuePage(issuePage - 1)} disabled={issuePage === 1}>
                 Previous page
-              </button>
-              <span>Page {issuePage}</span>
-              <button type="button" onClick={() => changeIssuePage(issuePage + 1)} disabled={!hasNextIssuePage}>
+              </Button>
+              <span className="font-mono tabular-nums">Page {issuePage}</span>
+              <Button size="sm" variant="secondary" onClick={() => changeIssuePage(issuePage + 1)} disabled={!hasNextIssuePage}>
                 Next page
-              </button>
+              </Button>
             </nav>
           )}
         </div>
@@ -383,28 +391,21 @@ export function ImportIssueForm() {
                 )}
 
                 <div className="pt-4 border-t border-border">
-                  <button
-                    type="button"
+                  <Button
+                    variant="cta"
+                    size="md"
                     onClick={handleImport}
+                    isLoading={importMutation.isPending}
                     disabled={
                       selectedIssue.is_imported ||
                       importMutation.isPending ||
                       !selectedIssueNumber
                     }
-                    className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-semibold rounded-md bg-primary text-primary-foreground hover:bg-primary/90 transition-colors shadow-xs disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    className="w-full"
                   >
-                    {importMutation.isPending ? (
-                      <>
-                        <LoadingSpinner size="sm" label="Importing issue..." />
-                        <span>Importing Issue...</span>
-                      </>
-                    ) : (
-                      <>
-                        <span>Import Issue as Task</span>
-                        <ArrowRight className="h-3.5 w-3.5" />
-                      </>
-                    )}
-                  </button>
+                    <span>{importMutation.isPending ? 'Importing Issue...' : 'Import Issue as Task'}</span>
+                    {!importMutation.isPending && <ArrowRight className="h-3.5 w-3.5" />}
+                  </Button>
                 </div>
               </div>
             ) : (

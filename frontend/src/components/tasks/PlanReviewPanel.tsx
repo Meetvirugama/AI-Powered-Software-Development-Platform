@@ -26,6 +26,8 @@ import { TaskStatus, type TaskDetailResponse, type PlanStep } from '../../types/
 import { LoadingSpinner } from '../shared/LoadingSpinner';
 import { ErrorMessage } from '../shared/ErrorMessage';
 import { cn } from '../../lib/utils';
+import { Badge } from '../ui/Badge';
+import { Button } from '../ui/Button';
 import type { ApiError } from '../../types/api';
 
 export interface PlanReviewPanelProps {
@@ -254,16 +256,17 @@ export function PlanReviewPanel({ task, className }: PlanReviewPanelProps) {
         </div>
 
         <div className="flex items-center gap-2">
-          <button
+          <Button
             type="button"
+            variant="secondary"
+            size="sm"
             onClick={handleRefreshPlan}
             disabled={isFetching}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs rounded border border-border text-muted-foreground hover:text-foreground hover:bg-accent transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             title="Refresh plan"
           >
-            <RefreshCw className={cn('h-3.5 w-3.5', isFetching && 'animate-spin')} />
+            <RefreshCw className={cn('h-3.5 w-3.5', isFetching && 'animate-spin')} aria-hidden="true" />
             <span className="hidden sm:inline">Refresh</span>
-          </button>
+          </Button>
         </div>
       </div>
 
@@ -273,24 +276,25 @@ export function PlanReviewPanel({ task, className }: PlanReviewPanelProps) {
       {versionMismatchAlert && (
         <div
           role="alert"
-          className="m-5 rounded-md border border-amber-500/30 bg-amber-500/10 p-4 text-sm text-amber-800 dark:text-amber-400 space-y-2"
+          className="m-5 rounded-md border border-amber-500/30 border-l-[3px] border-l-amber-500 bg-amber-500/[0.06] p-4 text-sm text-amber-800 dark:text-amber-300 space-y-2"
         >
           <div className="flex items-start gap-2">
-            <AlertCircle className="h-5 w-5 shrink-0 mt-0.5" />
+            <AlertCircle className="h-5 w-5 shrink-0 mt-0.5" aria-hidden="true" />
             <div>
               <p className="font-semibold">Plan Version Mismatch</p>
               <p className="text-xs mt-0.5">{versionMismatchAlert}</p>
             </div>
           </div>
           <div className="flex justify-end pt-1">
-            <button
+            <Button
               type="button"
+              variant="secondary"
+              size="sm"
               onClick={handleRefreshPlan}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded bg-amber-500 text-black hover:bg-amber-400 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
-              <RefreshCw className="h-3 w-3" />
+              <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
               Refresh Plan to Current Version
-            </button>
+            </Button>
           </div>
         </div>
       )}
@@ -310,10 +314,10 @@ export function PlanReviewPanel({ task, className }: PlanReviewPanelProps) {
       <div className="p-5 space-y-6">
         {/* Plan Summary */}
         <div>
-          <h4 className="text-xs font-semibold uppercase text-muted-foreground tracking-wider mb-1.5">
+          <h4 className="text-[11px] font-mono font-semibold uppercase text-muted-foreground tracking-[0.06em] mb-1.5">
             Plan Summary
           </h4>
-          <p className="text-sm text-foreground leading-relaxed bg-background/60 p-3.5 rounded-md border border-border/80">
+          <p className="text-sm text-foreground leading-relaxed bg-muted/20 p-3.5 rounded-md border border-border max-w-[65ch]">
             {plan.summary}
           </p>
         </div>
@@ -321,10 +325,10 @@ export function PlanReviewPanel({ task, className }: PlanReviewPanelProps) {
         {/* Problem Statement if available */}
         {plan.problem_statement && (
           <div>
-            <h4 className="text-xs font-semibold uppercase text-muted-foreground tracking-wider mb-1.5">
+            <h4 className="text-[11px] font-mono font-semibold uppercase text-muted-foreground tracking-[0.06em] mb-1.5">
               Problem Statement
             </h4>
-            <p className="text-xs text-muted-foreground leading-relaxed bg-background/40 p-3 rounded-md border border-border/60">
+            <p className="text-xs text-muted-foreground leading-relaxed bg-muted/15 p-3 rounded-md border border-border max-w-[65ch]">
               {plan.problem_statement}
             </p>
           </div>
@@ -333,8 +337,8 @@ export function PlanReviewPanel({ task, className }: PlanReviewPanelProps) {
         {/* Ordered Plan Steps */}
         <div>
           <div className="flex items-center justify-between mb-3">
-            <h4 className="text-xs font-semibold uppercase text-muted-foreground tracking-wider flex items-center gap-1.5">
-              <Layers className="h-4 w-4 text-primary" />
+            <h4 className="text-[11px] font-mono font-semibold uppercase text-muted-foreground tracking-[0.06em] flex items-center gap-1.5">
+              <Layers className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
               Ordered Implementation Steps ({plan.steps.length})
             </h4>
           </div>
@@ -343,11 +347,11 @@ export function PlanReviewPanel({ task, className }: PlanReviewPanelProps) {
             {plan.steps.map((step: PlanStep, idx: number) => (
               <div
                 key={step.step_id || idx}
-                className="rounded-md border border-border/80 bg-background/40 p-4 space-y-2.5"
+                className="rounded-md border border-border bg-muted/20 p-4 space-y-2.5"
               >
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/50 pb-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 pb-2">
                   <div className="flex items-center gap-2">
-                    <span className="flex h-5 w-5 items-center justify-center rounded-full bg-primary/20 text-primary text-xs font-mono font-bold">
+                    <span className="inline-flex h-5 px-1.5 items-center justify-center rounded border border-border bg-background text-foreground text-[11px] font-mono font-semibold tabular-nums">
                       {idx + 1}
                     </span>
                     <span className="font-semibold text-sm text-foreground">
@@ -356,22 +360,17 @@ export function PlanReviewPanel({ task, className }: PlanReviewPanelProps) {
                   </div>
 
                   <div className="flex items-center gap-2">
-                    {step.step_type && (
-                      <span className="font-mono text-[10px] uppercase px-2 py-0.5 rounded border border-border bg-accent text-accent-foreground">
-                        {step.step_type}
-                      </span>
-                    )}
+                    {step.step_type && <Badge tone="neutral">{step.step_type}</Badge>}
                     {step.risk_level && (
-                      <span
-                        className={cn(
-                          'text-[10px] uppercase font-mono px-1.5 py-0.5 rounded border',
+                      <Badge
+                        tone={
                           step.risk_level === 'high' || step.risk_level === 'critical'
-                            ? 'bg-rose-500/10 text-rose-700 dark:text-rose-400 border-rose-500/20'
-                            : 'bg-muted text-muted-foreground border-border'
-                        )}
+                            ? 'danger'
+                            : 'neutral'
+                        }
                       >
                         {step.risk_level} risk
-                      </span>
+                      </Badge>
                     )}
                   </div>
                 </div>
@@ -382,12 +381,12 @@ export function PlanReviewPanel({ task, className }: PlanReviewPanelProps) {
                 {step.expected_files && step.expected_files.length > 0 && (
                   <div className="flex items-center gap-2 text-xs flex-wrap pt-1">
                     <span className="text-muted-foreground text-[11px] font-medium flex items-center gap-1">
-                      <FileCode2 className="h-3 w-3" /> Target files:
+                      <FileCode2 className="h-3 w-3" aria-hidden="true" /> Target files:
                     </span>
                     {step.expected_files.map((file) => (
                       <span
                         key={file}
-                        className="font-mono text-[11px] bg-background px-1.5 py-0.5 rounded border border-border/80 text-foreground break-all"
+                        className="font-mono text-[11px] bg-background px-1.5 py-0.5 rounded border border-border text-foreground break-all"
                       >
                         {file}
                       </span>
@@ -398,7 +397,7 @@ export function PlanReviewPanel({ task, className }: PlanReviewPanelProps) {
                 {/* Verification criteria */}
                 {step.verification && step.verification.length > 0 && (
                   <div className="flex items-start gap-1.5 text-xs text-muted-foreground pt-1">
-                    <FileCheck className="h-3.5 w-3.5 text-emerald-700 dark:text-emerald-400 shrink-0 mt-0.5" />
+                    <FileCheck className="h-3.5 w-3.5 text-emerald-700 dark:text-emerald-400 shrink-0 mt-0.5" aria-hidden="true" />
                     <span>Verification: {step.verification.join('; ')}</span>
                   </div>
                 )}
@@ -410,9 +409,9 @@ export function PlanReviewPanel({ task, className }: PlanReviewPanelProps) {
         {/* Validation Strategy & Risks Grid */}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2">
           {/* Validation Strategy */}
-          <div className="rounded-md border border-border/80 bg-background/40 p-4 space-y-2">
-            <h4 className="text-xs font-semibold uppercase text-muted-foreground tracking-wider flex items-center gap-1.5">
-              <FileCheck className="h-4 w-4 text-emerald-700 dark:text-emerald-400" />
+          <div className="rounded-md border border-border bg-muted/20 p-4 space-y-2">
+            <h4 className="text-[11px] font-mono font-semibold uppercase text-muted-foreground tracking-[0.06em] flex items-center gap-1.5">
+              <FileCheck className="h-3.5 w-3.5 text-emerald-700 dark:text-emerald-400" aria-hidden="true" />
               Validation Strategy
             </h4>
             <div className="text-xs text-foreground/90 leading-relaxed">
@@ -441,9 +440,9 @@ export function PlanReviewPanel({ task, className }: PlanReviewPanelProps) {
           </div>
 
           {/* Risks & Mitigations */}
-          <div className="rounded-md border border-border/80 bg-background/40 p-4 space-y-2">
-            <h4 className="text-xs font-semibold uppercase text-muted-foreground tracking-wider flex items-center gap-1.5">
-              <ShieldAlert className="h-4 w-4 text-amber-700 dark:text-amber-400" />
+          <div className="rounded-md border border-border bg-muted/20 p-4 space-y-2">
+            <h4 className="text-[11px] font-mono font-semibold uppercase text-muted-foreground tracking-[0.06em] flex items-center gap-1.5">
+              <ShieldAlert className="h-3.5 w-3.5 text-amber-700 dark:text-amber-400" aria-hidden="true" />
               Identified Risks
             </h4>
             {Array.isArray(plan.risks) && plan.risks.length > 0 ? (
@@ -466,11 +465,11 @@ export function PlanReviewPanel({ task, className }: PlanReviewPanelProps) {
       {/* STRICT CONSTRAINT: Disabled unless task.status === PENDING_APPROVAL*/}
       {/* NO Day 3+ execution triggers rendered here!                       */}
       {/* ------------------------------------------------------------------ */}
-      <div className="p-5 border-t border-border bg-card/80 space-y-4">
+      <div className="p-5 border-t border-border bg-muted/15 space-y-4">
         {/* Status explanation when not PENDING_APPROVAL */}
         {!canApproveOrReject && (
-          <div className="rounded-md border border-border bg-muted/40 p-3 text-xs text-muted-foreground flex items-center gap-2">
-            <AlertCircle className="h-4 w-4 shrink-0 text-muted-foreground/80" />
+          <div className="rounded-md border border-border bg-background/70 p-3 text-xs text-muted-foreground flex items-center gap-2">
+            <AlertCircle className="h-4 w-4 shrink-0 text-muted-foreground/80" aria-hidden="true" />
             <span>
               {task.status === TaskStatus.APPROVED
                 ? 'This implementation plan has been approved by human reviewer.'
@@ -484,15 +483,16 @@ export function PlanReviewPanel({ task, className }: PlanReviewPanelProps) {
         {/* Approval notes input (shown when PENDING_APPROVAL) */}
         {canApproveOrReject && (
           <div className="space-y-1.5">
-            <label className="block text-xs font-medium text-foreground">
+            <label htmlFor="plan-approval-notes" className="block text-xs font-medium text-foreground">
               Approval Notes (Optional)
             </label>
             <input
+              id="plan-approval-notes"
               type="text"
               placeholder="e.g. Approved. Proceed with AST depth cap implementation."
               value={approvalNotes}
               onChange={(e) => setApprovalNotes(e.target.value)}
-              className="w-full py-1.5 px-3 text-xs bg-background border border-border rounded-md text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="w-full py-2 px-3 text-base sm:text-xs bg-background border border-border rounded-md text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             />
           </div>
         )}
@@ -500,44 +500,38 @@ export function PlanReviewPanel({ task, className }: PlanReviewPanelProps) {
         {/* Action Buttons Bar */}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2">
-            {/* Revise / Regenerate Toggle */}
-            <button
+            <Button
               type="button"
+              variant="secondary"
+              size="sm"
               onClick={() => setIsReviseOpen(!isReviseOpen)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border border-border bg-background text-foreground hover:bg-accent transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
-              <RefreshCw className="h-3.5 w-3.5" />
+              <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Revise Plan</span>
               {isReviseOpen ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
-            </button>
+            </Button>
 
-            {/* Reject Plan Toggle (shown when pending or rejecting) */}
             {showRejectControls && (
-              <button
+              <Button
                 type="button"
+                variant="destructive"
+                size="sm"
                 disabled={isUpdatingTaskStatus}
                 onClick={() => setIsRejectOpen(!isRejectOpen)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border border-rose-500/30 text-rose-700 dark:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
-                <XCircle className="h-3.5 w-3.5" />
+                <XCircle className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>Reject Plan</span>
-              </button>
+              </Button>
             )}
           </div>
 
           <div className="flex items-center gap-3">
-            {/* Approve Button */}
-            <button
+            <Button
               type="button"
+              variant={canApproveOrReject ? 'cta' : 'secondary'}
               data-testid="approve-button"
               disabled={!canApproveOrReject || isUpdatingTaskStatus}
               onClick={handleApprove}
-              className={cn(
-                'inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-md shadow-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
-                canApproveOrReject
-                  ? 'bg-emerald-700 text-white hover:bg-emerald-600 cursor-pointer'
-                  : 'bg-muted text-muted-foreground cursor-not-allowed opacity-50'
-              )}
             >
               {approveMutation.isPending ? (
                 <>
@@ -546,17 +540,17 @@ export function PlanReviewPanel({ task, className }: PlanReviewPanelProps) {
                 </>
               ) : (
                 <>
-                  <CheckCircle2 className="h-4 w-4" />
+                  <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
                   <span>Approve Plan (v{plan.plan_version})</span>
                 </>
               )}
-            </button>
+            </Button>
           </div>
         </div>
 
         {/* Rejection Form Dropdown */}
         {isRejectOpen && showRejectControls && (
-          <div className="rounded-md border border-rose-500/30 bg-rose-500/5 p-4 space-y-3">
+          <div className="rounded-md border border-rose-500/30 bg-rose-500/[0.05] p-4 space-y-3">
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-semibold text-rose-700 dark:text-rose-400">Specify Rejection Reason</span>
               <button
@@ -572,15 +566,16 @@ export function PlanReviewPanel({ task, className }: PlanReviewPanelProps) {
               placeholder="e.g. Plan steps target forbidden grammar.py parser file."
               value={rejectionReason}
               onChange={(e) => setRejectionReason(e.target.value)}
-              className="w-full py-1.5 px-3 text-xs bg-background border border-border rounded-md text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="w-full py-2 px-3 text-base sm:text-xs bg-background border border-border rounded-md text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             />
             <div className="flex justify-end">
-              <button
+              <Button
                 type="button"
+                variant="destructive"
+                size="sm"
                 data-testid="reject-button"
                 disabled={isUpdatingTaskStatus}
                 onClick={handleReject}
-                className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold rounded-md bg-rose-700 text-white hover:bg-rose-600 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
                 {rejectMutation.isPending ? (
                   <>
@@ -589,20 +584,20 @@ export function PlanReviewPanel({ task, className }: PlanReviewPanelProps) {
                   </>
                 ) : (
                   <>
-                    <XCircle className="h-3.5 w-3.5" />
+                    <XCircle className="h-3.5 w-3.5" aria-hidden="true" />
                     <span>Confirm Rejection (v{plan.plan_version})</span>
                   </>
                 )}
-              </button>
+              </Button>
             </div>
           </div>
         )}
 
         {/* Revise / Regenerate Form Dropdown */}
         {isReviseOpen && (
-          <div className="rounded-md border border-primary/30 bg-primary/5 p-4 space-y-3">
+          <div className="rounded-md border border-border bg-background/80 p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-primary">
+              <span className="text-xs font-semibold text-foreground">
                 Revise Plan Instructions (Increments Plan to v{plan.plan_version + 1})
               </span>
               <button
@@ -618,17 +613,19 @@ export function PlanReviewPanel({ task, className }: PlanReviewPanelProps) {
               placeholder="e.g. Add explicit unit tests for negative token depth limits and summarize private helper exports."
               value={reviseInstructions}
               onChange={(e) => setReviseInstructions(e.target.value)}
-              className="w-full py-1.5 px-3 text-xs bg-background border border-border rounded-md text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="w-full py-2 px-3 text-base sm:text-xs bg-background border border-border rounded-md text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             />
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-1">
               <p className="text-[11px] text-muted-foreground">
                 Revising increments plan_version and invalidates any previous approval.
               </p>
-              <button
+              <Button
                 type="button"
+                variant="cta"
+                size="sm"
                 disabled={generatePlanMutation.isPending}
                 onClick={handleRevise}
-                className="inline-flex items-center justify-center gap-1.5 px-4 py-1.5 text-xs font-semibold rounded-md bg-primary text-primary-foreground hover:bg-primary/90 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className="shrink-0"
               >
                 {generatePlanMutation.isPending ? (
                   <>
@@ -637,11 +634,11 @@ export function PlanReviewPanel({ task, className }: PlanReviewPanelProps) {
                   </>
                 ) : (
                   <>
-                    <Brain className="h-3.5 w-3.5" />
+                    <Brain className="h-3.5 w-3.5" aria-hidden="true" />
                     <span>Synthesize Revised Plan (v{plan.plan_version + 1})</span>
                   </>
                 )}
-              </button>
+              </Button>
             </div>
           </div>
         )}

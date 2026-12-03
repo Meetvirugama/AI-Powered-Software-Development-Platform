@@ -23,7 +23,7 @@ export function WorkbenchHeader({
       <div className="flex items-center gap-2 min-w-0">
         <FileCode className="h-4 w-4 text-primary shrink-0" />
         <span className="font-semibold text-xs text-foreground truncate">
-          {selectedFile ? selectedFile.path : 'Code Intelligence Explorer'}
+          {selectedFile ? selectedFile.path : 'MoonLit Explorer'}
         </span>
         {selectedFile && (
           <span className="hidden sm:inline-block text-[10px] text-muted-foreground font-mono bg-muted px-1.5 py-0.5 rounded border border-border/60 shrink-0">

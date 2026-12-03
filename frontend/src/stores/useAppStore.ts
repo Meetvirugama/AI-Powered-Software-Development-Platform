@@ -34,13 +34,29 @@ export function resolveTheme(preference: ThemePreference): ResolvedTheme {
   return preference === 'system' ? getSystemTheme() : preference;
 }
 
-export function applyThemeToDocument(resolved: ResolvedTheme): void {
+export function applyThemeToDocument(resolved: ResolvedTheme, suppressTransitions = false): void {
   if (typeof document === 'undefined') return;
   const root = document.documentElement;
+  if (suppressTransitions) {
+    root.classList.add('theme-switching');
+  }
   if (resolved === 'dark') {
     root.classList.add('dark');
   } else {
     root.classList.remove('dark');
+  }
+  const themeMeta = document.querySelector('meta[name="theme-color"]');
+  if (themeMeta) {
+    themeMeta.setAttribute('content', resolved === 'dark' ? '#0A0A0A' : '#FFFFFF');
+  }
+  if (suppressTransitions) {
+    // Force style recalculation while transitions are disabled so the flip paints cleanly in one frame.
+    void root.offsetHeight;
+    if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+      window.requestAnimationFrame(() => root.classList.remove('theme-switching'));
+    } else {
+      root.classList.remove('theme-switching');
+    }
   }
 }
 
@@ -91,13 +107,13 @@ export const useAppStore = create<AppState>((set, get) => ({
   setTheme: (theme) => {
     const resolved = resolveTheme(theme);
     persistTheme(theme);
-    applyThemeToDocument(resolved);
+    applyThemeToDocument(resolved, true);
     set({ theme, resolvedTheme: resolved });
   },
   toggleTheme: () => {
     const next: ResolvedTheme = get().resolvedTheme === 'dark' ? 'light' : 'dark';
     persistTheme(next);
-    applyThemeToDocument(next);
+    applyThemeToDocument(next, true);
     set({ theme: next, resolvedTheme: next });
   },
 }));
@@ -109,7 +125,7 @@ if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
     const handleMediaChange = (event: MediaQueryListEvent) => {
       if (useAppStore.getState().theme === 'system') {
         const next: ResolvedTheme = event.matches ? 'dark' : 'light';
-        applyThemeToDocument(next);
+        applyThemeToDocument(next, true);
         useAppStore.setState({ resolvedTheme: next });
       }
     };

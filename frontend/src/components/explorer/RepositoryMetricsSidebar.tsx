@@ -38,19 +38,19 @@ export function RepositoryMetricsSidebar({
   return (
     <div className="flex flex-col gap-3 min-h-0 h-full">
       {/* Box A: Quick Statistics */}
-      <div className="shrink-0 rounded-xl border border-border bg-card shadow-sm p-3.5 space-y-3">
-        <div className="flex items-center justify-between border-b border-border/60 pb-2">
-          <span className="font-semibold text-xs text-foreground uppercase tracking-wider flex items-center gap-1.5">
-            <Database className="h-3.5 w-3.5 text-primary" />
+      <div className="shrink-0 ci-card-surface p-3.5 space-y-3">
+        <div className="flex items-center justify-between border-b border-border/80 pb-2">
+          <span className="font-mono font-semibold text-[11px] text-muted-foreground uppercase tracking-[0.06em] flex items-center gap-1.5">
+            <Database className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
             Codebase Metrics
           </span>
           <span className="text-[10px] text-muted-foreground font-mono">Live Index</span>
         </div>
 
-        <div className="grid grid-cols-3 gap-2 text-center">
-          <div className="rounded-lg bg-muted/20 border border-border/50 p-2">
+        <div className="grid grid-cols-3 gap-2 text-center tabular-nums">
+          <div className="rounded-md bg-muted/20 border border-border p-2">
             <div className="flex items-center justify-center gap-1 text-[11px] text-muted-foreground">
-              <FileText className="h-3 w-3" />
+              <FileText className="h-3 w-3" aria-hidden="true" />
               <span>Files</span>
             </div>
             <div className="font-bold text-base text-foreground mt-0.5">
@@ -58,9 +58,9 @@ export function RepositoryMetricsSidebar({
             </div>
           </div>
 
-          <div className="rounded-lg bg-muted/20 border border-border/50 p-2">
+          <div className="rounded-md bg-muted/20 border border-border p-2">
             <div className="flex items-center justify-center gap-1 text-[11px] text-muted-foreground">
-              <Code className="h-3 w-3" />
+              <Code className="h-3 w-3" aria-hidden="true" />
               <span>Symbols</span>
             </div>
             <div className="font-bold text-base text-foreground mt-0.5">
@@ -68,9 +68,9 @@ export function RepositoryMetricsSidebar({
             </div>
           </div>
 
-          <div className="rounded-lg bg-muted/20 border border-border/50 p-2">
+          <div className="rounded-md bg-muted/20 border border-border p-2">
             <div className="flex items-center justify-center gap-1 text-[11px] text-muted-foreground">
-              <Layers className="h-3 w-3" />
+              <Layers className="h-3 w-3" aria-hidden="true" />
               <span>Chunks</span>
             </div>
             <div className="font-bold text-base text-foreground mt-0.5">
@@ -81,11 +81,11 @@ export function RepositoryMetricsSidebar({
 
         {metrics && metrics.languages.length > 0 && (
           <div className="space-y-1.5 pt-1" aria-label="Language breakdown">
-            <div className="flex h-1.5 w-full overflow-hidden rounded-full bg-muted">
+            <div className="flex h-1.5 w-full overflow-hidden rounded-sm bg-muted">
               {metrics.languages.slice(0, 6).map((lang, i) => (
                 <div
                   key={lang.language}
-                  className={['bg-foreground/80', 'bg-emerald-500', 'bg-amber-500', 'bg-sky-500', 'bg-teal-500', 'bg-muted-foreground'][i]}
+                  className={['bg-foreground/85', 'bg-emerald-600', 'bg-amber-500', 'bg-signal', 'bg-foreground/45', 'bg-muted-foreground/50'][i]}
                   style={{ width: `${metrics.total_lines ? (lang.lines / metrics.total_lines) * 100 : 0}%` }}
                   title={`${lang.language}: ${lang.lines.toLocaleString()} lines`}
                 />
@@ -127,14 +127,14 @@ export function RepositoryMetricsSidebar({
       </div>
 
       {/* Box B: Dependencies Explorer (Scrollable Box) */}
-      <div className="flex-1 min-h-0 flex flex-col rounded-xl border border-border bg-card shadow-sm overflow-hidden">
+      <div className="flex-1 min-h-0 flex flex-col ci-card-surface overflow-hidden">
         {/* Header */}
         <div className="bg-muted/30 px-3.5 py-2.5 border-b border-border flex items-center justify-between shrink-0">
           <span className="font-semibold text-xs text-foreground flex items-center gap-1.5">
-            <Box className="h-3.5 w-3.5 text-primary" />
+            <Box className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
             Dependencies
           </span>
-          <span className="px-1.5 py-0.5 rounded text-[10px] font-mono font-medium bg-primary/10 text-primary border border-primary/20">
+          <span className="px-1.5 py-0.5 rounded text-[10px] font-mono font-medium bg-muted text-foreground border border-border tabular-nums">
             {dependencies?.length ?? 0}
           </span>
         </div>
@@ -142,13 +142,13 @@ export function RepositoryMetricsSidebar({
         {/* Filter input */}
         <div className="p-2 border-b border-border/60 bg-background/50 shrink-0">
           <div className="relative flex items-center">
-            <Search className="h-3 w-3 absolute left-2.5 text-muted-foreground pointer-events-none" />
+            <Search className="h-3 w-3 absolute left-2.5 text-muted-foreground pointer-events-none" aria-hidden="true" />
             <input
               type="text"
               value={dependencyFilter}
               onChange={(e) => setDependencyFilter(e.target.value)}
               placeholder="Filter dependencies…"
-              className="w-full pl-7 pr-7 py-1 text-xs rounded-md bg-muted/20 border border-border text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-primary transition-colors"
+              className="w-full pl-7 pr-7 py-1 text-base sm:text-xs rounded-md bg-muted/20 border border-border text-foreground placeholder:text-muted-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring transition-colors"
             />
             {dependencyFilter && (
               <button

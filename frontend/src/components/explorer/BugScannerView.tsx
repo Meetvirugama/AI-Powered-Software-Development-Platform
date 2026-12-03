@@ -77,10 +77,10 @@ const SEVERITY_CONFIG: Record<
   LOW: {
     label: 'Low',
     icon: Info,
-    badgeClass: 'bg-blue-500/15 text-blue-400 border-blue-500/30',
-    pillClass: 'hover:bg-blue-500/20 data-[active=true]:bg-blue-500/25 data-[active=true]:text-blue-300 data-[active=true]:border-blue-500/50',
-    textClass: 'text-blue-400',
-    borderClass: 'border-l-blue-500',
+    badgeClass: 'bg-signal-secondary/70 dark:bg-muted text-orange-800 dark:text-signal-secondary border-signal/30',
+    pillClass: 'hover:bg-accent data-[active=true]:bg-accent data-[active=true]:text-orange-800 dark:data-[active=true]:text-signal-secondary data-[active=true]:border-foreground/30',
+    textClass: 'text-orange-700 dark:text-signal-secondary',
+    borderClass: 'border-l-signal',
   },
   INFO: {
     label: 'Info',
@@ -104,7 +104,7 @@ const SOURCE_TYPE_CONFIG: Record<
   STATIC: {
     label: 'Static Rule',
     icon: Cpu,
-    className: 'bg-sky-500/10 text-sky-700 dark:text-sky-400 border-sky-500/25',
+    className: 'bg-muted text-foreground border-border',
     description: 'Detected deterministically by static analyzer / AST pattern',
   },
   AI: {
@@ -116,13 +116,13 @@ const SOURCE_TYPE_CONFIG: Record<
   COMBINED: {
     label: 'Static + AI',
     icon: ShieldAlert,
-    className: 'bg-teal-500/10 text-teal-700 dark:text-teal-400 border-teal-500/25 font-semibold',
+    className: 'bg-accent text-foreground border-border font-semibold',
     description: 'Corroborated by both static rules and AI validation (High Confidence)',
   },
   HYBRID: {
     label: 'Hybrid',
     icon: ShieldAlert,
-    className: 'bg-teal-500/10 text-teal-700 dark:text-teal-400 border-teal-500/25',
+    className: 'bg-accent text-foreground border-border',
     description: 'Static candidate investigated and confirmed by AI reasoning',
   },
 };
@@ -381,33 +381,42 @@ export function BugScannerView({
     findings.length === 0 &&
     (result.total_findings ?? 0) === 0;
 
-  const statusTextClass = isFailedScan
-    ? 'text-rose-400 font-medium'
+  const statusTone: 'failed' | 'warning' | 'clean' = isFailedScan
+    ? 'failed'
     : isInsufficientContext ||
       result.status === 'PENDING' ||
       result.status === 'RUNNING' ||
       result.status === 'IDLE' ||
       result.source_analyzed === false ||
       hasMissingSourceMarker
-    ? 'text-amber-400 font-medium'
-    : 'text-emerald-400 font-medium';
+    ? 'warning'
+    : 'clean';
+
+  const statusTextClass =
+    statusTone === 'failed'
+      ? 'text-rose-700 dark:text-rose-400 font-semibold'
+      : statusTone === 'warning'
+      ? 'text-amber-700 dark:text-amber-400 font-semibold'
+      : 'text-emerald-700 dark:text-emerald-400 font-semibold';
 
   return (
-    <div className={cn('space-y-4 animate-in fade-in duration-200', className)}>
+    <div className={cn('space-y-4', className)}>
       {/* -------------------------------------------------------------- */}
       {/* Top Banner: Metrics & Engine Origin Summary                     */}
       {/* -------------------------------------------------------------- */}
-      <div className="rounded-xl border border-border/80 bg-background/60 p-3.5 space-y-3 shadow-xs">
-        <div className="flex items-center justify-between gap-2 border-b border-border/60 pb-2.5">
+      <div className="ci-card-surface p-3.5 space-y-3">
+        <div className="flex items-center justify-between gap-2 border-b border-border/80 pb-2.5">
           <div className="flex items-center gap-2">
-            <div className="h-7 w-7 rounded-lg bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-400">
-              <ShieldAlert className="h-4 w-4" />
+            <div className="h-7 w-7 rounded-md bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-700 dark:text-amber-400">
+              <ShieldAlert className="h-4 w-4" aria-hidden="true" />
             </div>
             <div>
               <h3 className="text-xs font-semibold text-foreground">Defect Scanner Report</h3>
               <p className="text-[10px] text-muted-foreground font-mono">
                 Run ID: {result.run_id.slice(0, 8)} · Status:{' '}
-                <span className={statusTextClass}>{result.status}</span>
+                <span data-status={result.status} data-status-tone={statusTone} className={statusTextClass}>
+                  {result.status}
+                </span>
                 {result.source_provenance ? (
                   <>
                     {' '}
@@ -435,7 +444,7 @@ export function BugScannerView({
                 missingContext: result.missing_context,
               }}
             />
-            <span className="px-2 py-0.5 rounded-full bg-primary/10 border border-primary/20 text-primary font-semibold">
+            <span className="px-2 py-0.5 rounded bg-muted border border-border text-foreground font-semibold tabular-nums">
               {result.total_findings} {result.total_findings === 1 ? 'Finding' : 'Findings'}
             </span>
           </div>
@@ -443,30 +452,30 @@ export function BugScannerView({
 
         {/* Engine Origin Counts */}
         <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs">
-          <div className="rounded-lg bg-muted/20 border border-border/50 p-2 flex items-center gap-2">
-            <Cpu className="h-3.5 w-3.5 text-sky-400 shrink-0" />
+          <div className="rounded-md bg-muted/20 border border-border p-2 flex items-center gap-2">
+            <Cpu className="h-3.5 w-3.5 text-signal dark:text-signal-secondary shrink-0" aria-hidden="true" />
             <div className="min-w-0">
-              <div className="text-[10px] text-muted-foreground uppercase tracking-wider font-mono">Static Rules</div>
-              <div className="font-bold text-foreground text-xs mt-0.5">
+              <div className="text-[10px] text-muted-foreground uppercase tracking-[0.06em] font-mono">Static Rules</div>
+              <div className="font-bold text-foreground text-xs mt-0.5 tabular-nums">
                 {result.static_findings_count} {result.static_findings_count === 1 ? 'rule' : 'rules'}
               </div>
             </div>
           </div>
 
-          <div className="rounded-lg bg-muted/20 border border-border/50 p-2 flex items-center gap-2">
-            <Sparkles className="h-3.5 w-3.5 text-foreground shrink-0" />
+          <div className="rounded-md bg-muted/20 border border-border p-2 flex items-center gap-2">
+            <Sparkles className="h-3.5 w-3.5 text-foreground shrink-0" aria-hidden="true" />
             <div className="min-w-0">
-              <div className="text-[10px] text-muted-foreground uppercase tracking-wider font-mono">AI Reasoning</div>
-              <div className="font-bold text-foreground text-xs mt-0.5">
+              <div className="text-[10px] text-muted-foreground uppercase tracking-[0.06em] font-mono">AI Reasoning</div>
+              <div className="font-bold text-foreground text-xs mt-0.5 tabular-nums">
                 {result.ai_findings_count} {result.ai_findings_count === 1 ? 'defect' : 'defects'}
               </div>
             </div>
           </div>
 
-          <div className="rounded-lg bg-muted/20 border border-border/50 p-2 flex items-center gap-2 col-span-2 sm:col-span-1">
-            <Code2 className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
+          <div className="rounded-md bg-muted/20 border border-border p-2 flex items-center gap-2 col-span-2 sm:col-span-1">
+            <Code2 className="h-3.5 w-3.5 text-emerald-700 dark:text-emerald-400 shrink-0" aria-hidden="true" />
             <div className="min-w-0">
-              <div className="text-[10px] text-muted-foreground uppercase tracking-wider font-mono">Target Scope</div>
+              <div className="text-[10px] text-muted-foreground uppercase tracking-[0.06em] font-mono">Target Scope</div>
               <div className="font-bold text-foreground text-xs mt-0.5 truncate" title={result.target.path}>
                 {result.target.type === 'symbol' && result.target.symbol
                   ? result.target.symbol
@@ -877,7 +886,7 @@ const BugFindingCard = memo(function BugFindingCard({
                     ? 'bg-rose-500/15 text-rose-300 border-rose-500/30'
                     : finding.priority_score >= 60
                     ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
-                    : 'bg-blue-500/15 text-blue-300 border-blue-500/30'
+                    : 'bg-signal-secondary/70 dark:bg-muted text-orange-800 dark:text-signal-secondary border-signal/30'
                 )}
                 title={`Calculated Priority Score: ${finding.priority_score}/100 (Formula: 0.35S + 0.25R + 0.20E + 0.10B + 0.10C)`}
               >

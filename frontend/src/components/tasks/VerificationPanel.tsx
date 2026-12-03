@@ -96,8 +96,8 @@ function getCheckStatusBadge(status: VerificationCheckStatus | string) {
     case 'RUNNING':
       return {
         label: 'Running',
-        bg: 'bg-sky-500/10 border-sky-500/20 text-sky-700 dark:text-sky-400',
-        icon: <RefreshCw className="h-3.5 w-3.5 text-sky-700 dark:text-sky-400 animate-spin" />,
+        bg: 'bg-signal-secondary/70 dark:bg-muted border-signal/30 text-orange-800 dark:text-signal-secondary',
+        icon: <RefreshCw className="h-3.5 w-3.5 text-signal dark:text-signal-secondary animate-spin" />,
       };
     case 'SKIPPED':
       return {
@@ -120,8 +120,8 @@ function getCheckStatusBadge(status: VerificationCheckStatus | string) {
     case 'COMPLETED':
       return {
         label: 'Completed',
-        bg: 'bg-blue-500/10 border-blue-500/20 text-blue-700 dark:text-blue-400',
-        icon: <CheckCircle2 className="h-3.5 w-3.5 text-blue-700 dark:text-blue-400" />,
+        bg: 'bg-signal-secondary/70 dark:bg-muted border-signal/30 text-orange-800 dark:text-signal-secondary',
+        icon: <CheckCircle2 className="h-3.5 w-3.5 text-signal dark:text-signal-secondary" />,
       };
     default:
       return {
@@ -141,7 +141,7 @@ function getSeverityBadge(severity: FindingSeverity | string) {
     case 'MEDIUM':
       return 'bg-amber-500/20 text-amber-800 dark:text-amber-300 border-amber-500/30';
     case 'LOW':
-      return 'bg-blue-500/20 text-blue-800 dark:text-blue-300 border-blue-500/30';
+      return 'bg-signal-secondary/70 dark:bg-muted text-orange-800 dark:text-signal-secondary border-signal/30';
     case 'INFO':
     default:
       return 'bg-muted text-muted-foreground border-border';
@@ -297,10 +297,10 @@ export function VerificationPanel({
       {triggerError && (
         <div
           role="alert"
-          className="rounded-md border border-rose-500/30 bg-rose-500/10 p-3.5 text-xs text-rose-900 dark:text-rose-200 flex flex-wrap items-center justify-between gap-2"
+          className="rounded-md border border-rose-500/30 border-l-[3px] border-l-rose-600 bg-rose-500/[0.06] p-3.5 text-xs text-rose-900 dark:text-rose-200 flex flex-wrap items-center justify-between gap-2"
         >
           <div className="flex items-center gap-2 min-w-0">
-            <AlertTriangle className="h-4 w-4 text-rose-700 dark:text-rose-400 shrink-0" />
+            <AlertTriangle className="h-4 w-4 text-rose-700 dark:text-rose-400 shrink-0" aria-hidden="true" />
             <span className="break-words">{triggerError.message || 'Verification could not be initiated.'}</span>
           </div>
           <button
@@ -317,10 +317,10 @@ export function VerificationPanel({
       {isStale && (
         <div
           data-testid="stale-verification-warning"
-          className="rounded-md border border-amber-500/40 bg-amber-500/10 p-4 text-xs text-amber-900 dark:text-amber-200 space-y-1.5"
+          className="rounded-md border border-amber-500/35 border-l-[3px] border-l-amber-500 bg-amber-500/[0.06] p-4 text-xs text-amber-900 dark:text-amber-200 space-y-1.5"
         >
           <div className="flex items-center gap-2 font-semibold text-amber-800 dark:text-amber-300">
-            <AlertTriangle className="h-4 w-4 shrink-0" />
+            <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
             <span>Stale Verification Detected — Revision Mismatch</span>
           </div>
           <p className="pl-6 text-amber-900/90 dark:text-amber-200/90 leading-relaxed">
@@ -393,9 +393,9 @@ export function VerificationPanel({
                   <div
                     key={check.name}
                     data-testid={`verification-check-${check.name}`}
-                    className="p-4 rounded-md border border-border/80 bg-background/40 space-y-2.5"
+                    className="p-4 rounded-md border border-border bg-muted/20 space-y-2.5"
                   >
-                    <div className="flex items-center justify-between gap-2 border-b border-border/50 pb-2">
+                    <div className="flex items-center justify-between gap-2 border-b border-border/60 pb-2">
                       <span className="font-medium text-xs text-foreground">
                         {formatCheckName(check.name)}
                       </span>
@@ -410,11 +410,11 @@ export function VerificationPanel({
                       </span>
                     </div>
 
-                    <p className="text-xs text-foreground/80 leading-relaxed">
+                    <p className="text-xs text-foreground/85 leading-relaxed">
                       {check.message || 'No additional details provided.'}
                     </p>
 
-                    <div className="flex items-center justify-between text-[11px] text-muted-foreground pt-1">
+                    <div className="flex items-center justify-between text-[11px] text-muted-foreground pt-1 tabular-nums">
                       <span className="font-mono">
                         {check.duration_ms > 0 ? `${check.duration_ms}ms` : 'Immediate'}
                       </span>
@@ -431,7 +431,7 @@ export function VerificationPanel({
                             type="button"
                             aria-expanded={isExpanded}
                             onClick={() => toggleExpand(check.name)}
-                            className="inline-flex items-center gap-0.5 text-xs text-primary hover:underline cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded"
+                            className="inline-flex items-center gap-0.5 text-xs text-orange-700 dark:text-signal-secondary hover:underline cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded"
                           >
                             <span>Details</span>
                             {isExpanded ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
@@ -441,7 +441,7 @@ export function VerificationPanel({
                     </div>
 
                     {isExpanded && hasDetails && (
-                      <pre className="mt-2 p-2.5 rounded bg-background border border-border text-[11px] font-mono text-foreground/80 overflow-x-auto max-h-40">
+                      <pre className="mt-2 p-2.5 rounded bg-background border border-border text-[11px] font-mono text-foreground/85 overflow-x-auto max-h-40">
                         {JSON.stringify(check.details, null, 2)}
                       </pre>
                     )}

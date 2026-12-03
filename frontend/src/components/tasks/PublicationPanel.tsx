@@ -32,6 +32,8 @@ import {
 } from '../../types/task';
 import type { ApiError } from '../../types/api';
 import { LoadingSpinner } from '../shared/LoadingSpinner';
+import { Badge } from '../ui/Badge';
+import { Button } from '../ui/Button';
 import { cn } from '../../lib/utils';
 import { SafeExternalLink } from '../shared/SafeExternalLink';
 
@@ -263,39 +265,38 @@ export function PublicationPanel({
     <div
       data-testid="publication-panel"
       className={cn(
-        'rounded-lg border border-border bg-card p-6 shadow-xs space-y-6',
+        'ci-card-surface p-5 sm:p-6 space-y-6',
         className
       )}
     >
       {/* ------------------------------------------------------------------ */}
       {/* 1. Header with ADR-010 Compliance Notice                           */}
       {/* ------------------------------------------------------------------ */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-border pb-4">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-border/80 pb-4">
         <div className="space-y-1">
           <div className="flex items-center gap-2.5 flex-wrap">
             <h3 className="text-base font-semibold text-foreground flex items-center gap-2">
-              <GitPullRequestDraft className="h-5 w-5 text-primary" />
+              <GitPullRequestDraft className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
               Publication Authorization & GitHub Draft PR
             </h3>
 
-            <span className="font-mono text-[10px] bg-primary/10 text-primary border border-primary/20 px-2 py-0.5 rounded-full font-semibold">
-              ADR-010 COMPLIANT
-            </span>
+            <Badge tone="signal">ADR-010 COMPLIANT</Badge>
           </div>
 
-          <p className="text-xs text-muted-foreground leading-relaxed">
+          <p className="text-xs text-muted-foreground leading-relaxed max-w-[65ch]">
             Human approval of the implementation plan authorized local code changes. Pushing to GitHub and opening a pull request requires explicit publication authorization.
           </p>
         </div>
 
         {isAlreadyPublished && (
-          <span
+          <Badge
             data-testid="published-badge"
-            className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-mono font-semibold bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border border-emerald-500/20 shrink-0 self-start sm:self-auto"
+            tone="success"
+            className="shrink-0 self-start sm:self-auto"
           >
-            <CheckCircle2 className="h-3.5 w-3.5" />
+            <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
             DRAFT PR PUBLISHED
-          </span>
+          </Badge>
         )}
       </div>
 
@@ -305,22 +306,20 @@ export function PublicationPanel({
       {isAlreadyPublished && activePR ? (
         <div
           data-testid="draft-pr-card"
-          className="rounded-lg border border-emerald-500/30 bg-emerald-500/5 p-5 space-y-4"
+          className="rounded-lg border border-emerald-500/30 border-l-[3px] border-l-emerald-600 bg-emerald-500/[0.04] p-5 space-y-4"
         >
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
             <div className="space-y-1 min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
-                <span className="font-mono text-xs bg-muted text-foreground px-2 py-0.5 rounded border border-border">
+                <span className="font-mono text-xs bg-muted text-foreground px-2 py-0.5 rounded border border-border tabular-nums">
                   #{activePR.pr_number || 'Draft'}
                 </span>
-                <span className="font-mono text-[11px] bg-emerald-500/10 text-emerald-800 dark:text-emerald-300 border border-emerald-500/30 px-2 py-0.5 rounded-full font-semibold uppercase">
-                  Draft Pull Request
-                </span>
+                <Badge tone="success">Draft Pull Request</Badge>
               </div>
               <h4 className="text-base font-semibold text-foreground break-words">{activePR.title}</h4>
               {activePR.created_at && (
-                <p className="text-xs text-muted-foreground flex items-center gap-1">
-                  <Clock className="h-3 w-3 text-muted-foreground/70" />
+                <p className="text-xs text-muted-foreground flex items-center gap-1 tabular-nums">
+                  <Clock className="h-3 w-3 text-muted-foreground/70" aria-hidden="true" />
                   <span>Created {formatDate(activePR.created_at)}</span>
                 </p>
               )}
@@ -331,41 +330,41 @@ export function PublicationPanel({
               target="_blank"
               rel="noopener noreferrer"
               data-testid="open-pr-link"
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-md bg-primary text-primary-foreground hover:bg-primary/90 transition-colors shadow-xs shrink-0 self-start sm:self-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-md bg-cta text-cta-foreground hover:brightness-95 transition-[filter,transform] shrink-0 self-start sm:self-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring min-h-[38px]"
             >
               <span>View PR on GitHub</span>
-              <ExternalLink className="h-3.5 w-3.5" />
+              <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
             </SafeExternalLink>
           </div>
 
           {/* Git Branch Details */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 text-xs">
-            <div className="p-3 rounded bg-background/60 border border-border space-y-1 min-w-0">
+            <div className="p-3 rounded-md bg-background/70 border border-border space-y-1 min-w-0">
               <span className="text-[11px] text-muted-foreground flex items-center gap-1">
-                <FolderGit2 className="h-3 w-3 shrink-0" /> Target Repository
+                <FolderGit2 className="h-3 w-3 shrink-0" aria-hidden="true" /> Target Repository
               </span>
               <p className="font-mono font-medium text-foreground break-all">{targetRepo}</p>
             </div>
 
-            <div className="p-3 rounded bg-background/60 border border-border space-y-1 min-w-0">
+            <div className="p-3 rounded-md bg-background/70 border border-border space-y-1 min-w-0">
               <span className="text-[11px] text-muted-foreground flex items-center gap-1">
-                <GitBranch className="h-3 w-3 shrink-0" /> Head Branch
+                <GitBranch className="h-3 w-3 shrink-0" aria-hidden="true" /> Head Branch
               </span>
               <p className="font-mono font-medium text-foreground break-all">{activePR.head_branch || sourceBranch}</p>
             </div>
 
-            <div className="p-3 rounded bg-background/60 border border-border space-y-1 min-w-0">
+            <div className="p-3 rounded-md bg-background/70 border border-border space-y-1 min-w-0">
               <span className="text-[11px] text-muted-foreground flex items-center gap-1">
-                <GitBranch className="h-3 w-3 shrink-0" /> Base Branch
+                <GitBranch className="h-3 w-3 shrink-0" aria-hidden="true" /> Base Branch
               </span>
               <p className="font-mono font-medium text-foreground break-all">{activePR.base_branch || baseBranch}</p>
             </div>
           </div>
 
           {/* ADR-010 Safety Guarantee Notice */}
-          <div className="rounded p-3 bg-muted/40 border border-border text-[11px] text-muted-foreground space-y-1">
+          <div className="rounded-md p-3 bg-muted/40 border border-border text-[11px] text-muted-foreground space-y-1">
             <span className="font-semibold text-foreground flex items-center gap-1.5">
-              <Lock className="h-3.5 w-3.5 text-primary" />
+              <Lock className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
               ADR-010 Safety Guarantee
             </span>
             <p className="leading-relaxed">
@@ -374,8 +373,8 @@ export function PublicationPanel({
           </div>
 
           {activePR.summary && (
-            <div className="p-3 rounded bg-background/40 border border-border/80 text-xs space-y-1">
-              <span className="text-[11px] font-semibold uppercase text-muted-foreground tracking-wider">
+            <div className="p-3 rounded-md bg-background/60 border border-border text-xs space-y-1">
+              <span className="text-[11px] font-mono font-semibold uppercase text-muted-foreground tracking-[0.06em]">
                 Generated PR Summary
               </span>
               <p className="text-foreground/90 whitespace-pre-wrap leading-relaxed">
@@ -387,24 +386,24 @@ export function PublicationPanel({
       ) : isPublishing ? (
         <div
           data-testid="publishing-state"
-          className="rounded-lg border border-sky-500/30 bg-sky-500/10 p-8 text-center space-y-3"
+          className="rounded-lg border border-border border-l-[3px] border-l-signal bg-muted/20 p-8 text-center space-y-3"
         >
           <LoadingSpinner size="md" label="Publishing to GitHub..." />
-          <h4 className="text-sm font-semibold text-sky-900 dark:text-sky-200">Publication in Progress</h4>
-          <p className="text-xs text-sky-800 dark:text-sky-300/80 max-w-md mx-auto">
-            Verifying commit signatures, pushing task branch <code className="font-mono text-sky-950 dark:text-sky-100">{sourceBranch}</code> to remote origin, and creating the GitHub Draft Pull Request...
+          <h4 className="text-sm font-semibold text-foreground">Publication in Progress</h4>
+          <p className="text-xs text-muted-foreground max-w-md mx-auto">
+            Verifying commit signatures, pushing task branch <code className="font-mono text-foreground">{sourceBranch}</code> to remote origin, and creating the GitHub Draft Pull Request...
           </p>
         </div>
       ) : (
         /* ---------------------------------------------------------------- */
         /* 3. Publication Authorization Gate Controls                       */
         /* ---------------------------------------------------------------- */
-        <div className="space-y-6">
+        <div className="space-y-5">
           {/* Target Git Metadata Table */}
           <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3 text-xs">
-            <div className="p-3 rounded-md border border-border/80 bg-background/40 space-y-1">
+            <div className="p-3 rounded-md border border-border bg-muted/20 space-y-1">
               <span className="text-[11px] text-muted-foreground flex items-center gap-1">
-                <FolderGit2 className="h-3 w-3" /> Target Repo
+                <FolderGit2 className="h-3 w-3" aria-hidden="true" /> Target Repo
               </span>
               <div className="font-mono font-medium text-foreground truncate" data-testid="target-repo-display">
                 {isRepoLoading ? (
@@ -419,29 +418,29 @@ export function PublicationPanel({
               </div>
             </div>
 
-            <div className="p-3 rounded-md border border-border/80 bg-background/40 space-y-1">
+            <div className="p-3 rounded-md border border-border bg-muted/20 space-y-1">
               <span className="text-[11px] text-muted-foreground flex items-center gap-1">
-                <GitBranch className="h-3 w-3" /> Source Branch
+                <GitBranch className="h-3 w-3" aria-hidden="true" /> Source Branch
               </span>
               <p className="font-mono font-medium text-foreground truncate">
                 {sourceBranch || <span className="text-rose-700 dark:text-rose-400 italic font-sans">Unavailable</span>}
               </p>
             </div>
 
-            <div className="p-3 rounded-md border border-border/80 bg-background/40 space-y-1">
+            <div className="p-3 rounded-md border border-border bg-muted/20 space-y-1">
               <span className="text-[11px] text-muted-foreground flex items-center gap-1">
-                <GitBranch className="h-3 w-3" /> Base Branch
+                <GitBranch className="h-3 w-3" aria-hidden="true" /> Base Branch
               </span>
               <p className="font-mono font-medium text-foreground truncate">
                 {baseBranch || <span className="text-rose-700 dark:text-rose-400 italic font-sans">Unavailable</span>}
               </p>
             </div>
 
-            <div className="p-3 rounded-md border border-border/80 bg-background/40 space-y-1">
+            <div className="p-3 rounded-md border border-border bg-muted/20 space-y-1">
               <span className="text-[11px] text-muted-foreground flex items-center gap-1">
-                <GitCommit className="h-3 w-3" /> Verified Revision
+                <GitCommit className="h-3 w-3" aria-hidden="true" /> Verified Revision
               </span>
-              <p className="font-mono font-medium text-foreground truncate">
+              <p className="font-mono font-medium text-foreground truncate tabular-nums">
                 {verifiedSha ? verifiedSha.slice(0, 10) : <span className="text-rose-700 dark:text-rose-400 italic font-sans">Unavailable</span>}
               </p>
             </div>
@@ -451,9 +450,9 @@ export function PublicationPanel({
           {!isMetadataAvailable && (
             <div
               data-testid="missing-metadata-alert"
-              className="rounded-md border border-amber-500/40 bg-amber-500/10 p-3.5 text-xs text-amber-900 dark:text-amber-200 flex items-center gap-2.5"
+              className="rounded-md border border-amber-500/35 border-l-[3px] border-l-amber-500 bg-amber-500/[0.06] p-3.5 text-xs text-amber-900 dark:text-amber-200 flex items-center gap-2.5"
             >
-              <AlertTriangle className="h-4 w-4 text-amber-700 dark:text-amber-400 shrink-0" />
+              <AlertTriangle className="h-4 w-4 text-amber-700 dark:text-amber-400 shrink-0" aria-hidden="true" />
               <span>
                 Publication is blocked: Required repository, branch, or verified revision metadata is unavailable.
               </span>
@@ -464,9 +463,9 @@ export function PublicationPanel({
           {isStale && (
             <div
               data-testid="stale-revision-alert"
-              className="rounded-md border border-amber-500/40 bg-amber-500/10 p-3.5 text-xs text-amber-900 dark:text-amber-200 flex items-center gap-2.5"
+              className="rounded-md border border-amber-500/35 border-l-[3px] border-l-amber-500 bg-amber-500/[0.06] p-3.5 text-xs text-amber-900 dark:text-amber-200 flex items-center gap-2.5"
             >
-              <AlertTriangle className="h-4 w-4 text-amber-700 dark:text-amber-400 shrink-0" />
+              <AlertTriangle className="h-4 w-4 text-amber-700 dark:text-amber-400 shrink-0" aria-hidden="true" />
               <span>
                 {`Publication is blocked: Workspace revision has drifted from the verified revision. ${staleCheck?.message || 'Re-run verification above before publishing.'}`}
               </span>
@@ -477,9 +476,9 @@ export function PublicationPanel({
           {isStaleCheckError && (
             <div
               data-testid="stale-check-error-alert"
-              className="rounded-md border border-rose-500/40 bg-rose-500/10 p-3.5 text-xs text-rose-900 dark:text-rose-200 flex items-center gap-2.5"
+              className="rounded-md border border-rose-500/35 border-l-[3px] border-l-rose-600 bg-rose-500/[0.06] p-3.5 text-xs text-rose-900 dark:text-rose-200 flex items-center gap-2.5"
             >
-              <AlertTriangle className="h-4 w-4 text-rose-700 dark:text-rose-400 shrink-0" />
+              <AlertTriangle className="h-4 w-4 text-rose-700 dark:text-rose-400 shrink-0" aria-hidden="true" />
               <span>
                 Publication is blocked: Remote revision stale-check API failed. Server state cannot be verified.
               </span>
@@ -490,9 +489,9 @@ export function PublicationPanel({
           {isVerificationError && (
             <div
               data-testid="verification-error-alert"
-              className="rounded-md border border-rose-500/40 bg-rose-500/10 p-3.5 text-xs text-rose-900 dark:text-rose-200 flex items-center gap-2.5"
+              className="rounded-md border border-rose-500/35 border-l-[3px] border-l-rose-600 bg-rose-500/[0.06] p-3.5 text-xs text-rose-900 dark:text-rose-200 flex items-center gap-2.5"
             >
-              <ShieldAlert className="h-4 w-4 text-rose-700 dark:text-rose-400 shrink-0" />
+              <ShieldAlert className="h-4 w-4 text-rose-700 dark:text-rose-400 shrink-0" aria-hidden="true" />
               <span>
                 Publication is blocked: Verification outcome check failed or is unavailable.
               </span>
@@ -503,9 +502,9 @@ export function PublicationPanel({
           {verification?.blocking_findings && verification.blocking_findings.length > 0 && (
             <div
               data-testid="blocking-findings-alert"
-              className="rounded-md border border-rose-500/40 bg-rose-500/10 p-3.5 text-xs text-rose-900 dark:text-rose-200 flex items-center gap-2.5"
+              className="rounded-md border border-rose-500/35 border-l-[3px] border-l-rose-600 bg-rose-500/[0.06] p-3.5 text-xs text-rose-900 dark:text-rose-200 flex items-center gap-2.5"
             >
-              <ShieldAlert className="h-4 w-4 text-rose-700 dark:text-rose-400 shrink-0" />
+              <ShieldAlert className="h-4 w-4 text-rose-700 dark:text-rose-400 shrink-0" aria-hidden="true" />
               <span>
                 Publication is blocked: {verification.blocking_findings.length} blocking finding(s) exist in the verification report. Resolve them before publishing.
               </span>
@@ -517,10 +516,10 @@ export function PublicationPanel({
             <div
               role="alert"
               data-testid="publication-error-alert"
-              className="rounded-md border border-rose-500/30 bg-rose-500/10 p-3.5 text-xs text-rose-900 dark:text-rose-200 flex flex-wrap items-center justify-between gap-2"
+              className="rounded-md border border-rose-500/35 border-l-[3px] border-l-rose-600 bg-rose-500/[0.06] p-3.5 text-xs text-rose-900 dark:text-rose-200 flex flex-wrap items-center justify-between gap-2"
             >
               <div className="flex items-center gap-2 min-w-0">
-                <AlertTriangle className="h-4 w-4 text-rose-700 dark:text-rose-400 shrink-0" />
+                <AlertTriangle className="h-4 w-4 text-rose-700 dark:text-rose-400 shrink-0" aria-hidden="true" />
                 <span className="break-words">
                   {publishError.message || 'Failed to publish task branch to GitHub.'}
                 </span>
@@ -536,7 +535,7 @@ export function PublicationPanel({
           )}
 
           {/* Publication Authorization Form */}
-          <div className="p-4 rounded-md border border-border/80 bg-background/30 space-y-4">
+          <div className="p-4 rounded-md border border-border bg-muted/20 space-y-4">
             <div className="flex items-start gap-3">
               <input
                 type="checkbox"
@@ -545,7 +544,7 @@ export function PublicationPanel({
                 checked={authorizedChecked}
                 onChange={(e) => setAuthorizedChecked(e.target.checked)}
                 disabled={!eligible || isPublishing || !isMetadataAvailable}
-                className="mt-1 h-4 w-4 rounded border-border text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                className="mt-1 h-4 w-4 rounded border-border accent-cta text-signal focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
               />
               <label
                 htmlFor="authorize-publication-checkbox"
@@ -562,32 +561,27 @@ export function PublicationPanel({
               </label>
             </div>
 
-            <div className="flex items-center justify-between pt-2 border-t border-border/50 flex-wrap gap-3">
+            <div className="flex items-center justify-between pt-3 border-t border-border/60 flex-wrap gap-3">
               <div className="text-[11px] text-muted-foreground">
                 {!eligible ? (
                   <span className="text-rose-700 dark:text-rose-400 flex items-center gap-1 font-medium">
-                    <ShieldAlert className="h-3 w-3 shrink-0" /> Verification must pass before publication is unlocked.
+                    <ShieldAlert className="h-3 w-3 shrink-0" aria-hidden="true" /> Verification must pass before publication is unlocked.
                   </span>
                 ) : !authorizedChecked ? (
                   <span>Check authorization above to unlock the publication trigger.</span>
                 ) : (
                   <span className="text-emerald-700 dark:text-emerald-400 flex items-center gap-1 font-medium">
-                    <CheckCircle2 className="h-3 w-3 shrink-0" /> Publication authorization ready.
+                    <CheckCircle2 className="h-3 w-3 shrink-0" aria-hidden="true" /> Publication authorization ready.
                   </span>
                 )}
               </div>
 
-              <button
+              <Button
                 type="button"
+                variant={eligible && authorizedChecked && !isPublishing && isMetadataAvailable ? 'cta' : 'secondary'}
                 data-testid="authorize-publish-button"
                 disabled={!eligible || !authorizedChecked || isPublishing || !isMetadataAvailable}
                 onClick={handlePublish}
-                className={cn(
-                  'inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-md shadow-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
-                  eligible && authorizedChecked && !isPublishing && isMetadataAvailable
-                    ? 'bg-primary text-primary-foreground hover:bg-primary/90 cursor-pointer'
-                    : 'bg-muted text-muted-foreground border border-border opacity-50 cursor-not-allowed'
-                )}
               >
                 {isPublishing ? (
                   <>
@@ -596,11 +590,11 @@ export function PublicationPanel({
                   </>
                 ) : (
                   <>
-                    <UploadCloud className="h-3.5 w-3.5" />
+                    <UploadCloud className="h-3.5 w-3.5" aria-hidden="true" />
                     <span>Authorize & Publish Draft PR</span>
                   </>
                 )}
-              </button>
+              </Button>
             </div>
           </div>
         </div>

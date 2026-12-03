@@ -42,8 +42,7 @@ describe('BugScannerView — Clean Scan Gating & Insufficient Context (SYNC-014)
     expect(screen.getByText(/Re-sync the repository/i)).toBeInTheDocument();
 
     const statusBadge = screen.getByText('INSUFFICIENT_CONTEXT');
-    expect(statusBadge).not.toHaveClass('text-emerald-400');
-    expect(statusBadge).toHaveClass('text-amber-400');
+    expect(statusBadge).toHaveAttribute('data-status-tone', 'warning');
   });
 
   it('never renders Clean Scan when COMPLETED has source_analyzed=false', () => {
@@ -62,7 +61,7 @@ describe('BugScannerView — Clean Scan Gating & Insufficient Context (SYNC-014)
     expect(screen.getByText('Target source unavailable')).toBeInTheDocument();
 
     const statusBadge = screen.getByText('COMPLETED');
-    expect(statusBadge).not.toHaveClass('text-emerald-400');
+    expect(statusBadge).not.toHaveAttribute('data-status-tone', 'clean');
   });
 
   it('never renders Clean Scan when COMPLETED has source_provenance="none" even if source_analyzed is omitted', () => {
@@ -92,7 +91,7 @@ describe('BugScannerView — Clean Scan Gating & Insufficient Context (SYNC-014)
     expect(screen.getByText('No indexed code chunks found for src/app.py')).toBeInTheDocument();
 
     const statusBadge = screen.getByText('COMPLETED');
-    expect(statusBadge).not.toHaveClass('text-emerald-400');
+    expect(statusBadge).not.toHaveAttribute('data-status-tone', 'clean');
   });
 
   it('renders Analysis Failed for FAILED and CANCELLED statuses without emerald badge', () => {
@@ -110,8 +109,7 @@ describe('BugScannerView — Clean Scan Gating & Insufficient Context (SYNC-014)
     expect(screen.getByText('Analysis Failed')).toBeInTheDocument();
     expect(screen.getByText('LLM gateway timed out')).toBeInTheDocument();
     const failedBadge = screen.getByText('FAILED');
-    expect(failedBadge).not.toHaveClass('text-emerald-400');
-    expect(failedBadge).toHaveClass('text-rose-400');
+    expect(failedBadge).toHaveAttribute('data-status-tone', 'failed');
 
     rerender(
       <BugScannerView
@@ -125,8 +123,7 @@ describe('BugScannerView — Clean Scan Gating & Insufficient Context (SYNC-014)
     expect(screen.queryByText(/Clean Scan/i)).not.toBeInTheDocument();
     expect(screen.getByText('Analysis Failed')).toBeInTheDocument();
     const cancelledBadge = screen.getByText('CANCELLED');
-    expect(cancelledBadge).not.toHaveClass('text-emerald-400');
-    expect(cancelledBadge).toHaveClass('text-rose-400');
+    expect(cancelledBadge).toHaveAttribute('data-status-tone', 'failed');
   });
 
   it('renders Clean Scan with dynamic analyzers_run badge and separate scanner_notes on genuine clean scan', () => {
@@ -151,7 +148,7 @@ describe('BugScannerView — Clean Scan Gating & Insufficient Context (SYNC-014)
     expect(screen.getByText('GitHub Fallback')).toBeInTheDocument();
 
     const statusBadge = screen.getByText('COMPLETED');
-    expect(statusBadge).toHaveClass('text-emerald-400');
+    expect(statusBadge).toHaveAttribute('data-status-tone', 'clean');
   });
 
   it('does not claim static analyzers or AI reasoning ran when analyzers_run is empty', () => {
