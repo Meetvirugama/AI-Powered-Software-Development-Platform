@@ -136,7 +136,7 @@ async def link_installation_for_user(
 async def sync_user_installations(db: Any, user: Any, github_service: Any) -> list[GitHubInstallation]:
     """Discover installations of this App on the user's own account and link them."""
     repo = GitHubInstallationRepository(db)
-    if github_service is None:
+    if github_service is None or not hasattr(github_service, "_app_auth_headers"):
         return repo.list_by_user(user.id)
     try:
         headers = github_service._app_auth_headers()

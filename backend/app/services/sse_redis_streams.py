@@ -5,6 +5,7 @@ import collections
 import json
 import logging
 import re
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any, Deque, Dict, List, Optional, Tuple
@@ -121,7 +122,7 @@ class SSEEnvelope:
 
 
 class _InMemoryStreamRingBuffer:
-    """Bounded LRU-channel + bounded per-channel ring buffer fallback when Redis is unavailable."""
+    """Thread-safe and loop-safe bounded LRU-channel ring buffer fallback when Redis is unavailable."""
 
     def __init__(
         self,
@@ -133,7 +134,8 @@ class _InMemoryStreamRingBuffer:
         self._streams: "collections.OrderedDict[str, Deque[SSEEnvelope]]" = (
             collections.OrderedDict()
         )
-        self._condition = asyncio.Condition()
+        self._lock = threading.RLock()
+        self._waiters: set[tuple[asyncio.AbstractEventLoop, asyncio.Event]] = set()
         self._last_ms = 0
         self._last_seq = 0
 
@@ -161,6 +163,20 @@ class _InMemoryStreamRingBuffer:
         self._streams[stream_key] = ring
         return ring
 
+    def _notify_waiters(self) -> None:
+        try:
+            current_loop = asyncio.get_running_loop()
+        except RuntimeError:
+            current_loop = None
+        for waiter_loop, waiter_event in list(self._waiters):
+            try:
+                if waiter_loop is current_loop:
+                    waiter_event.set()
+                elif not waiter_loop.is_closed():
+                    waiter_loop.call_soon_threadsafe(waiter_event.set)
+            except Exception:
+                self._waiters.discard((waiter_loop, waiter_event))
+
     async def xadd(
         self,
         stream_key: str,
@@ -171,7 +187,7 @@ class _InMemoryStreamRingBuffer:
         payload: Dict[str, Any],
         explicit_id: Optional[str] = None,
     ) -> SSEEnvelope:
-        async with self._condition:
+        with self._lock:
             ring = self._get_or_create_ring(stream_key)
             stream_id = explicit_id or self._next_stream_id(ring)
             if explicit_id:
@@ -186,8 +202,39 @@ class _InMemoryStreamRingBuffer:
                 payload=redact_obj(payload),
             )
             ring.append(envelope)
-            self._condition.notify_all()
+            self._notify_waiters()
             return envelope
+
+    def _collect_locked(
+        self, stream_key: str, resolved_cursor: str, count: int
+    ) -> List[SSEEnvelope]:
+        current_ring = self._streams.get(stream_key)
+        if not current_ring:
+            return []
+        out: List[SSEEnvelope] = []
+        oldest = current_ring[0]
+        if (
+            resolved_cursor not in ("0-0", "$")
+            and compare_stream_ids(resolved_cursor, oldest.stream_id) < 0
+        ):
+            out.append(
+                SSEEnvelope(
+                    stream_id=oldest.stream_id,
+                    event_type="sse.stream.gap_detected",
+                    channel=oldest.channel,
+                    user_id=oldest.user_id,
+                    payload={
+                        "requested_cursor": resolved_cursor,
+                        "oldest_available_cursor": oldest.stream_id,
+                    },
+                )
+            )
+        for env in current_ring:
+            if compare_stream_ids(env.stream_id, resolved_cursor) > 0:
+                out.append(env)
+                if len(out) >= count:
+                    break
+        return out
 
     async def xread_after(
         self,
@@ -197,51 +244,32 @@ class _InMemoryStreamRingBuffer:
         count: int = DEFAULT_BATCH_COUNT,
         block_ms: int = DEFAULT_BLOCK_MS,
     ) -> Tuple[List[SSEEnvelope], str]:
-        async with self._condition:
+        loop = asyncio.get_running_loop()
+        waiter: tuple[asyncio.AbstractEventLoop, asyncio.Event] | None = None
+        with self._lock:
             ring = self._streams.get(stream_key)
             resolved_cursor = (ring[-1].stream_id if ring else "0-0") if cursor == "$" else cursor
+            batch = self._collect_locked(stream_key, resolved_cursor, count)
+            if batch or block_ms <= 0:
+                next_cursor = batch[-1].stream_id if batch else resolved_cursor
+                return batch, next_cursor
+            evt = asyncio.Event()
+            waiter = (loop, evt)
+            self._waiters.add(waiter)
 
-            def _collect() -> List[SSEEnvelope]:
-                current_ring = self._streams.get(stream_key)
-                if not current_ring:
-                    return []
-                out: List[SSEEnvelope] = []
-                oldest = current_ring[0]
-                if (
-                    resolved_cursor not in ("0-0", "$")
-                    and compare_stream_ids(resolved_cursor, oldest.stream_id) < 0
-                ):
-                    out.append(
-                        SSEEnvelope(
-                            stream_id=oldest.stream_id,
-                            event_type="sse.stream.gap_detected",
-                            channel=oldest.channel,
-                            user_id=oldest.user_id,
-                            payload={
-                                "requested_cursor": resolved_cursor,
-                                "oldest_available_cursor": oldest.stream_id,
-                            },
-                        )
-                    )
-                for env in current_ring:
-                    if compare_stream_ids(env.stream_id, resolved_cursor) > 0:
-                        out.append(env)
-                        if len(out) >= count:
-                            break
-                return out
-
-            batch = _collect()
-            if not batch and block_ms > 0:
-                try:
-                    await asyncio.wait_for(
-                        self._condition.wait(), timeout=max(0.005, block_ms / 1000.0)
-                    )
-                except asyncio.TimeoutError:
-                    pass
-                batch = _collect()
-
-            next_cursor = batch[-1].stream_id if batch else resolved_cursor
-            return batch, next_cursor
+        try:
+            try:
+                await asyncio.wait_for(evt.wait(), timeout=max(0.005, block_ms / 1000.0))
+            except asyncio.TimeoutError:
+                pass
+            with self._lock:
+                batch = self._collect_locked(stream_key, resolved_cursor, count)
+                next_cursor = batch[-1].stream_id if batch else resolved_cursor
+                return batch, next_cursor
+        finally:
+            if waiter is not None:
+                with self._lock:
+                    self._waiters.discard(waiter)
 
 
 class RedisStreamEventBroker:
@@ -257,6 +285,10 @@ class RedisStreamEventBroker:
         self._redis = redis_client
         self._maxlen = maxlen
         self._fallback = _InMemoryStreamRingBuffer(maxlen=maxlen, max_channels=max_channels)
+
+    def set_redis_client(self, redis_client: Optional[Any]) -> None:
+        """Attach or detach the async Redis client used for distributed SSE streams."""
+        self._redis = redis_client
 
     @staticmethod
     def build_stream_key(user_id: str, channel: str) -> str:
@@ -401,6 +433,22 @@ class RedisStreamEventBroker:
 
 
 _GLOBAL_SSE_BROKER = RedisStreamEventBroker()
+_MAIN_EVENT_LOOP: Optional[asyncio.AbstractEventLoop] = None
+_UNSET = object()
+
+
+def configure_sse_broker(
+    *,
+    redis_client: Any = _UNSET,
+    loop: Any = _UNSET,
+) -> RedisStreamEventBroker:
+    """Configure the global SSE broker's Redis client and main event loop."""
+    global _MAIN_EVENT_LOOP
+    if redis_client is not _UNSET:
+        _GLOBAL_SSE_BROKER.set_redis_client(redis_client)
+    if loop is not _UNSET:
+        _MAIN_EVENT_LOOP = loop
+    return _GLOBAL_SSE_BROKER
 
 
 def get_sse_broker() -> RedisStreamEventBroker:
@@ -594,11 +642,21 @@ async def publish_mcp_notification(
 
 
 def emit_sse_event_nonblocking(coro: Any) -> None:
-    """Schedule an SSE publish coroutine safely from either async or sync contexts."""
+    """Schedule an SSE publish coroutine safely from either async or sync worker threads."""
+    global _MAIN_EVENT_LOOP
     try:
         loop = asyncio.get_running_loop()
+        if _MAIN_EVENT_LOOP is None or _MAIN_EVENT_LOOP.is_closed():
+            _MAIN_EVENT_LOOP = loop
         loop.create_task(coro)
     except RuntimeError:
+        target_loop = _MAIN_EVENT_LOOP
+        if target_loop is not None and not target_loop.is_closed() and target_loop.is_running():
+            try:
+                asyncio.run_coroutine_threadsafe(coro, target_loop)
+                return
+            except Exception as exc:
+                logger.debug("Failed scheduling coroutine on main loop: %s", exc)
         try:
             asyncio.run(coro)
         except Exception as exc:

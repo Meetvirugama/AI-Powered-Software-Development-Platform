@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -220,6 +220,260 @@ def test_orchestrator_recovery_surfaces_checkpoint_steps(tmp_path):
     fake_repo.transition_status.side_effect = _transition
     res = orch.recover_interrupted_task(task=fake_task, task_repo=fake_repo)
     assert res["preserved_completed_steps"] == ["step-1", "step-2"]
+
+
+def test_loop_bound_gateway_handles_no_loop_streams_and_closes():
+    """POLISH-01: _LoopBoundGateway works outside a loop and bridges generate_stream + aclose across loops."""
+    import concurrent.futures
+    from app.core.lifespan import _LoopBoundGateway
+
+    class _FakeInnerGateway:
+        def __init__(self):
+            self.closed = False
+
+        @property
+        def provider_name(self):
+            return "groq"
+
+        async def generate(self, req):
+            return f"gen:{req}"
+
+        async def generate_with_tools(self, req):
+            return f"tools:{req}"
+
+        async def generate_stream(self, req):
+            for part in ("a", "b", str(req)):
+                yield part
+
+        async def aclose(self):
+            self.closed = True
+
+    # Instantiation outside running loop should not raise RuntimeError
+    gw_no_loop = _LoopBoundGateway(_FakeInnerGateway())
+    assert gw_no_loop.loop is None
+
+    async def _exercise_cross_loop():
+        inner = _FakeInnerGateway()
+        wrapped = _LoopBoundGateway(inner)
+        assert wrapped.loop is asyncio.get_running_loop()
+
+        def _worker_thread():
+            async def _worker_calls():
+                g = await wrapped.generate("hello")
+                t = await wrapped.generate_with_tools("tool")
+                chunks = [c async for c in wrapped.generate_stream("s")]
+                await wrapped.aclose()
+                return g, t, chunks
+
+            return asyncio.run(_worker_calls())
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            fut = pool.submit(_worker_thread)
+            while not fut.done():
+                await asyncio.sleep(0.01)
+            return fut.result(), inner.closed
+
+    (gen_res, tool_res, stream_chunks), closed = asyncio.run(_exercise_cross_loop())
+    assert gen_res == "gen:hello"
+    assert tool_res == "tools:tool"
+    assert stream_chunks == ["a", "b", "s"]
+    assert closed is True
+
+
+def test_orchestrator_isolates_execution_budgets_across_tasks(tmp_path):
+    """BUG-04: Single TaskExecutionOrchestrator isolates ExecutionBudgetManager per task_id."""
+    from uuid import UUID
+    from app.services.task_execution_orchestrator import TaskExecutionOrchestrator
+    from sandbox.workspace_manager import WorkspaceManager
+
+    orch = TaskExecutionOrchestrator(workspace_manager=WorkspaceManager(base_workspaces_dir=tmp_path))
+    task_a_id = "00000000-0000-0000-0000-0000000000a1"
+    task_b_id = "00000000-0000-0000-0000-0000000000b2"
+
+    mgr_a = orch.get_budget_manager(task_a_id)
+    for idx in range(50):
+        mgr_a.record_step_attempt(f"step-{idx}")
+    assert mgr_a.is_budget_exhausted()[0] is True
+
+    mgr_b = orch.get_budget_manager(task_b_id)
+    assert mgr_b is not mgr_a
+    assert mgr_b.is_budget_exhausted()[0] is False
+    assert orch.budget_manager.budget.used_steps == 0
+
+    # Verify _record_step_executions_and_checkpoints updates task_b budget, not task_a or default template
+    exec_result = SimpleNamespace(
+        steps_executed=[
+            SimpleNamespace(
+                step_id="step-extra",
+                action_type="edit",
+                target_files=["a.py"],
+                status="COMPLETED",
+                duration_ms=500.0,
+                output="ok",
+                error_message=None,
+            )
+        ]
+    )
+    fake_task_b = SimpleNamespace(id=UUID(task_b_id), repository_id=UUID(task_a_id))
+    fake_repo = MagicMock()
+    orch._record_step_executions_and_checkpoints(
+        task=fake_task_b,
+        task_repo=fake_repo,
+        meta=SimpleNamespace(base_revision="a" * 40),
+        exec_result=exec_result,
+        completed_step_ids=[],
+    )
+    assert mgr_b.budget.used_steps == 1
+    assert orch.budget_manager.budget.used_steps == 0
+
+
+@pytest.mark.asyncio
+async def test_workflow_worker_multi_worker_heartbeat_reliable_dlq_and_recovery(monkeypatch):
+    """BUG-13: workflow_worker uses per-worker heartbeats, BLMOVE processing/retry/DLQ, and stale recovery."""
+    import json
+    from app.workers import workflow_worker as ww
+
+    store: dict[str, str] = {}
+    lists: dict[str, list[str]] = {}
+
+    class _ReliableFakeRedis:
+        def get(self, k: str):
+            return store.get(k)
+
+        def set(self, k: str, v: str, nx: bool = False, ex: int | None = None):
+            if nx and k in store:
+                return False
+            store[k] = v
+            return True
+
+        def delete(self, *keys: str):
+            for k in keys:
+                store.pop(k, None)
+
+        def scan_iter(self, match: str | None = None, count: int | None = None):
+            prefix = (match or "").rstrip("*")
+            for k in list(store.keys()):
+                if not match or k.startswith(prefix):
+                    yield k
+
+        def rpush(self, k: str, v: str):
+            lists.setdefault(k, []).append(v)
+            return len(lists[k])
+
+        def lpush(self, k: str, v: str):
+            lists.setdefault(k, []).insert(0, v)
+            return len(lists[k])
+
+        def lrange(self, k: str, start: int, end: int):
+            arr = lists.get(k, [])
+            return list(arr[start:] if end == -1 else arr[start : end + 1])
+
+        def lrem(self, k: str, count: int, val: str):
+            arr = lists.get(k, [])
+            if val in arr:
+                arr.remove(val)
+                return 1
+            return 0
+
+        def ltrim(self, k: str, start: int, end: int):
+            arr = lists.get(k, [])
+            lists[k] = arr[start:] if end == -1 else arr[start : end + 1]
+            return True
+
+        def blmove(self, src: str, dst: str, timeout: int, src_side: str, dst_side: str):
+            arr = lists.get(src, [])
+            if not arr:
+                return None
+            item = arr.pop(0 if src_side == "LEFT" else -1)
+            lists.setdefault(dst, [])
+            if dst_side == "LEFT":
+                lists[dst].insert(0, item)
+            else:
+                lists[dst].append(item)
+            return item
+
+    fake_redis = _ReliableFakeRedis()
+    # Two workers alive; removing one must still keep is_workflow_worker_alive True
+    fake_redis.set(f"{ww.WORKFLOW_WORKER_HEARTBEAT_PREFIX}w1", '{"worker_id":"w1"}', ex=30)
+    fake_redis.set(f"{ww.WORKFLOW_WORKER_HEARTBEAT_PREFIX}w2", '{"worker_id":"w2"}', ex=30)
+    assert ww.is_workflow_worker_alive(fake_redis) is True
+    fake_redis.delete(f"{ww.WORKFLOW_WORKER_HEARTBEAT_PREFIX}w1")
+    assert ww.is_workflow_worker_alive(fake_redis) is True
+    fake_redis.delete(f"{ww.WORKFLOW_WORKER_HEARTBEAT_PREFIX}w2")
+    assert ww.is_workflow_worker_alive(fake_redis) is False
+
+    # Stale recovery when owning job lease is absent
+    stale_payload = json.dumps(
+        {
+            "workflow_id": "wf-stale",
+            "task_id": "task-stale",
+            "attempt": 0,
+            "max_retries": 3,
+        }
+    )
+    fake_redis.rpush(ww.WORKFLOW_PROCESSING_KEY, stale_payload)
+    recovered = ww.recover_stale_workflow_jobs(fake_redis)
+    assert recovered["requeued"] == 1
+    assert len(lists.get(ww.WORKFLOW_PROCESSING_KEY, [])) == 0
+    assert len(lists.get(ww.WORKFLOW_QUEUE_KEY, [])) == 1
+
+    # Exceeded retries move to dead-letter after loop execution
+    lists[ww.WORKFLOW_QUEUE_KEY] = [
+        json.dumps({"workflow_id": "wf-dlq", "task_id": "task-dlq", "attempt": 3, "max_retries": 3})
+    ]
+    monkeypatch.setattr(ww, "get_redis", lambda: fake_redis)
+    monkeypatch.setattr(ww, "process_workflow_job", lambda _raw: (_ for _ in ()).throw(RuntimeError("boom")))
+    stop_event = asyncio.Event()
+
+    async def _stop_soon():
+        await asyncio.sleep(0.05)
+        stop_event.set()
+
+    stopper = asyncio.create_task(_stop_soon())
+    await ww.workflow_worker_loop(stop_event, poll_timeout=0)
+    await stopper
+    assert len(lists.get(ww.WORKFLOW_PROCESSING_KEY, [])) == 0
+    assert len(lists.get(ww.WORKFLOW_DLQ_KEY, [])) == 1
+    dlq_record = json.loads(lists[ww.WORKFLOW_DLQ_KEY][0])
+    assert "boom" in dlq_record.get("last_error", "")
+    assert "boom" in dlq_record.get("dlq_reason", "")
+
+
+@pytest.mark.asyncio
+async def test_workflow_worker_run_worker_initializes_llm_orchestrator(monkeypatch):
+    """BUG-02: workflow_worker.run_worker initializes LLMGateway + TaskExecutionOrchestrator."""
+    from types import SimpleNamespace
+    from app.services import task_execution_orchestrator as teo_mod
+    from app.workers import workflow_worker as ww
+
+    fake_gateway = MagicMock()
+    closed_calls: list[bool] = []
+
+    async def _fake_aclose():
+        closed_calls.append(True)
+
+    fake_gateway.aclose = _fake_aclose
+
+    observed: dict[str, object] = {}
+
+    async def _fake_loop(stop_event, poll_timeout=2):
+        orch = teo_mod.get_task_execution_orchestrator(app_state=SimpleNamespace())
+        observed["orchestrator"] = orch
+        observed["llm_gateway"] = orch.edit_synthesizer._gateway
+        stop_event.set()
+
+    monkeypatch.setattr("app.workers.workflow_worker._build_worker_llm_gateway", lambda _r=None: fake_gateway)
+    monkeypatch.setattr("app.workers.workflow_worker.get_redis_async", AsyncMock(return_value=MagicMock()))
+    monkeypatch.setattr("app.workers.workflow_worker.close_redis_async", AsyncMock())
+    monkeypatch.setattr("app.workers.workflow_worker.close_redis", lambda: None)
+    monkeypatch.setattr("app.workers.workflow_worker.workflow_worker_loop", _fake_loop)
+    monkeypatch.setattr(teo_mod, "_default_orchestrator", None)
+
+    await ww.run_worker()
+
+    assert observed.get("llm_gateway") is not None
+    assert closed_calls == [True]
+    assert teo_mod._default_orchestrator is None
 
 
 def test_durable_workflow_queue_claim_recovery_dlq_locks_and_no_prod_thread(monkeypatch):

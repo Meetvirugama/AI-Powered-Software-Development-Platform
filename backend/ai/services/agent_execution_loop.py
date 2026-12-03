@@ -21,6 +21,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import threading
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -203,6 +204,8 @@ class AgentExecutionLoop:
         self.edit_synthesizer = edit_synthesizer
         self.policy_engine = policy_engine or get_taint_policy_engine()
         self.dispatcher = dispatcher or AgentDispatcher()
+        self._local = threading.local()
+        self._task_user_ids: dict[str, str] = {}
 
     def _should_use_router(self, tool_name: str) -> bool:
         router = self.tool_router
@@ -229,15 +232,23 @@ class AgentExecutionLoop:
         repository_id: str | None = None,
         approvals: Sequence[Any] | None = None,
         provenance_ids: Sequence[str] | None = None,
+        user_id: str | None = None,
     ) -> Any:
         from agent.tools.models import ToolRequest
 
         payload = {"task_id": task_id, **arguments}
-        state = {
+        effective_user_id = (
+            user_id
+            or getattr(self._local, "user_id", None)
+            or self._task_user_ids.get(str(task_id))
+        )
+        state: dict[str, Any] = {
             "task_id": task_id,
             "repository_id": repository_id,
             "approvals": list(approvals or []),
         }
+        if effective_user_id:
+            state["user_id"] = str(effective_user_id)
         return self.tool_router.route(
             ToolRequest(
                 tool_name=tool_name,
@@ -310,8 +321,37 @@ class AgentExecutionLoop:
         repository_id: str | None = None,
         approvals: Sequence[Any] | None = None,
         task_intent: Any = None,
+        user_id: str | None = None,
     ) -> AgentExecutionResult:
         """Execute an approved plan inside the task's isolated workspace sandbox."""
+        prev_user_id = getattr(self._local, "user_id", None)
+        if user_id:
+            self._local.user_id = str(user_id)
+            self._task_user_ids[str(task_id)] = str(user_id)
+        try:
+            return self._execute_plan_inner(
+                task_id=task_id,
+                plan=plan,
+                step_payloads=step_payloads,
+                repository_id=repository_id,
+                approvals=approvals,
+                task_intent=task_intent,
+            )
+        finally:
+            self._local.user_id = prev_user_id
+            if user_id:
+                self._task_user_ids.pop(str(task_id), None)
+
+    def _execute_plan_inner(
+        self,
+        task_id: str,
+        plan: StructuredPlan | Sequence[PlanStep] | Sequence[dict[str, Any]] | Any,
+        *,
+        step_payloads: Mapping[str, Any] | None = None,
+        repository_id: str | None = None,
+        approvals: Sequence[Any] | None = None,
+        task_intent: Any = None,
+    ) -> AgentExecutionResult:
         start_time = datetime.now(UTC)
         meta = self.workspace_manager.get_workspace(task_id)
         if not meta:

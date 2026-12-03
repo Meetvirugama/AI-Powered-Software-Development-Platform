@@ -21,11 +21,17 @@ settings = get_settings()
 
 
 class _LoopBoundGateway:
-    """Keep provider connections on the API loop when task steps run in worker threads."""
+    """Keep provider connections on a target event loop when task steps run in worker threads."""
 
-    def __init__(self, gateway):
+    def __init__(self, gateway, loop: asyncio.AbstractEventLoop | None = None):
         self.gateway = gateway
-        self.loop = asyncio.get_running_loop()
+        if loop is not None:
+            self.loop = loop
+        else:
+            try:
+                self.loop = asyncio.get_running_loop()
+            except RuntimeError:
+                self.loop = None
 
     @property
     def provider(self):
@@ -35,29 +41,93 @@ class _LoopBoundGateway:
     def provider_name(self):
         return getattr(self.gateway, "provider_name", None)
 
+    def __getattr__(self, name: str):
+        return getattr(self.gateway, name)
+
     async def generate(self, request):
-        if asyncio.get_running_loop() is self.loop:
+        if self.loop is None or asyncio.get_running_loop() is self.loop:
             return await self.gateway.generate(request)
         future = asyncio.run_coroutine_threadsafe(self.gateway.generate(request), self.loop)
         return await asyncio.wrap_future(future)
 
     async def generate_with_tools(self, request):
-        if asyncio.get_running_loop() is self.loop:
+        if self.loop is None or asyncio.get_running_loop() is self.loop:
             return await self.gateway.generate_with_tools(request)
         future = asyncio.run_coroutine_threadsafe(
             self.gateway.generate_with_tools(request), self.loop
         )
         return await asyncio.wrap_future(future)
 
+    async def generate_stream(self, request):
+        if self.loop is None or asyncio.get_running_loop() is self.loop:
+            async for chunk in self.gateway.generate_stream(request):
+                yield chunk
+            return
+
+        caller_loop = asyncio.get_running_loop()
+        queue: asyncio.Queue[tuple[bool, object]] = asyncio.Queue()
+
+        async def _pump() -> None:
+            try:
+                async for chunk in self.gateway.generate_stream(request):
+                    caller_loop.call_soon_threadsafe(queue.put_nowait, (True, chunk))
+                caller_loop.call_soon_threadsafe(queue.put_nowait, (False, None))
+            except Exception as exc:  # noqa: BLE001
+                caller_loop.call_soon_threadsafe(queue.put_nowait, (False, exc))
+
+        future = asyncio.run_coroutine_threadsafe(_pump(), self.loop)
+        try:
+            while True:
+                has_item, payload = await queue.get()
+                if not has_item:
+                    if isinstance(payload, Exception):
+                        raise payload
+                    break
+                yield payload
+        finally:
+            if not future.done():
+                future.cancel()
+
+    async def aclose(self) -> None:
+        close_fn = getattr(self.gateway, "aclose", None)
+        if close_fn is None:
+            return
+        try:
+            running_loop = asyncio.get_running_loop()
+        except RuntimeError:
+            running_loop = None
+        if self.loop is None or running_loop is self.loop or running_loop is None:
+            await close_fn()
+            return
+        future = asyncio.run_coroutine_threadsafe(close_fn(), self.loop)
+        await asyncio.wrap_future(future)
+
+
+def build_llm_gateway(settings_obj=None, redis_client=None):
+    """Build the configured Groq-backed LLMGateway, or return None when unconfigured."""
+    from ai.llm.client import LLMGateway
+    from ai.llm.groq_provider import GroqProvider
+
+    cfg = settings_obj or settings
+    groq_keys = cfg.all_groq_keys
+    if not groq_keys:
+        return None
+    primary_provider = GroqProvider(
+        api_keys=groq_keys,
+        model=cfg.groq_chat_model,
+        redis=redis_client,
+        timeout=cfg.ai_request_timeout_seconds,
+        tpm_budget=getattr(cfg, "groq_tpm_budget", None),
+    )
+    return LLMGateway(
+        provider=primary_provider,
+        fallback_provider=None,
+    )
+
 
 def init_llm_gateway(app: FastAPI) -> bool:
     """Initialize LLM Gateway with the Groq provider (Groq-only runtime)."""
     try:
-        from ai.llm.client import LLMGateway
-        from ai.llm.groq_provider import GroqProvider
-
-        groq_keys = settings.all_groq_keys
-
         redis_client = None
         try:
             from app.core.redis import get_async_redis_client
@@ -65,26 +135,15 @@ def init_llm_gateway(app: FastAPI) -> bool:
         except Exception as redis_exc:
             logger.debug("Async Redis client unavailable for LLM key pool: %s", redis_exc)
 
-        primary_provider = None
-        if groq_keys:
-            primary_provider = GroqProvider(
-                api_keys=groq_keys,
-                model=settings.groq_chat_model,
-                redis=redis_client,
-                timeout=settings.ai_request_timeout_seconds,
-                tpm_budget=getattr(settings, "groq_tpm_budget", None),
-            )
+        gateway = build_llm_gateway(settings_obj=settings, redis_client=redis_client)
 
-        if primary_provider:
-            app.state.llm_gateway = LLMGateway(
-                provider=primary_provider,
-                fallback_provider=None,
-            )
+        if gateway is not None:
+            app.state.llm_gateway = gateway
             app.state.service_readiness["llm_gateway"] = True
             logger.info(
                 "llm_gateway_ready",
                 extra={
-                    "primary": primary_provider.provider_name,
+                    "primary": gateway.provider_name,
                     "model": settings.groq_chat_model,
                     "fallback": None,
                 },
@@ -582,6 +641,21 @@ async def lifespan(app: FastAPI):
     await init_github_service(app)
     reranker_warm_up_task = start_reranker_warm_up(app)
 
+    # Wire global SSE broker to async Redis (when configured) and the API event loop
+    try:
+        from app.core.redis import get_redis_async
+        from app.services.sse_redis_streams import configure_sse_broker
+
+        sse_redis = None
+        if settings.app_env.strip().lower() not in {"testing", "test"}:
+            try:
+                sse_redis = await get_redis_async()
+            except Exception as redis_exc:
+                logger.debug("sse_broker_redis_unavailable: %s", redis_exc)
+        configure_sse_broker(redis_client=sse_redis, loop=asyncio.get_running_loop())
+    except Exception as sse_exc:
+        logger.debug("sse_broker_init_skipped: %s", sse_exc)
+
     # Initialize OpenTelemetry & Observability (F31 - Issue #212)
     try:
         from app.observability import (
@@ -724,6 +798,13 @@ async def lifespan(app: FastAPI):
         await close_shared_http_client()
     except Exception as exc:
         logger.debug("shared_http_client_cleanup_error", extra={"error": str(exc)})
+
+    try:
+        from app.services.sse_redis_streams import configure_sse_broker
+
+        configure_sse_broker(redis_client=None, loop=None)
+    except Exception as exc:
+        logger.debug("sse_broker_cleanup_skipped: %s", exc)
 
     try:
         from app.core.redis import close_redis, close_redis_async

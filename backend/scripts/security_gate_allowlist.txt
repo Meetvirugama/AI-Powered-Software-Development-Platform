@@ -131,9 +131,6 @@ eb0a287ce4  # backend/tests/test_groq_only_migration.py synthetic Groq redaction
 dd600d32b0  # backend/ai/embeddings/jina_provider.py log event name jina_embedding_circuit_open
 4b7477213e  # backend/ai/embeddings/jina_provider.py log event name jina_embedding_task_param_unsupported_retrying
 190aec7389  # backend/tests/test_sandbox_backend.py (commit 133794c0 on origin/yug) synthetic env allowlist test token
-667f28b166  # frontend/src/services/api.ts REFRESH_TOKEN_STORAGE_KEY constant ("app_rtok")
-ba3c0d4b1c  # frontend/src/test/authSessionRefresh.test.tsx synthetic rotated access token fixture
-81268b89d9  # frontend/src/test/authSessionRefresh.test.tsx synthetic rotated refresh token fixture
-667f28b166  # frontend/src/services/api.ts REFRESH_TOKEN_STORAGE_KEY constant ("app_rtok")
-ba3c0d4b1c  # frontend/src/test/authSessionRefresh.test.tsx synthetic rotated access token fixture
-81268b89d9  # frontend/src/test/authSessionRefresh.test.tsx synthetic rotated refresh token fixture
+667f28b166  # frontend/src/services/api.ts (commit d4caf4d9) REFRESH_TOKEN_STORAGE_KEY constant ("app_rtok")
+ba3c0d4b1c  # frontend/src/test/authSessionRefresh.test.tsx (commit d4caf4d9) synthetic test token ("rotated-access-token")
+81268b89d9  # frontend/src/test/authSessionRefresh.test.tsx (commit d4caf4d9) synthetic test token ("rotated-refresh-token")

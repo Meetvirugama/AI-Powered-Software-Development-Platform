@@ -333,3 +333,48 @@ async def test_health_ready_hybrid_retriever_missing_vector_degraded(monkeypatch
     assert result.rag_pipeline.status == "degraded"
     assert "vector retriever" in result.rag_pipeline.message.lower()
     assert result.status == "degraded"
+
+
+@pytest.mark.asyncio
+async def test_health_readiness_offloads_redis_metrics_off_event_loop(monkeypatch):
+    """BUG-14: health_readiness must not execute blocking sync Redis scan_iter/get/llen on the event loop."""
+    from types import SimpleNamespace
+    from fastapi import FastAPI, Response
+    import threading
+    import app.api.v1.health as health_mod
+
+    main_thread_id = threading.get_ident()
+    redis_threads: list[int] = []
+
+    class _FakeSession:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def execute(self, *args, **kwargs):
+            res = MagicMock()
+            res.scalar.return_value = 0
+            return res
+
+    class _ThreadRecordingRedis:
+        def ping(self):
+            return True
+
+        def scan_iter(self, *args, **kwargs):
+            redis_threads.append(threading.get_ident())
+            return iter([])
+
+        def llen(self, *args, **kwargs):
+            redis_threads.append(threading.get_ident())
+            return 0
+
+    monkeypatch.setattr(health_mod, "SessionLocal", lambda: _FakeSession())
+    monkeypatch.setattr(health_mod, "get_redis", lambda: _ThreadRecordingRedis())
+
+    app = FastAPI()
+    result = await health_mod.health_readiness(SimpleNamespace(app=app), Response())
+    assert result.operations.queue_depth == 0
+    assert redis_threads and all(tid != main_thread_id for tid in redis_threads)
+

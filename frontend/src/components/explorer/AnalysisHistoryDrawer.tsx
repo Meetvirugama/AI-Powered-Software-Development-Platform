@@ -42,7 +42,7 @@ export interface AnalysisHistoryDrawerProps {
   onReopenExplain?: (explanation: CodeExplanation, target: AnalysisTarget, runId: string) => void;
   onReopenBugs?: (bugResult: BugDetectionResponse, target: AnalysisTarget, runId: string) => void;
   onReopenTests?: (testResult: TestGenerationResponse, target: AnalysisTarget, runId: string) => void;
-  onReopenReview?: (reviewResult: ReviewReportResponse) => void;
+  onReopenReview?: (reviewResult: ReviewReportResponse, target?: AnalysisTarget, runId?: string) => void;
 }
 
 const FEATURE_CONFIG: Record<
@@ -232,7 +232,7 @@ export function AnalysisHistoryDrawer({
         onReopenTests(parsed.testResult, parsed.target, parsed.runId);
         onClose();
       } else if (parsed.kind === 'review' && onReopenReview) {
-        onReopenReview(parsed.reviewResult);
+        onReopenReview(parsed.reviewResult, parsed.target, parsed.runId);
         onClose();
       }
     } catch (err: unknown) {

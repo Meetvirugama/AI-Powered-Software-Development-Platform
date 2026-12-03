@@ -686,6 +686,122 @@ class TestInstallationRepositoriesEventHandler:
         # Repository row strictly preserved
         assert db_session.get(Repository, test_repo.id) is not None
 
+    @pytest.mark.asyncio
+    async def test_repositories_removed_purges_vector_indexing_option_a(
+        self, db_session: Session, test_repo: Repository, test_installation: GitHubInstallation
+    ):
+        """Option A: webhook repository removal purges code_chunks/files/symbols/edges while keeping Repo & Tasks."""
+        from app.models.code_chunk import CodeChunk
+        from app.models.code_symbol import CodeSymbol
+        from app.models.memory_entry import MemoryEntry, MemoryStatus, MemoryType
+        from app.models.repository_file import RepositoryFile
+        from app.models.symbol_edge import SymbolEdge
+        from app.models.task import Task
+
+        rf = RepositoryFile(
+            id=uuid.uuid4(),
+            repository_id=test_repo.id,
+            path="src/app.py",
+            language="python",
+            content_hash="h1",
+            size_bytes=10,
+            line_count=1,
+        )
+        sym = CodeSymbol(
+            id=uuid.uuid4(),
+            repository_id=test_repo.id,
+            file_id=rf.id,
+            name="main",
+            kind="function",
+            start_line=1,
+            end_line=1,
+        )
+        edge = SymbolEdge(
+            id=uuid.uuid4(),
+            repository_id=test_repo.id,
+            source_symbol_id=sym.id,
+            target_symbol_id=sym.id,
+            edge_type="calls",
+        )
+        chunk = CodeChunk(
+            id=uuid.uuid4(),
+            repository_id=test_repo.id,
+            file_id=rf.id,
+            symbol_id=sym.id,
+            content="def main(): pass",
+            token_count=4,
+            embedding=[0.1] * 768,
+            start_line=1,
+            end_line=1,
+            content_hash="c1",
+        )
+        mem = MemoryEntry(
+            id=uuid.uuid4(),
+            repository_id=test_repo.id,
+            type_=MemoryType.decision,
+            content="Keep memories",
+            source="test",
+            status=MemoryStatus.active,
+        )
+        task = Task(
+            id=uuid.uuid4(),
+            repository_id=test_repo.id,
+            user_id=test_repo.user_id,
+            title="Keep task history",
+            description="desc",
+        )
+        test_repo.file_count = 1
+        test_repo.symbol_count = 1
+        test_repo.chunk_count = 1
+        test_repo.last_indexed_commit_sha = "abc123"
+        db_session.add_all([rf, sym, edge, chunk, mem, task])
+        db_session.commit()
+        repo_id = test_repo.id
+        chunk_id, rf_id, sym_id, edge_id = chunk.id, rf.id, sym.id, edge.id
+        task_id, mem_id = task.id, mem.id
+
+        handler = InstallationRepositoriesEventHandler()
+        event = GitHubWebhookEvent(
+            id=uuid.uuid4(),
+            delivery_id="inst_repos_rem_purge_deliv",
+            event_type="installation_repositories",
+            action="removed",
+            available_at=datetime.now(timezone.utc),
+            payload={
+                "action": "removed",
+                "installation": {"id": test_installation.installation_id},
+                "repositories_removed": [
+                    {"id": int(test_repo.github_repo_id), "name": test_repo.name}
+                ],
+            },
+        )
+        with patch("app.services.webhook_handlers.cleanup_repository_filesystem_resources") as mock_fs, \
+             patch("app.services.webhook_handlers.cleanup_repository_redis_resources") as mock_redis:
+            result = await handler.handle(event, db_session)
+
+        assert result["status"] == "repositories_removed"
+        assert result["removed_count"] == 1
+        mock_fs.assert_called_once_with(repo_id)
+        mock_redis.assert_called_once_with(repo_id)
+
+        db_session.expunge_all()
+        refreshed = db_session.get(Repository, repo_id)
+        assert refreshed is not None
+        assert refreshed.sync_status == SyncStatus.FAILED
+        assert refreshed.file_count == 0
+        assert refreshed.symbol_count == 0
+        assert refreshed.chunk_count == 0
+        assert refreshed.last_indexed_commit_sha is None
+
+        # Indexed vectors and symbols purged
+        assert db_session.get(CodeChunk, chunk_id) is None
+        assert db_session.get(RepositoryFile, rf_id) is None
+        assert db_session.get(CodeSymbol, sym_id) is None
+        assert db_session.get(SymbolEdge, edge_id) is None
+        # History & project memories preserved
+        assert db_session.get(Task, task_id) is not None
+        assert db_session.get(MemoryEntry, mem_id) is not None
+
 
 # ── 5. Pull Request Code Review Automation Tests ─────────────────────────────
 

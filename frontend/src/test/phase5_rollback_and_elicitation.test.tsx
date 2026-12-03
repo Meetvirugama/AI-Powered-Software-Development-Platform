@@ -159,6 +159,40 @@ describe('Phase 5 UI: Unified Tool Approval, MCP Elicitation & Dynamic Boundarie
     expect(resolved).toHaveBeenCalledWith('elicit-1');
   });
 
+  it('supports backend schema + prompt keys on MCP form elicitation (BUG-03)', () => {
+    const qc = createQueryClient();
+    render(
+      <QueryClientProvider client={qc}>
+        <ToolApprovalModal
+          taskId="task-elicit-backend"
+          approvals={[
+            {
+              approval_id: 'elicit-backend-1',
+              task_id: 'task-elicit-backend',
+              tool_name: 'mcp-platform-core',
+              approval_type: 'mcp_elicitation',
+              session_id: 'sess-backend',
+              elicitation_type: 'form',
+              elicitation_payload: {
+                prompt: 'Provide API deployment scope',
+                schema: {
+                  type: 'object',
+                  properties: {
+                    scope: { type: 'string', title: 'OAuth Scope' },
+                  },
+                  required: ['scope'],
+                },
+              },
+            },
+          ]}
+        />
+      </QueryClientProvider>
+    );
+
+    expect(screen.getByText('Provide API deployment scope')).toBeInTheDocument();
+    expect(screen.getByLabelText(/oauth scope/i)).toBeInTheDocument();
+  });
+
   it('renders URL origin confirmation for MCP url elicitation', async () => {
     let submitted: Record<string, unknown> | null = null;
     server.use(

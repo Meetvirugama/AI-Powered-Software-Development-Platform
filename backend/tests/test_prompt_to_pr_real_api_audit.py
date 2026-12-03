@@ -136,8 +136,23 @@ class TestPromptToPRRealAPIAudit:
             "    assert calculate_average([10.0, 20.0]) == 15.0\n"
         )
 
+        edit_calls: list[str] = []
+        judge_calls: list[str] = []
+
         async def synthesize(request):
             content = request.messages[-1].content
+            if "Evaluate whether the code diff satisfies the acceptance criterion" in content:
+                judge_calls.append(content)
+                return SimpleNamespace(
+                    content=json.dumps(
+                        {
+                            "verdict": "PASS",
+                            "confidence": 0.96,
+                            "reasoning": "Empty score list guard and regression tests verified in diff.",
+                        }
+                    )
+                )
+            edit_calls.append(content)
             if "Task Step ID: step_3" in content:
                 edit = {"file": "tests/test_stats.py", "search": "", "replace": test_content}
             elif "DIAGNOSED FAILURE:" in content:
@@ -250,7 +265,9 @@ class TestPromptToPRRealAPIAudit:
         result = client.post(f"/api/v1/tasks/{task_id}/run-workflow", headers=auth_headers, json={})
         assert result.status_code == 200, result.text
         assert result.json()["status"] == TaskStatus.READY_FOR_PUBLICATION.value, result.text
-        assert gateway.generate.await_count == (3 if repair_required else 2)
+        assert len(edit_calls) == (3 if repair_required else 2)
+        assert len(judge_calls) >= 1
+        assert gateway.generate.await_count == len(edit_calls) + len(judge_calls)
 
         workspace = manager.get_workspace_path(task_id)
         assert (workspace / "src" / "stats.py").read_text() == source_after

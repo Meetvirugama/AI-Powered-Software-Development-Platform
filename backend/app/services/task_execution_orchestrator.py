@@ -21,7 +21,9 @@ import logging
 import re
 import shlex
 import subprocess
+import threading
 import time
+from collections import OrderedDict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping, Sequence
@@ -38,7 +40,8 @@ from ai.services.bounded_repair_loop import BoundedRepairLoop, BoundedRepairOutc
 from ai.services.execution_budget_manager import BudgetExceededError, ExecutionBudgetManager
 from ai.services.execution_checkpoint_manager import ExecutionCheckpointManager
 from ai.services.execution_recovery import ExecutionRecoveryService
-from ai.services.requirement_verifier import RequirementToCodeVerifier
+from ai.services.plan_replanner import PlanReplanner
+from ai.services.requirement_verifier import LLMRequirementJudge, RequirementToCodeVerifier
 from app.services.task_execution_report import TaskExecutionReportGenerator
 from app.core.config import get_settings
 from app.core.errors import APIError, ErrorCode
@@ -205,6 +208,7 @@ class TaskExecutionOrchestrator:
             command_allowlist=DEFAULT_COMMAND_ALLOWLIST,
             policy_engine=self.policy_engine,
         )
+        self.llm_gateway = llm_gateway
         self.policy_bridge = self._ensure_tools_registered(self.tool_router, self.workspace_manager)
         self.edit_synthesizer = EditSynthesizer(llm_gateway=llm_gateway, model=get_settings().active_chat_model)
         self.execution_loop = AgentExecutionLoop(
@@ -218,12 +222,65 @@ class TaskExecutionOrchestrator:
             edit_synthesizer=self.edit_synthesizer,
             llm_gateway=llm_gateway,
         )
-        self.requirement_verifier = RequirementToCodeVerifier()
+        self.requirement_verifier = RequirementToCodeVerifier(
+            llm_judge=LLMRequirementJudge(llm_client=llm_gateway)
+        )
         self.static_scanner = BuiltinStaticBugScanner()
         self.checkpoint_manager = ExecutionCheckpointManager()
         self.budget_manager = ExecutionBudgetManager()
-        self.recovery_service = ExecutionRecoveryService()
+        self._initial_budget_manager = self.budget_manager
+        self._initial_budget_obj = self.budget_manager.budget
+        self._initial_budget_limits = (
+            self._initial_budget_obj.max_steps,
+            self._initial_budget_obj.max_time_seconds,
+            self._initial_budget_obj.max_modified_files,
+            self._initial_budget_obj.max_retries_per_step,
+            self._initial_budget_obj.token_budget,
+            self._initial_budget_obj.step_timeout_seconds,
+        )
+        self._task_budget_managers: OrderedDict[str, ExecutionBudgetManager] = OrderedDict()
+        self._budget_lock = threading.RLock()
+        self.plan_replanner = PlanReplanner(llm_gateway=llm_gateway)
+        self.recovery_service = ExecutionRecoveryService(replanner=self.plan_replanner)
         self.report_generator = TaskExecutionReportGenerator()
+
+    def get_budget_manager(
+        self,
+        task_id: str | UUID | None = None,
+        *,
+        reset: bool = False,
+    ) -> ExecutionBudgetManager:
+        """Return an isolated ExecutionBudgetManager per task, respecting explicit test overrides."""
+        with self._budget_lock:
+            cur_budget = self.budget_manager.budget
+            cur_limits = (
+                cur_budget.max_steps,
+                cur_budget.max_time_seconds,
+                cur_budget.max_modified_files,
+                cur_budget.max_retries_per_step,
+                cur_budget.token_budget,
+                cur_budget.step_timeout_seconds,
+            )
+            if (
+                self.budget_manager is not self._initial_budget_manager
+                or cur_budget is not self._initial_budget_obj
+                or cur_limits != self._initial_budget_limits
+                or cur_budget.used_steps != 0
+                or cur_budget.elapsed_time != 0.0
+                or cur_budget.used_tokens != 0
+                or len(cur_budget.modified_files) != 0
+                or bool(cur_budget.step_retries)
+            ):
+                return self.budget_manager
+            if not task_id:
+                return self.budget_manager
+            key = str(task_id)
+            if reset or key not in self._task_budget_managers:
+                self._task_budget_managers[key] = ExecutionBudgetManager()
+            self._task_budget_managers.move_to_end(key)
+            while len(self._task_budget_managers) > 256:
+                self._task_budget_managers.popitem(last=False)
+            return self._task_budget_managers[key]
 
     @staticmethod
     def _ensure_tools_registered(
@@ -244,7 +301,7 @@ class TaskExecutionOrchestrator:
         return hashlib.sha256(f"{repository_id}:{cleaned or 'main'}".encode("utf-8")).hexdigest()[:40]
 
     @staticmethod
-    def _load_intelligence_snapshot(repository_id: Any) -> Any:
+    def _load_intelligence_snapshot(repository_id: Any, _session: Any = None) -> Any:
         """Best-effort lookup of persisted RIE snapshot without creating empty directories."""
         if not repository_id:
             return None
@@ -335,9 +392,11 @@ class TaskExecutionOrchestrator:
         meta: WorkspaceMetadata,
         exec_result: AgentExecutionResult,
         completed_step_ids: list[str],
+        budget_manager: ExecutionBudgetManager | None = None,
     ) -> None:
         """Persist tool invocations, execution budgets, and checkpoints for executed steps."""
         task_id_str = str(task.id)
+        active_budget = budget_manager or self.get_budget_manager(task_id_str)
         for step_rec in exec_result.steps_executed:
             task_repo.record_tool_invocation(
                 task_id=task.id,
@@ -363,7 +422,7 @@ class TaskExecutionOrchestrator:
                         completed_step_ids=completed_step_ids,
                         completed_requirement_ids=[step_rec.step_id],
                         verified_files=step_rec.target_files,
-                        remaining_budget=self.budget_manager.get_remaining_budget(),
+                        remaining_budget=active_budget.get_remaining_budget(),
                     )
                 except Exception as err:
                     logger.debug("Non-fatal in-memory checkpoint recording: %s", err)
@@ -376,10 +435,10 @@ class TaskExecutionOrchestrator:
                     )
                 except Exception as err:
                     logger.debug("Non-fatal DB checkpoint recording: %s", err)
-                self.budget_manager.record_step_attempt(step_rec.step_id)
+                active_budget.record_step_attempt(step_rec.step_id)
                 for f in step_rec.target_files:
-                    self.budget_manager.record_file_modification(f)
-                self.budget_manager.record_elapsed_time((step_rec.duration_ms or 0.0) / 1000.0)
+                    active_budget.record_file_modification(f)
+                active_budget.record_elapsed_time((step_rec.duration_ms or 0.0) / 1000.0)
 
     @staticmethod
     def _build_structured_plan_from_verified(task: AgentTask, verified_plan: Any) -> StructuredPlan:
@@ -447,8 +506,13 @@ class TaskExecutionOrchestrator:
     ) -> tuple[AgentTask, WorkspaceMetadata, AgentExecutionResult | None]:
         """Validate approval gate, provision isolated workspace, and optionally execute plan steps."""
         verified_plan = task_repo.verify_execution_approval_gate(task)
+        task_id_str = str(task.id)
+        task_budget_manager = self.get_budget_manager(
+            task_id_str,
+            reset=(run_steps and TaskStatus(task.status) == TaskStatus.APPROVED),
+        )
         if run_steps:
-            is_exhausted, budget_reason = self.budget_manager.is_budget_exhausted()
+            is_exhausted, budget_reason = task_budget_manager.is_budget_exhausted()
             if is_exhausted:
                 task.error_message = redact(budget_reason)
                 task_repo.transition_status(
@@ -459,7 +523,6 @@ class TaskExecutionOrchestrator:
                     summary=f"Execution budget exceeded: {budget_reason}",
                 )
                 raise BudgetExceededError(budget_reason)
-        task_id_str = str(task.id)
         branch_name = format_agent_branch_name(task.id)
         base_rev = verified_plan.base_revision or task.base_revision or "main"
         validate_task_execution_preflight(base_rev)
@@ -592,10 +655,13 @@ class TaskExecutionOrchestrator:
             task_repo.session.add(exec_attempt)
             task_repo.session.commit()
 
+            execution_user_id = str(actor_id or getattr(task, "user_id", None) or "") or None
             exec_result = self.execution_loop.execute_plan(
                 task_id=task_id_str,
                 plan=verified_plan.steps or [],
                 step_payloads=step_payloads,
+                repository_id=str(task.repository_id) if getattr(task, "repository_id", None) else None,
+                user_id=execution_user_id,
             )
 
             completed_step_ids: list[str] = []
@@ -605,6 +671,7 @@ class TaskExecutionOrchestrator:
                 meta=meta,
                 exec_result=exec_result,
                 completed_step_ids=completed_step_ids,
+                budget_manager=task_budget_manager,
             )
 
             # Bounded adaptive replanning from verified checkpoint on step failure (Segment 4.3)
@@ -620,7 +687,7 @@ class TaskExecutionOrchestrator:
                     or "Step execution failed"
                 )
                 try:
-                    self.budget_manager.record_step_attempt(failed_step_id)
+                    task_budget_manager.record_step_attempt(failed_step_id)
                 except BudgetExceededError:
                     pass
 
@@ -631,7 +698,7 @@ class TaskExecutionOrchestrator:
                     failure_reason=failure_reason,
                     original_plan=structured_plan,
                     checkpoint_manager=self.checkpoint_manager,
-                    budget_manager=self.budget_manager,
+                    budget_manager=task_budget_manager,
                 )
                 if recovery_outcome.requires_human_approval:
                     exec_attempt.status = ExecutionStatus.FAILED.value
@@ -671,6 +738,8 @@ class TaskExecutionOrchestrator:
                             task_id=task_id_str,
                             plan=remaining_steps,
                             step_payloads=step_payloads,
+                            repository_id=str(task.repository_id) if getattr(task, "repository_id", None) else None,
+                            user_id=execution_user_id,
                         )
                         self._record_step_executions_and_checkpoints(
                             task=task,
@@ -678,6 +747,7 @@ class TaskExecutionOrchestrator:
                             meta=meta,
                             exec_result=exec_result,
                             completed_step_ids=completed_step_ids,
+                            budget_manager=task_budget_manager,
                         )
 
             if exec_result.status in (StepExecutionStatus.FAILED, StepExecutionStatus.LOOP_DETECTED):
@@ -880,7 +950,13 @@ class TaskExecutionOrchestrator:
 
         start_perf = time.perf_counter()
         req = ToolRequest(tool_name=tool_name, arguments=arguments)
-        res = self.tool_router.route(req, agent_state={"task_id": str(task.id)})
+        agent_state: dict[str, Any] = {"task_id": str(task.id)}
+        effective_uid = str(actor_id or getattr(task, "user_id", None) or "") or None
+        if effective_uid:
+            agent_state["user_id"] = effective_uid
+        if getattr(task, "repository_id", None):
+            agent_state["repository_id"] = str(task.repository_id)
+        res = self.tool_router.route(req, agent_state=agent_state)
         elapsed_ms = int((time.perf_counter() - start_perf) * 1000)
 
         tool_entry = getattr(self.tool_router, "registry", None)
@@ -1784,7 +1860,7 @@ class TaskExecutionOrchestrator:
 
         # Also invoke Dev's IndependentVerifier PR Markdown generator so PR descriptions include full 12-check report
         try:
-            dev_verifier = IndependentVerifier()
+            dev_verifier = IndependentVerifier(llm_client=getattr(self, "llm_gateway", None))
             dev_ctx = VerificationContext(
                 task_id=task_id_str,
                 target_branch=meta.branch_name or format_agent_branch_name(task.id),
@@ -2864,10 +2940,18 @@ class TaskExecutionOrchestrator:
 _default_orchestrator: TaskExecutionOrchestrator | None = None
 
 
+def set_default_task_execution_orchestrator(orchestrator: TaskExecutionOrchestrator | None) -> None:
+    """Explicitly configure or clear the process-wide fallback TaskExecutionOrchestrator (e.g., workflow worker)."""
+    global _default_orchestrator
+    _default_orchestrator = orchestrator
+
+
 def get_task_execution_orchestrator(app_state: Any = None) -> TaskExecutionOrchestrator:
     """Resolve the singleton TaskExecutionOrchestrator from app.state or module fallback."""
     global _default_orchestrator
     if app_state is None:
+        if _default_orchestrator is not None:
+            return _default_orchestrator
         from app.main import app
 
         app_state = app.state

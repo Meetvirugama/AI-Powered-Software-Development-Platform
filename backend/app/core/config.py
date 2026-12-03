@@ -101,7 +101,7 @@ class Settings(BaseSettings):
     embedding_profile_version: str = "jina-code-v1"
     embedding_document_task_type: str = "retrieval.passage"
     embedding_query_task_type: str = "retrieval.query"
-    ai_request_timeout_seconds: float = 30.0
+    ai_request_timeout_seconds: float = 60.0
     ai_max_retries: int = 3
     ai_max_output_tokens: int = 2048
     ai_temperature_default: float = 0.2

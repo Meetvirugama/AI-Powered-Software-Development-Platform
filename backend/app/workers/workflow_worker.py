@@ -80,6 +80,7 @@ __all__ = [
     "release_job_lease",
     "release_task_lock",
     "renew_job_lease",
+    "renew_task_lock",
     "run_worker",
     "workflow_worker_loop",
 ]
@@ -107,19 +108,25 @@ def generate_workflow_worker_id() -> str:
     return f"workflow-worker-{hostname}-{uuid.uuid4().hex[:8]}"
 
 
+def _heartbeat_key_for_worker(worker_id: str) -> str:
+    return f"{WORKFLOW_WORKER_HEARTBEAT_PREFIX}{worker_id}"
+
+
 def is_workflow_worker_alive(redis_client: Any) -> bool:
-    """Return True when a live workflow worker heartbeat key is present in Redis."""
+    """Return True when at least one live workflow worker heartbeat key is present in Redis."""
     if redis_client is None:
         return False
     try:
-        if redis_client.get(WORKFLOW_HEARTBEAT_KEY):
-            return True
         scan_iter = getattr(redis_client, "scan_iter", None)
         if callable(scan_iter):
-            for key in scan_iter(match=f"{WORKFLOW_WORKER_HEARTBEAT_PREFIX}*", count=20):
+            try:
+                keys = scan_iter(match=f"{WORKFLOW_WORKER_HEARTBEAT_PREFIX}*", count=20)
+            except TypeError:
+                keys = scan_iter(match=f"{WORKFLOW_WORKER_HEARTBEAT_PREFIX}*")
+            for key in keys:
                 if redis_client.get(key):
                     return True
-        return False
+        return bool(redis_client.get(WORKFLOW_HEARTBEAT_KEY))
     except Exception:
         return False
 
@@ -482,11 +489,15 @@ def process_workflow_job(raw_payload: str | bytes | dict[str, Any]) -> Any:
     # Strip queue metadata keys before validating AutonomousWorkflowInput (extra="forbid")
     for meta_key in (
         "attempt",
+        "attempts",
         "max_retries",
         "enqueued_at",
         "idempotency_key",
         "last_error",
         "last_attempt_at",
+        "dead_letter_reason",
+        "_claimed_by",
+        "_claimed_at",
     ):
         data.pop(meta_key, None)
 
@@ -501,11 +512,13 @@ async def _heartbeat_loop(
     active_jobs: dict[str, str] | None = None,
     interval: float = 10.0,
     ttl: int = 30,
+    heartbeat_key: str | None = None,
 ) -> None:
     """Maintain worker liveness keys and renew leases/locks for all active jobs."""
     settings = get_settings()
     lease_ttl = int(getattr(settings, "workflow_worker_lease_ttl_seconds", 120))
     commit_sha = getattr(settings, "app_commit_sha", None)
+    worker_hb_key = heartbeat_key or _heartbeat_key_for_worker(worker_id)
 
     while not stop_event.is_set():
         try:
@@ -525,7 +538,7 @@ async def _heartbeat_loop(
             await asyncio.to_thread(redis_client.set, WORKFLOW_HEARTBEAT_KEY, payload, ex=ttl)
             await asyncio.to_thread(
                 redis_client.set,
-                f"{WORKFLOW_WORKER_HEARTBEAT_PREFIX}{worker_id}",
+                worker_hb_key,
                 payload,
                 ex=ttl,
             )
@@ -642,6 +655,21 @@ async def _execute_claimed_job(
         semaphore.release()
 
 
+def _cleanup_worker_heartbeat(redis_client: Any, worker_hb_key: str) -> None:
+    """Remove this worker's heartbeat key and clear shared heartbeat only if no other worker is active."""
+    redis_client.delete(worker_hb_key)
+    scan_iter = getattr(redis_client, "scan_iter", None)
+    if callable(scan_iter):
+        try:
+            remaining = scan_iter(match=f"{WORKFLOW_WORKER_HEARTBEAT_PREFIX}*", count=20)
+        except TypeError:
+            remaining = scan_iter(match=f"{WORKFLOW_WORKER_HEARTBEAT_PREFIX}*")
+        for key in remaining:
+            if redis_client.get(key):
+                return
+    redis_client.delete(WORKFLOW_HEARTBEAT_KEY)
+
+
 async def workflow_worker_loop(
     stop_event: asyncio.Event,
     poll_timeout: int = 2,
@@ -652,6 +680,7 @@ async def workflow_worker_loop(
     settings = get_settings()
     redis_sync = get_redis()
     worker_id = generate_workflow_worker_id()
+    worker_hb_key = _heartbeat_key_for_worker(worker_id)
     concurrency = max(
         1,
         int(
@@ -677,6 +706,7 @@ async def workflow_worker_loop(
             active_jobs=active_jobs,
             interval=min(10.0, hb_interval),
             ttl=hb_ttl,
+            heartbeat_key=worker_hb_key,
         )
     )
     try:
@@ -693,9 +723,12 @@ async def workflow_worker_loop(
                     semaphore.release()
                     break
 
+                claim_started = time.monotonic()
                 raw_job = await asyncio.to_thread(claim_workflow_job, redis_sync, timeout=poll_timeout)
                 if not raw_job:
                     semaphore.release()
+                    if time.monotonic() - claim_started < 0.05:
+                        await asyncio.sleep(0.01 if poll_timeout <= 0 else min(0.2, poll_timeout * 0.25))
                     continue
 
                 task = asyncio.create_task(
@@ -725,14 +758,27 @@ async def workflow_worker_loop(
         hb_task.cancel()
         await asyncio.gather(hb_task, return_exceptions=True)
         try:
-            await asyncio.to_thread(redis_sync.delete, f"{WORKFLOW_WORKER_HEARTBEAT_PREFIX}{worker_id}")
-            await asyncio.to_thread(redis_sync.delete, WORKFLOW_HEARTBEAT_KEY)
+            await asyncio.to_thread(_cleanup_worker_heartbeat, redis_sync, worker_hb_key)
         except Exception as cleanup_exc:
             logger.debug("workflow_heartbeat_cleanup_skipped: %s", cleanup_exc)
 
 
+def _build_worker_llm_gateway(redis_client: Any = None) -> Any:
+    """Initialize LLMGateway for standalone workflow worker processes."""
+    from app.core.lifespan import build_llm_gateway
+
+    return build_llm_gateway(redis_client=redis_client)
+
+
 async def run_worker() -> None:
-    """Run workflow worker with SIGINT/SIGTERM graceful shutdown handling."""
+    """Run workflow worker with initialized LLM orchestrator, SSE broker, and graceful shutdown."""
+    from app.core.lifespan import _LoopBoundGateway
+    from app.services.sse_redis_streams import configure_sse_broker
+    from app.services.task_execution_orchestrator import (
+        TaskExecutionOrchestrator,
+        set_default_task_execution_orchestrator,
+    )
+
     stop_event = asyncio.Event()
     loop = asyncio.get_running_loop()
 
@@ -745,10 +791,25 @@ async def run_worker() -> None:
         except NotImplementedError:
             pass
 
-    await get_redis_async()
+    redis_async = await get_redis_async()
+    configure_sse_broker(redis_client=redis_async, loop=loop)
+
+    raw_gateway = None
+    bound_gateway = None
     try:
+        raw_gateway = _build_worker_llm_gateway(redis_async)
+        bound_gateway = _LoopBoundGateway(raw_gateway, loop=loop) if raw_gateway is not None else None
+        orchestrator = TaskExecutionOrchestrator(llm_gateway=bound_gateway)
+        set_default_task_execution_orchestrator(orchestrator)
         await workflow_worker_loop(stop_event)
     finally:
+        set_default_task_execution_orchestrator(None)
+        configure_sse_broker(redis_client=None, loop=None)
+        if bound_gateway is not None and hasattr(bound_gateway, "aclose"):
+            try:
+                await bound_gateway.aclose()
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("workflow_worker_gateway_close_error: %s", exc)
         await close_redis_async()
         close_redis()
 

@@ -67,13 +67,24 @@ function ToolApprovalModalBody({
 
   const isElicitation = approval.approval_type === 'mcp_elicitation';
   const elicitationType = approval.elicitation_type || (approval.elicitation_payload?.url ? 'url' : 'form');
-  const schemaObj = (approval.elicitation_payload?.requestedSchema || {}) as {
+  const schemaObj = (approval.elicitation_payload?.requestedSchema ||
+    approval.elicitation_payload?.schema ||
+    {}) as {
     properties?: Record<string, { type?: string; title?: string; description?: string; default?: unknown }>;
     required?: string[];
   };
   const schemaProps = schemaObj.properties || {};
   const requiredFields = new Set(schemaObj.required || []);
   const elicitationUrl = typeof approval.elicitation_payload?.url === 'string' ? approval.elicitation_payload.url : '';
+  const displayReason =
+    approval.reason ||
+    (typeof approval.elicitation_payload?.prompt === 'string'
+      ? approval.elicitation_payload.prompt
+      : typeof approval.elicitation_payload?.purpose === 'string'
+        ? approval.elicitation_payload.purpose
+        : typeof approval.elicitation_payload?.message === 'string'
+          ? approval.elicitation_payload.message
+          : null);
 
   const [notes, setNotes] = useState('');
   const [formData, setFormData] = useState<Record<string, unknown>>(() => buildInitialFormData(schemaProps));
@@ -185,8 +196,8 @@ function ToolApprovalModalBody({
               </span>
             )}
           </div>
-          {approval.reason && (
-            <p className="text-muted-foreground text-[11px]">{approval.reason}</p>
+          {displayReason && (
+            <p className="text-muted-foreground text-[11px]">{displayReason}</p>
           )}
           {isElicitation && elicitationType === 'url' && elicitationUrl ? (
             <div className="rounded border border-amber-500/30 bg-amber-500/10 p-2.5 space-y-1">

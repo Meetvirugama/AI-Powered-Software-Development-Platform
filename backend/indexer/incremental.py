@@ -20,11 +20,14 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass, field
+import gzip
 import hashlib
 import inspect
 import json
 import logging
 import os
+from pathlib import Path
+import tempfile
 import time
 import uuid
 from typing import Any
@@ -44,6 +47,7 @@ from ai.embeddings.client import (
 from ai.retrieval.code_tokenizer import generate_code_search_text
 from app.core.secret_redaction import redact
 from app.core.stage_metrics import PipelinePerformanceTracker
+from app.repositories.repository_repository import is_repository_deleted_tombstone_async
 from scanner.detector import LanguageDetector
 from scanner.extractor import SymbolExtractor
 from scanner.graph import DependencyGraphBuilder
@@ -993,7 +997,12 @@ class IncrementalIndexer:
         self.current_stage = "db_load_state"
         t_load_state0 = time.perf_counter()
 
-        # Safeguard (Issue #183): Check repository existence before doing any work
+        # Safeguard (Issue #183): Check deletion tombstone & repository existence before doing any work
+        if await is_repository_deleted_tombstone_async(repository_id):
+            logger.warning(
+                "indexing_aborted_repository_tombstoned", extra={"repo_id": str(repository_id)}
+            )
+            return {"indexed": 0, "skipped": 0, "reconciled_removed": 0, "graph_edges": 0}
         repo_check = await self._execute(
             text("SELECT 1 FROM repositories WHERE id = :repo_id"),
             {"repo_id": repository_id},
@@ -1272,6 +1281,21 @@ class IncrementalIndexer:
 
                 persisted_this_batch = False
                 if prepared_files:
+                    if await is_repository_deleted_tombstone_async(repository_id):
+                        logger.warning(
+                            "indexing_aborted_before_batch_embed_repository_deleted",
+                            extra={"repo_id": str(repository_id), "batch_index": batch_idx + 1},
+                        )
+                        await self._rollback(sess=session)
+                        try:
+                            from app.repositories.repository_repository import (
+                                cleanup_repository_filesystem_resources,
+                            )
+
+                            cleanup_repository_filesystem_resources(repository_id)
+                        except Exception as fs_exc:
+                            logger.debug("tombstone_pre_embed_fs_cleanup_skipped: %s", fs_exc)
+                        return {"indexed": 0, "skipped": 0, "reconciled_removed": 0, "graph_edges": 0}
                     # Step B: Reuse verified persisted embeddings for unchanged chunks on modified files,
                     # then embed only remaining chunks in coalesced provider batches.
                     reused_files_only: list[dict[str, Any]] = []
@@ -1711,6 +1735,34 @@ class IncrementalIndexer:
                             except Exception as persist_exc:
                                 if not has_savepoint:
                                     await self._rollback(sess=session)
+                                # Check if failure happened because repository was deleted concurrently
+                                repo_gone = await is_repository_deleted_tombstone_async(repository_id)
+                                if not repo_gone:
+                                    try:
+                                        gone_check = await self._execute(
+                                            text("SELECT 1 FROM repositories WHERE id = :repo_id"),
+                                            {"repo_id": repository_id},
+                                            sess=session,
+                                        )
+                                        if hasattr(gone_check, "first") and gone_check.first() is None:
+                                            repo_gone = True
+                                    except Exception as chk_exc:
+                                        logger.debug("persist_repo_existence_recheck_skipped: %s", chk_exc)
+                                if repo_gone:
+                                    logger.warning(
+                                        "indexing_aborted_during_persist_repository_deleted",
+                                        extra={"repo_id": str(repository_id), "batch_index": batch_idx + 1},
+                                    )
+                                    await self._rollback(sess=session)
+                                    try:
+                                        from app.repositories.repository_repository import (
+                                            cleanup_repository_filesystem_resources,
+                                        )
+
+                                        cleanup_repository_filesystem_resources(repository_id)
+                                    except Exception as fs_exc:
+                                        logger.debug("tombstone_persist_fs_cleanup_skipped: %s", fs_exc)
+                                    return {"indexed": 0, "skipped": 0, "reconciled_removed": 0, "graph_edges": 0}
                                 files_failed_count += len(ready_files)
                                 chunks_failed_count += len(batch_chunks_data)
                                 chunk_persistence_failed_count += len(batch_chunks_data)
@@ -1944,6 +1996,13 @@ class IncrementalIndexer:
         perf.record_stage("graph_ms", (time.perf_counter() - t_graph_edges0) * 1000.0)
 
         # Safeguard (Issue #183): Revalidate repository existence before generating and persisting snapshot
+        if await is_repository_deleted_tombstone_async(repository_id):
+            logger.warning(
+                "indexing_snapshot_aborted_repository_tombstoned",
+                extra={"repo_id": str(repository_id)},
+            )
+            await self._rollback(sess=session)
+            return {"indexed": 0, "skipped": 0, "reconciled_removed": 0, "graph_edges": 0}
         repo_check_snap = await self._execute(
             text("SELECT 1 FROM repositories WHERE id = :repo_id"),
             {"repo_id": repository_id},
@@ -2071,6 +2130,23 @@ class IncrementalIndexer:
             logger.warning("Repository intelligence snapshot generation skipped: %s", snap_exc)
 
         # Safeguard (Issue #183): Revalidate repository existence before final transaction commit
+        if await is_repository_deleted_tombstone_async(repository_id):
+            logger.warning(
+                "indexing_commit_aborted_repository_tombstoned", extra={"repo_id": str(repository_id)}
+            )
+            try:
+                from app.repositories.repository_repository import (
+                    cleanup_repository_filesystem_resources,
+                )
+
+                cleanup_repository_filesystem_resources(repository_id)
+            except Exception as clean_exc:
+                logger.warning(
+                    "indexing_abort_cleanup_failed",
+                    extra={"error": str(clean_exc), "repo_id": str(repository_id)},
+                )
+            await self._rollback(sess=session)
+            return {"indexed": 0, "skipped": 0, "reconciled_removed": 0, "graph_edges": 0}
         repo_check_commit = await self._execute(
             text("SELECT 1 FROM repositories WHERE id = :repo_id"),
             {"repo_id": repository_id},
@@ -2318,6 +2394,71 @@ class ReembeddingProgress:
     staged_generation: str = ""
 
 
+class _DiskChunkBackup:
+    """Streams v1 chunk rows to a compressed JSONL temp file to bound memory during v1->v2 cutover."""
+
+    def __init__(self, suffix: str = ".jsonl.gz") -> None:
+        fd, raw_path = tempfile.mkstemp(prefix="reembed_v1_backup_", suffix=suffix)
+        os.close(fd)
+        self.path = Path(raw_path)
+        self._count = 0
+
+    def append_batch(self, records: list[dict[str, Any]]) -> None:
+        if not records:
+            return
+        with gzip.open(self.path, "at", encoding="utf-8") as fh:
+            for rec in records:
+                serializable = {
+                    **rec,
+                    "id": str(rec["id"]),
+                    "repo_id": str(rec["repo_id"]),
+                    "file_id": str(rec["file_id"]),
+                    "symbol_id": str(rec["symbol_id"]) if rec.get("symbol_id") else None,
+                }
+                fh.write(json.dumps(serializable) + "\n")
+                self._count += 1
+
+    def iter_batches(self, batch_size: int = 250):
+        if not self.path.exists() or self._count == 0:
+            return
+        batch: list[dict[str, Any]] = []
+        with gzip.open(self.path, "rt", encoding="utf-8") as fh:
+            for line in fh:
+                if not line.strip():
+                    continue
+                row = json.loads(line)
+                row["id"] = UUID(str(row["id"]))
+                row["repo_id"] = UUID(str(row["repo_id"]))
+                row["file_id"] = UUID(str(row["file_id"]))
+                if row.get("symbol_id"):
+                    row["symbol_id"] = UUID(str(row["symbol_id"]))
+                batch.append(row)
+                if len(batch) >= batch_size:
+                    yield batch
+                    batch = []
+        if batch:
+            yield batch
+
+    def cleanup(self) -> None:
+        try:
+            self.path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+    def __del__(self) -> None:
+        self.cleanup()
+
+    def __len__(self) -> int:
+        return self._count
+
+    def __bool__(self) -> bool:
+        return self._count > 0
+
+    def __iter__(self):
+        for batch in self.iter_batches():
+            yield from batch
+
+
 class ReembeddingMigrationManager:
     """
     Manages safe blue/green migration from embedding profile `v1` to `v2`.
@@ -2349,7 +2490,7 @@ class ReembeddingMigrationManager:
         )
         # Per-repository staged state: repo_id -> {path: list[dict[str, Any]]}
         self._staged_chunks_by_repo: dict[UUID, dict[str, list[dict[str, Any]]]] = {}
-        self._v1_backup_by_repo: dict[UUID, list[dict[str, Any]]] = {}
+        self._v1_backup_by_repo: dict[UUID, _DiskChunkBackup | list[dict[str, Any]]] = {}
         self._v1_generation_by_repo: dict[UUID, str | None] = {}
         self._progress_by_repo: dict[UUID, ReembeddingProgress] = {}
 
@@ -2593,51 +2734,61 @@ class ReembeddingMigrationManager:
                 retryable=False,
             )
 
-        # Backup existing v1 chunks in bounded paginated batches before replacing
+        # Stream existing v1 chunks in bounded paginated batches to a compressed temp file (zero RAM accumulation)
+        prev_backup = self._v1_backup_by_repo.pop(repository_id, None)
+        if hasattr(prev_backup, "cleanup"):
+            prev_backup.cleanup()
+
         safe_batch = max(1, int(batch_size))
-        backup_records: list[dict[str, Any]] = []
+        disk_backup = _DiskChunkBackup()
         offset = 0
         select_stmt = text(
             "SELECT id, repository_id, file_id, symbol_id, content, code_search_text, "
             "token_count, embedding, start_line, end_line, content_hash, metadata "
             "FROM code_chunks WHERE repository_id = :rid ORDER BY id LIMIT :limit OFFSET :offset"
         )
-        while True:
-            existing_res = await self._indexer._execute(
-                select_stmt,
-                {"rid": repository_id, "limit": safe_batch, "offset": offset},
-            )
-            batch_rows = existing_res.fetchall() if hasattr(existing_res, "fetchall") else []
-            if not batch_rows:
-                break
-            for r in batch_rows:
-                emb_val = r[7]
-                if isinstance(emb_val, list):
-                    emb_str = _vec_to_pg_literal(emb_val)
-                else:
-                    emb_str = str(emb_val)
-                meta_val = r[11]
-                meta_str = meta_val if isinstance(meta_val, str) else json.dumps(meta_val or {})
-                backup_records.append(
-                    {
-                        "id": UUID(str(r[0])) if not isinstance(r[0], UUID) else r[0],
-                        "repo_id": repository_id,
-                        "file_id": UUID(str(r[2])) if not isinstance(r[2], UUID) else r[2],
-                        "symbol_id": (UUID(str(r[3])) if r[3] and not isinstance(r[3], UUID) else r[3]),
-                        "content": r[4],
-                        "code_search_text": r[5],
-                        "tokens": r[6],
-                        "embedding": emb_str,
-                        "start": r[8],
-                        "end": r[9],
-                        "hash": r[10],
-                        "metadata": meta_str,
-                    }
+        try:
+            while True:
+                existing_res = await self._indexer._execute(
+                    select_stmt,
+                    {"rid": repository_id, "limit": safe_batch, "offset": offset},
                 )
-            if len(batch_rows) < safe_batch:
-                break
-            offset += safe_batch
-        self._v1_backup_by_repo[repository_id] = backup_records
+                batch_rows = existing_res.fetchall() if hasattr(existing_res, "fetchall") else []
+                if not batch_rows:
+                    break
+                page_records: list[dict[str, Any]] = []
+                for r in batch_rows:
+                    emb_val = r[7]
+                    if isinstance(emb_val, list):
+                        emb_str = _vec_to_pg_literal(emb_val)
+                    else:
+                        emb_str = str(emb_val)
+                    meta_val = r[11]
+                    meta_str = meta_val if isinstance(meta_val, str) else json.dumps(meta_val or {})
+                    page_records.append(
+                        {
+                            "id": UUID(str(r[0])) if not isinstance(r[0], UUID) else r[0],
+                            "repo_id": repository_id,
+                            "file_id": UUID(str(r[2])) if not isinstance(r[2], UUID) else r[2],
+                            "symbol_id": (UUID(str(r[3])) if r[3] and not isinstance(r[3], UUID) else r[3]),
+                            "content": r[4],
+                            "code_search_text": r[5],
+                            "tokens": r[6],
+                            "embedding": emb_str,
+                            "start": r[8],
+                            "end": r[9],
+                            "hash": r[10],
+                            "metadata": meta_str,
+                        }
+                    )
+                disk_backup.append_batch(page_records)
+                if len(batch_rows) < safe_batch:
+                    break
+                offset += safe_batch
+        except Exception:
+            disk_backup.cleanup()
+            raise
+        self._v1_backup_by_repo[repository_id] = disk_backup
 
         gen_res = await self._indexer._execute(
             text("SELECT active_index_generation FROM repositories WHERE id = :rid"),
@@ -2672,6 +2823,8 @@ class ReembeddingMigrationManager:
             await self._indexer._commit()
         except Exception:
             await self._indexer._rollback()
+            self._v1_backup_by_repo.pop(repository_id, None)
+            disk_backup.cleanup()
             raise
 
         # Free staged memory immediately after successful commit
@@ -2701,8 +2854,11 @@ class ReembeddingMigrationManager:
                     VALUES (:id, :repo_id, :file_id, :symbol_id, :content, :code_search_text, :tokens, CAST(:embedding AS vector), :start, :end, :hash, CAST(:metadata AS jsonb))
                     """
                 )
-                # Batch restore previous v1 chunks in multi-row batches for high throughput
-                if backup:
+                # Stream v1 chunks back from compressed backup in bounded batches
+                if isinstance(backup, _DiskChunkBackup):
+                    for batch_rows in backup.iter_batches(batch_size=250):
+                        await self._indexer._execute_batch(insert_stmt, batch_rows, batch_size=250)
+                elif backup:
                     await self._indexer._execute_batch(insert_stmt, backup, batch_size=250)
 
                 prev_gen = self._v1_generation_by_repo.get(repository_id)
@@ -2716,7 +2872,9 @@ class ReembeddingMigrationManager:
                 raise
 
         self._staged_chunks_by_repo.pop(repository_id, None)
-        self._v1_backup_by_repo.pop(repository_id, None)
+        removed_backup = self._v1_backup_by_repo.pop(repository_id, None)
+        if hasattr(removed_backup, "cleanup"):
+            removed_backup.cleanup()
         self._v1_generation_by_repo.pop(repository_id, None)
         progress.status = "ROLLED_BACK"
         self._progress_by_repo[repository_id] = progress

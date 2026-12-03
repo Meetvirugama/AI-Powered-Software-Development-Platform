@@ -101,6 +101,7 @@ class PlanReplanner:
 
         try:
             from ai.llm.schemas import LLMRequest, Message
+            from app.core.config import get_settings
 
             prompt = (
                 "Produce a concise JSON recovery step for a failed autonomous software engineering step.\n"

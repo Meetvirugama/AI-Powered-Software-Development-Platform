@@ -141,4 +141,28 @@ describe('RealtimeClient (F-09 & Issue 1 SSE Redis Streams)', () => {
     client.disconnect();
     expect(client.connectionStatus).toBe('DISCONNECTED');
   });
+
+  it('fetches single-use SSE ticket when bearer token is present in memory (BUG-22)', async () => {
+    const apiModule = await import('../services/api');
+    const postSpy = vi
+      .spyOn(apiModule.apiClient, 'post')
+      .mockResolvedValueOnce({ data: { ticket: 'sse-ticket-abc', expires_in: 30 } } as any);
+
+    vi.useRealTimers();
+    apiModule.setStoredToken('jwt-token-in-memory');
+    try {
+      const client = new RealtimeClient();
+      client.connect({ [REPO_UPDATED]: vi.fn() });
+
+      await vi.waitFor(() => {
+        expect(mockEventSourceInstances.length).toBe(1);
+      });
+      expect(postSpy).toHaveBeenCalledWith('/events/ticket');
+      expect(mockEventSourceInstances[0].url).toContain('ticket=sse-ticket-abc');
+      client.disconnect();
+    } finally {
+      apiModule.clearStoredToken();
+      postSpy.mockRestore();
+    }
+  });
 });

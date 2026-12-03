@@ -296,7 +296,7 @@ export function CodeViewer({
         `[data-line="${highlightedSource.start_line}"]`
       );
       if (lineEl) {
-        lineEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        lineEl.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
       } else if (container && lines.length > 200) {
         const estimatedTop = Math.max(0, (highlightedSource.start_line - 1) * 20 - 200);
         container.scrollTo?.({ top: estimatedTop, behavior: 'smooth' });

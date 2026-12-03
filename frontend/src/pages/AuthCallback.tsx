@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../hooks/useAuth';
 import { LoadingSpinner } from '../components/shared/LoadingSpinner';
@@ -29,28 +29,25 @@ function extractTokensFromCallbackUrl(searchParams: URLSearchParams): boolean {
   if (refreshToken) {
     setStoredRefreshToken(refreshToken);
   }
-  if (accessToken || refreshToken) {
-    // Clean URL immediately so tokens are not exposed in the address bar or browser history
-    window.history.replaceState(null, '', window.location.pathname);
-    return true;
-  }
-  return false;
+  return Boolean(accessToken || refreshToken);
 }
 
 export function AuthCallback() {
   const [searchParams] = useSearchParams();
-  const tokenHandledRef = useRef(false);
-
   // Persist URL-fragment tokens synchronously BEFORE useAuth() fires GET /auth/me,
   // preventing an unauthenticated /auth/me -> 401 -> clearStoredToken() race condition.
-  if (!tokenHandledRef.current) {
-    tokenHandledRef.current = true;
-    extractTokensFromCallbackUrl(searchParams);
-  }
+  const [hasCallbackToken] = useState<boolean>(() => extractTokensFromCallbackUrl(searchParams));
 
   const { isAuthenticated, isLoading, sessionError, retrySessionCheck } = useAuth();
   const navigate = useNavigate();
   const errorParam = searchParams.get('error') || searchParams.get('error_description');
+
+  useEffect(() => {
+    if (hasCallbackToken && typeof window !== 'undefined') {
+      // Clean URL immediately so tokens are not exposed in the address bar or browser history
+      window.history.replaceState(null, '', window.location.pathname);
+    }
+  }, [hasCallbackToken]);
 
   useEffect(() => {
     if (errorParam) {

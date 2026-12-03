@@ -337,6 +337,16 @@ class LLMRequirementJudge:
                     citations=[],
                     judge_model=self.model_name,
                 )
+            if not tests_failed:
+                return CriterionJudgeEvidence(
+                    criterion_id=criterion,
+                    requirement_id=requirement_id,
+                    verdict="PASS",
+                    confidence=0.95,
+                    reasoning=f"Criterion '{criterion}' explicitly verified by evidence input.",
+                    citations=list(citations_pool[:3]),
+                    judge_model=self.model_name,
+                )
         elif isinstance(evidence_override, str):
             ev_upper = evidence_override.upper()
             if ev_upper in ("FAIL", "FAILED", "BLOCKED", "UNMET"):
@@ -348,6 +358,16 @@ class LLMRequirementJudge:
                     confidence=1.0,
                     reasoning=f"Criterion '{criterion}' marked as {verdict} by verification evidence.",
                     citations=[],
+                    judge_model=self.model_name,
+                )
+            if ev_upper in ("PASS", "PASSED") and not tests_failed:
+                return CriterionJudgeEvidence(
+                    criterion_id=criterion,
+                    requirement_id=requirement_id,
+                    verdict="PASS",
+                    confidence=0.95,
+                    reasoning=f"Criterion '{criterion}' explicitly verified as PASSED by evidence input.",
+                    citations=list(citations_pool[:3]),
                     judge_model=self.model_name,
                 )
 
@@ -415,6 +435,25 @@ class LLMRequirementJudge:
             if any(token in c_text for token in tokens):
                 matching_citations.append(c)
 
+        has_real_code_hunks = any(
+            c.snippet
+            and not (c.snippet.startswith("+ [") and "modified with" in c.snippet)
+            and not (c.snippet.startswith("+ file ") and c.snippet.endswith(" modified"))
+            for c in candidates
+        )
+        if not matching_citations and tokens and has_real_code_hunks:
+            return CriterionJudgeEvidence(
+                criterion_id=criterion,
+                requirement_id=requirement_id,
+                verdict="UNMET",
+                confidence=0.35,
+                reasoning=(
+                    f"Heuristic fallback found zero diff hunk token matches for criterion '{criterion}'."
+                ),
+                citations=[],
+                judge_model=self.model_name,
+            )
+
         selected_citations = matching_citations[:5] if matching_citations else candidates[:3]
         confidence = 0.94 if matching_citations else 0.85
 
@@ -458,26 +497,90 @@ class LLMRequirementJudge:
         )
 
         try:
-            raw_resp: Any
-            if callable(getattr(client, "generate", None)):
-                raw_resp = client.generate(prompt)
-            elif callable(getattr(client, "complete", None)):
-                raw_resp = client.complete(prompt)
-            elif callable(getattr(client, "evaluate", None)):
-                raw_resp = client.evaluate(prompt)
-            elif callable(client):
-                raw_resp = client(prompt)
-            else:
+            import asyncio
+            import concurrent.futures
+            import inspect
+
+            fn = None
+            for attr in ("generate", "complete", "evaluate"):
+                cand_fn = getattr(client, attr, None)
+                if callable(cand_fn):
+                    fn = cand_fn
+                    break
+            if fn is None and callable(client):
+                fn = client
+            if fn is None:
                 return None
 
-            if hasattr(raw_resp, "__await__"):
-                import asyncio
-
+            inner_client = getattr(client, "gateway", client)
+            use_llm_request = hasattr(inner_client, "provider") or hasattr(client, "provider_name")
+            if not use_llm_request:
                 try:
-                    asyncio.get_running_loop()
+                    sig_target = (
+                        fn.side_effect
+                        if callable(getattr(fn, "side_effect", None))
+                        else fn
+                    )
+                    params = inspect.signature(sig_target).parameters
+                    if "request" in params and "prompt" not in params:
+                        use_llm_request = True
+                    elif inspect.iscoroutinefunction(sig_target) and "prompt" not in params:
+                        use_llm_request = True
+                except Exception as sig_exc:
+                    logger.debug("llm_judge_signature_inspection_skipped: %s", sig_exc)
+
+            arg: Any = prompt
+            if use_llm_request:
+                from ai.llm.schemas import LLMRequest, Message
+                from app.core.config import get_settings
+
+                model = (
+                    get_settings().active_chat_model
+                    if self.model_name in ("", "llm-judge-p28")
+                    else self.model_name
+                )
+                arg = LLMRequest(
+                    model=model,
+                    messages=[
+                        Message(
+                            role="system",
+                            content="You are an independent code verification judge. Respond strictly in JSON.",
+                        ),
+                        Message(role="user", content=prompt),
+                    ],
+                    temperature=0.1,
+                    max_tokens=512,
+                    response_format={"type": "json_object"},
+                )
+
+            try:
+                running_loop = asyncio.get_running_loop()
+            except RuntimeError:
+                running_loop = None
+
+            if inspect.iscoroutinefunction(fn):
+                if running_loop is not None and getattr(client, "loop", None) is running_loop:
                     return None
-                except RuntimeError:
-                    raw_resp = asyncio.run(raw_resp)
+                if running_loop is not None:
+                    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+                        raw_resp = pool.submit(asyncio.run, fn(arg)).result()
+                else:
+                    raw_resp = asyncio.run(fn(arg))
+            else:
+                raw_resp = fn(arg)
+                if hasattr(raw_resp, "__await__"):
+                    async def _await_resp(awaitable):
+                        return await awaitable
+
+                    if running_loop is not None and getattr(client, "loop", None) is running_loop:
+                        if hasattr(raw_resp, "close"):
+                            raw_resp.close()
+                        return None
+                    if running_loop is not None:
+                        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+                            raw_resp = pool.submit(asyncio.run, _await_resp(raw_resp)).result()
+                    else:
+                        raw_resp = asyncio.run(_await_resp(raw_resp))
 
             raw_text = (
                 raw_resp

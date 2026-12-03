@@ -27,6 +27,7 @@ import zipfile
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from urllib.parse import quote
 from uuid import UUID
 
 import httpx
@@ -47,6 +48,7 @@ from .base import (
     GitHubInstallation,
     GitHubIntegrationBase,
     GitHubRepository,
+    normalize_commit_sha,
 )
 from .exceptions import (
     GitHubAuthError,
@@ -257,11 +259,11 @@ class GitHubService(GitHubIntegrationBase, GitHubSourceService):
             name=data["name"],
             full_name=data["full_name"],
             description=data.get("description"),
-            default_branch=data.get("default_branch", "main"),
+            default_branch=data.get("default_branch") or "main",
             language=data.get("language"),
-            private=data.get("private", False),
-            html_url=data["html_url"],
-            clone_url=data["clone_url"],
+            private=bool(data.get("private", False)),
+            html_url=data.get("html_url") or "",
+            clone_url=data.get("clone_url") or "",
             updated_at=updated_at,
             size_kb=data.get("size", 0),
         )
@@ -315,7 +317,11 @@ class GitHubService(GitHubIntegrationBase, GitHubSourceService):
         return repos
 
     async def get_repository(
-        self, owner_or_installation_id: str | int, repo_or_id: str | int
+        self,
+        owner_or_installation_id: str | int,
+        repo_or_id: str | int,
+        *,
+        installation_id: int | str | None = None,
     ) -> GitHubRepository:
         """Fetch full metadata for a single repository.
 
@@ -331,15 +337,17 @@ class GitHubService(GitHubIntegrationBase, GitHubSourceService):
         )
 
         if is_inst_id and is_repo_id:
-            installation_id = int(owner_or_installation_id)
+            inst_id = int(owner_or_installation_id)
             repo_id = int(repo_or_id)
-            headers = await self._installation_auth_headers(installation_id)
+            headers = await self._installation_auth_headers(inst_id)
             url = f"{_GITHUB_API_BASE}/repositories/{repo_id}"
-            data = await self._get(url, headers, installation_id)
+            data = await self._get(url, headers, inst_id)
             return self._parse_repo(data)
 
+        headers = await self._repo_read_headers(installation_id)
+        inst = int(installation_id) if installation_id is not None and str(installation_id).isdigit() else None
         url = f"{_GITHUB_API_BASE}/repos/{owner_or_installation_id}/{repo_or_id}"
-        data = await self._get(url, self._app_auth_headers())
+        data = await self._get(url, headers, inst)
         return self._parse_repo(data)
 
     async def _repo_read_headers(self, installation_id: int | str | None) -> dict[str, str]:
@@ -494,10 +502,9 @@ class GitHubService(GitHubIntegrationBase, GitHubSourceService):
         where the Git CLI is not installed (e.g. minimal PaaS container runtimes
         such as Azure App Service or AWS Lambda).
         """
-        if self._token_manager is None:
-            raise RuntimeError("Token manager is required for zipball download.")
-        token = await self._token_manager.get_token(installation_id)
-        url = f"{_GITHUB_API_BASE}/repos/{owner}/{repo}/zipball/{branch}"
+        token = await self._resolve_token(installation_id)
+        encoded_ref = quote(branch, safe="/")
+        url = f"{_GITHUB_API_BASE}/repos/{owner}/{repo}/zipball/{encoded_ref}"
 
         logger.info("Downloading archive for %s/%s (branch=%s) from GitHub API", owner, repo, branch)
 
@@ -514,7 +521,8 @@ class GitHubService(GitHubIntegrationBase, GitHubSourceService):
                 if resp.status_code == 404:
                     raise GitHubNotFoundError(f"Repository or branch not found: {owner}/{repo}@{branch}")
                 if resp.status_code == 401:
-                    await self._token_manager.invalidate(installation_id)
+                    if self._token_manager is not None:
+                        await self._token_manager.invalidate(installation_id)
                     raise GitHubAuthError(f"Authentication failed for {owner}/{repo}: HTTP 401")
                 if resp.status_code == 403:
                     raise GitHubPermissionDeniedError(f"Permission denied for {owner}/{repo}: HTTP 403")
@@ -555,6 +563,140 @@ class GitHubService(GitHubIntegrationBase, GitHubSourceService):
                 shutil.rmtree(target, ignore_errors=True)
             raise GitHubCloneError(f"Failed to extract repository archive for {owner}/{repo}: {exc}") from exc
 
+    @staticmethod
+    def _git_https_auth_env(token: str) -> tuple[dict[str, str], str]:
+        """Build isolated git subprocess environment using an ephemeral HTTP basic extraheader."""
+        basic = base64.b64encode(f"x-access-token:{token.strip()}".encode("utf-8")).decode("ascii")
+        env = {
+            **os.environ,
+            "GIT_TERMINAL_PROMPT": "0",
+            "GIT_CONFIG_COUNT": "1",
+            "GIT_CONFIG_KEY_0": "http.https://github.com/.extraheader",
+            "GIT_CONFIG_VALUE_0": f"AUTHORIZATION: basic {basic}",
+        }
+        return env, basic
+
+    async def _run_git_clone_cmd(
+        self,
+        cmd: list[str],
+        *,
+        installation_id: int,
+        owner: str,
+        repo: str,
+        branch: str,
+        target: Path,
+    ) -> None:
+        """Execute an authenticated git command with credential isolation and single 401 retry."""
+        for attempt in range(2):
+            token = await self._resolve_token(installation_id)
+            env, basic = self._git_https_auth_env(token)
+            result = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                env=env,
+            )
+            _, stderr = await asyncio.wait_for(result.communicate(), timeout=300)
+            if result.returncode == 0:
+                return
+
+            stderr_text = stderr.decode(errors="replace").strip()
+            stderr_text = stderr_text.replace(basic, "[REDACTED]").replace(token, "[REDACTED]")
+            stderr_text = redact(stderr_text)
+            lower_err = stderr_text.lower()
+            is_auth_err = (
+                "authentication failed" in lower_err
+                or "could not read username" in lower_err
+                or "http 401" in lower_err
+                or "returned error: 401" in lower_err
+            )
+            if is_auth_err and attempt == 0 and self._token_manager is not None:
+                await self._token_manager.invalidate(installation_id)
+                if target.exists():
+                    shutil.rmtree(target, ignore_errors=True)
+                continue
+
+            logger.error("git clone failed (rc=%d): %s", result.returncode, stderr_text)
+            if ("Remote branch" in stderr_text and "not found" in stderr_text) or (
+                "empty repository" in lower_err
+            ):
+                raise GitHubCloneError(
+                    f"Repository '{owner}/{repo}' is empty or branch '{branch}' was not found on GitHub. Push at least one commit to GitHub and sync again.",
+                    returncode=result.returncode,
+                )
+            clean_stderr = " ".join(line.strip() for line in stderr_text.splitlines() if line.strip())
+            raise GitHubCloneError(
+                f"git clone failed for {owner}/{repo}: {clean_stderr}",
+                returncode=result.returncode,
+            )
+
+    async def _clone_with_git(
+        self,
+        *,
+        installation_id: int,
+        owner: str,
+        repo: str,
+        branch: str,
+        target: Path,
+        revision: str | None = None,
+    ) -> None:
+        """Clone a branch or fetch a pinned SHA-1/SHA-256 commit via authenticated git CLI."""
+        clone_url = f"https://github.com/{owner}/{repo}.git"
+        if revision:
+            target.mkdir(parents=True, exist_ok=True)
+            init_cmd = ["git", "-c", "core.hooksPath=/dev/null", "init"]
+            if len(revision) == 64:
+                init_cmd.append("--object-format=sha256")
+            init_cmd.append(str(target))
+            await self._run_git_clone_cmd(
+                init_cmd, installation_id=installation_id, owner=owner, repo=repo, branch=branch, target=target
+            )
+            fetch_cmd = [
+                "git",
+                "-C",
+                str(target),
+                "-c",
+                "credential.helper=",
+                "-c",
+                "core.hooksPath=/dev/null",
+                "fetch",
+                "--no-tags",
+                "--depth=1",
+                clone_url,
+                revision,
+            ]
+            try:
+                await self._run_git_clone_cmd(
+                    fetch_cmd, installation_id=installation_id, owner=owner, repo=repo, branch=branch, target=target
+                )
+                checkout_cmd = ["git", "-C", str(target), "checkout", "--detach", "FETCH_HEAD"]
+                await self._run_git_clone_cmd(
+                    checkout_cmd, installation_id=installation_id, owner=owner, repo=repo, branch=branch, target=target
+                )
+                return
+            except GitHubCloneError:
+                if target.exists():
+                    shutil.rmtree(target, ignore_errors=True)
+                # Fall through to shallow branch clone if the remote disallows direct OID fetch.
+
+        cmd = [
+            "git",
+            "-c",
+            "credential.helper=",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "clone",
+            "--depth=1",
+            "--branch",
+            branch,
+            "--",
+            clone_url,
+            str(target),
+        ]
+        await self._run_git_clone_cmd(
+            cmd, installation_id=installation_id, owner=owner, repo=repo, branch=branch, target=target
+        )
+
     async def clone_repository(
         self,
         installation_id: int,
@@ -567,28 +709,10 @@ class GitHubService(GitHubIntegrationBase, GitHubSourceService):
     ) -> str:
         """Shallow-clone a repository using a short-lived installation token.
 
-        Day 4 implementation:
-        - Gets a fresh installation token from :class:`InstallationTokenManager`.
-        - Validates the target path is within ``workspace_root`` (no traversal).
-        - If ``git`` binary is missing or subprocess execution fails (e.g. Azure App Service),
-          falls back directly to downloading the repository archive via the GitHub REST API.
-        - Cleans up the partial clone directory on failure.
-
-        Args:
-            installation_id: GitHub App installation ID.
-            owner: Repository owner login.
-            repo: Repository name.
-            branch: Branch to clone.
-            workspace_path: Absolute local path for the cloned repository.
-
-        Returns:
-            The resolved ``workspace_path`` string.
-
-        Raises:
-            ValueError: If ``workspace_path`` escapes the workspace root.
-            GitHubCloneError: If the clone/download process fails.
+        Supports both SHA-1 (40-hex) and SHA-256 (64-hex) repositories, private
+        repositories, zipball fast-path extraction with git fallback, and full
+        path/argument hardening.
         """
-        # --- path traversal & argument injection guards ---
         target = Path(workspace_path).resolve()
         if not is_within(self._workspace_root, target) or target == self._workspace_root:
             raise ValueError(
@@ -603,84 +727,56 @@ class GitHubService(GitHubIntegrationBase, GitHubSourceService):
         if not re.match(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,254}$", branch or "") or ".." in (branch or ""):
             raise ValueError(f"Invalid branch name: {branch!r}")
 
-        if archive_revision and not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", archive_revision):
-            raise ValueError("Archive revision must be a full commit SHA.")
+        normalized_revision: str | None = None
+        if archive_revision:
+            normalized_revision = normalize_commit_sha(archive_revision)
+            if normalized_revision is None:
+                raise ValueError("Archive revision must be a full commit SHA.")
 
-        # Check if git CLI binary is present in runtime environment
         git_binary = shutil.which("git")
-        if archive_revision or not git_binary:
-            logger.info(
-                "Using GitHub REST API archive download for %s/%s",
-                owner,
-                repo,
-            )
-            await self._download_zipball(
-                installation_id=installation_id,
-                owner=owner,
-                repo=repo,
-                branch=archive_revision or branch,
-                target=target,
-            )
-            return str(target)
+        if normalized_revision or not git_binary:
+            logger.info("Using GitHub REST API archive download for %s/%s", owner, repo)
+            zip_exc: Exception | None = None
+            for attempt in range(2):
+                try:
+                    await self._download_zipball(
+                        installation_id=installation_id,
+                        owner=owner,
+                        repo=repo,
+                        branch=normalized_revision or branch,
+                        target=target,
+                    )
+                    return str(target)
+                except GitHubAuthError as exc:
+                    zip_exc = exc
+                    if attempt == 0:
+                        continue
+                except (GitHubNotFoundError, GitHubCloneError) as exc:
+                    zip_exc = exc
+                    break
 
-        # --- get installation token (never exposed in process arguments) ---
-        if self._token_manager is None:
-            raise RuntimeError("Token manager is required for authenticated git clone.")
-        token = await self._token_manager.get_token(installation_id)
-        clone_url = f"https://x-access-token@github.com/{owner}/{repo}.git"
-
-        cmd = [
-            "git",
-            "clone",
-            "--depth=1",
-            "--branch",
-            branch,
-            "--",
-            clone_url,
-            str(target),
-        ]
+            if normalized_revision and git_binary:
+                logger.warning(
+                    "GitHub zipball archive unavailable for %s/%s@%s (%s); falling back to git CLI",
+                    owner,
+                    repo,
+                    normalized_revision,
+                    zip_exc,
+                )
+            elif zip_exc is not None:
+                raise zip_exc
 
         logger.info("Cloning %s/%s (branch=%s) into %s", owner, repo, branch, target)
 
-        askpass_path: Path | None = None
         try:
-            # Secure GIT_ASKPASS helper with 0o700 permissions to supply token to Git
-            # without exposing it in cmd / argv process arguments
-            with tempfile.NamedTemporaryFile(mode="w", delete=False, suffix=".sh") as askpass_file:
-                askpass_file.write(f'#!/bin/sh\necho "{token}"\n')
-                askpass_path = Path(askpass_file.name)
-            askpass_path.chmod(0o700)
-
-            result = await asyncio.create_subprocess_exec(
-                *cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-                env={
-                    **os.environ,
-                    "GIT_ASKPASS": str(askpass_path),
-                    "GIT_TERMINAL_PROMPT": "0",
-                },
+            await self._clone_with_git(
+                installation_id=installation_id,
+                owner=owner,
+                repo=repo,
+                branch=branch,
+                target=target,
+                revision=normalized_revision,
             )
-            stdout, stderr = await asyncio.wait_for(result.communicate(), timeout=300)
-
-            if result.returncode != 0:
-                stderr_text = stderr.decode(errors="replace").strip()
-                if token:
-                    stderr_text = stderr_text.replace(token, "[REDACTED]")
-                logger.error("git clone failed (rc=%d): %s", result.returncode, stderr_text)
-                if ("Remote branch" in stderr_text and "not found" in stderr_text) or (
-                    "empty repository" in stderr_text.lower()
-                ):
-                    raise GitHubCloneError(
-                        f"Repository '{owner}/{repo}' is empty or branch '{branch}' was not found on GitHub. Push at least one commit to GitHub and sync again.",
-                        returncode=result.returncode,
-                    )
-                clean_stderr = " ".join(line.strip() for line in stderr_text.splitlines() if line.strip())
-                raise GitHubCloneError(
-                    f"git clone failed for {owner}/{repo}: {clean_stderr}",
-                    returncode=result.returncode,
-                )
-
         except (FileNotFoundError, OSError) as err:
             logger.warning(
                 "git execution failed (%s); falling back to GitHub API archive download for %s/%s",
@@ -692,22 +788,15 @@ class GitHubService(GitHubIntegrationBase, GitHubSourceService):
                 installation_id=installation_id,
                 owner=owner,
                 repo=repo,
-                branch=archive_revision or branch,
+                branch=normalized_revision or branch,
                 target=target,
             )
             return str(target)
         except (asyncio.TimeoutError, GitHubCloneError):
-            # Clean up partial clone
             if target.exists():
                 shutil.rmtree(target, ignore_errors=True)
                 logger.warning("Cleaned up partial clone at %s", target)
             raise
-        finally:
-            if askpass_path and askpass_path.exists():
-                try:
-                    askpass_path.unlink()
-                except Exception as exc:
-                    logger.debug("Failed unlinking askpass script %s: %s", askpass_path, exc)
 
         logger.info("Successfully cloned %s/%s to %s", owner, repo, target)
         return str(target)

@@ -44,6 +44,81 @@ MAX_SEARCH_REPLACE_BLOCKS = 20
 MAX_OUTPUT_CHARS = 50_000
 
 
+def extract_line_window(
+    content: str,
+    target_line: int | None,
+    radius: int = 25,
+    *,
+    include_line_numbers: bool = True,
+) -> str:
+    """Extract a +-radius line window centered around target_line."""
+    if not content or not target_line or target_line < 1:
+        return ""
+    lines = content.splitlines()
+    if not lines:
+        return ""
+    clamped = min(target_line, len(lines))
+    start_idx = max(0, clamped - 1 - radius)
+    end_idx = min(len(lines), clamped + radius)
+    if not include_line_numbers:
+        return "\n".join(lines[start_idx:end_idx])
+    formatted = []
+    for idx in range(start_idx, end_idx):
+        lineno = idx + 1
+        marker = ">>>" if lineno == target_line else "   "
+        formatted.append(f"{marker} {lineno:4d} | {lines[idx]}")
+    return "\n".join(formatted)
+
+
+def _select_preview_with_targets(
+    content: str,
+    file_path: str,
+    loc_targets: Sequence[Any] | None,
+    max_chars: int = 4000,
+) -> str:
+    """Return full file when within max_chars, or raw verbatim windows around localization targets."""
+    if len(content) <= max_chars or not loc_targets:
+        return content[:max_chars] if len(content) > max_chars else content
+
+    norm_file = file_path.replace("\\", "/").lstrip("./")
+    matched_ranges: list[tuple[int, int]] = []
+    for lt in loc_targets:
+        fp = getattr(lt, "file_path", lt.get("file_path") if isinstance(lt, Mapping) else "")
+        norm_lt = str(fp or "").replace("\\", "/").lstrip("./")
+        if norm_lt == norm_file or norm_lt.endswith(f"/{norm_file}") or norm_file.endswith(f"/{norm_lt}"):
+            sl = getattr(lt, "start_line", lt.get("start_line") if isinstance(lt, Mapping) else None)
+            el = getattr(lt, "end_line", lt.get("end_line") if isinstance(lt, Mapping) else None)
+            if isinstance(sl, int) and sl > 0:
+                end_line = el if isinstance(el, int) and el >= sl else sl
+                matched_ranges.append((sl, end_line))
+
+    if not matched_ranges:
+        return content[:max_chars]
+
+    windows: list[str] = []
+    used_chars = 0
+    for start_line, end_line in matched_ranges:
+        mid_line = max(1, (start_line + end_line) // 2)
+        radius = max(25, min(60, ((end_line - start_line) // 2) + 15))
+        window = extract_line_window(
+            content,
+            mid_line,
+            radius=radius,
+            include_line_numbers=False,
+        )
+        if not window:
+            continue
+        remaining = max_chars - used_chars
+        if remaining <= 0:
+            break
+        if len(window) > remaining:
+            window = window[:remaining]
+        windows.append(window)
+        used_chars += len(window) + 2
+
+    return "\n...\n".join(windows) if windows else content[:max_chars]
+
+
 # ---------------------------------------------------------------------------
 # Data Models
 # ---------------------------------------------------------------------------
@@ -702,16 +777,16 @@ class EditSynthesizer:
             try:
                 from ai.llm.schemas import LLMRequest, Message
 
-                context_lines = []
-                for f, content in file_contents.items():
-                    preview = content[:4000] if len(content) > 4000 else content
-                    context_lines.append(f"--- File: {f} ---\n{preview}\n")
-
                 loc_targets = getattr(step, "localization_targets", None) or (
                     task_context.get("localization_targets")
                     if isinstance(task_context, Mapping)
                     else None
                 )
+                context_lines = []
+                for f, content in file_contents.items():
+                    preview = _select_preview_with_targets(content, f, loc_targets, max_chars=4000)
+                    context_lines.append(f"--- File: {f} ---\n{preview}\n")
+
                 loc_section = ""
                 if loc_targets:
                     loc_lines = []

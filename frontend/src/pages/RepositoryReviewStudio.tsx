@@ -9,6 +9,7 @@ import {
 import { useRepositoryFiles } from '../hooks/useRepositories';
 import { useReviewCode } from '../hooks/useAnalysis';
 import { useStudioFile } from '../hooks/useStudioFile';
+import { findMatchingRepositoryFile } from '../lib/sourceReference';
 import { CodeViewer } from '../components/explorer/CodeViewer';
 import { CodeReviewView } from '../components/explorer/CodeReviewView';
 import { AnalysisHistoryDrawer } from '../components/explorer/AnalysisHistoryDrawer';
@@ -64,13 +65,15 @@ export function RepositoryReviewStudio() {
     (source: SourceReference) => {
       setActiveSourceReference(source);
       setActiveMobileTab('source');
-      if (source.file_path && selectedFile && source.file_path !== selectedFile.path) {
-        const targetFile = files.find((f) => f.path === source.file_path);
+      if (source.file_path) {
+        const targetFile = findMatchingRepositoryFile(files, source.file_path);
         if (targetFile) {
-          handleSelectFile(targetFile, { preserveResults: true });
+          if (targetFile.path !== selectedFile?.path) {
+            handleSelectFile(targetFile, { preserveResults: true });
+          }
           handleTargetChange({
             type: 'range',
-            path: source.file_path,
+            path: targetFile.path,
             start_line: source.start_line ?? undefined,
             end_line: source.end_line ?? undefined,
           });
@@ -212,7 +215,12 @@ export function RepositoryReviewStudio() {
             repositoryId={repoId}
             initialFeature="review"
             currentFilePath={selectedFile?.path}
-            onReopenReview={(review: any, target?: any) => {
+            onReopenReview={(review, target) => {
+              const runPath = target?.path || (typeof review?.target?.path === 'string' ? review.target.path : undefined);
+              const runFile = runPath ? findMatchingRepositoryFile(files, runPath) : null;
+              if (runFile && runFile.path !== selectedFile?.path) {
+                handleSelectFile(runFile, { preserveResults: true });
+              }
               setReviewResult(review);
               if (target) handleTargetChange(target);
               setActiveMobileTab('results');
