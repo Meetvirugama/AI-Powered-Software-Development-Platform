@@ -91,3 +91,37 @@ def test_refresh_endpoint_invalid_token_returns_401(client: TestClient) -> None:
     client.cookies.set(settings.refresh_cookie_name, "invalid.garbage.jwt", path="/api/v1/auth")
     resp = client.post("/api/v1/auth/refresh")
     assert resp.status_code == 401
+
+
+def test_refresh_returns_rotated_refresh_token_and_logout_header_revokes_it(
+    client: TestClient, db_session, fake_redis
+) -> None:
+    """Cross-origin/proxy SPAs receive rotated refresh_token in JSON and can revoke via X-Refresh-Token."""
+    user = User(
+        id=uuid4(),
+        github_id=f"refresh-header-{uuid4().hex[:8]}",
+        login=f"refresh_hdr_{uuid4().hex[:6]}",
+        email="hdr@test.local",
+        role="developer",
+    )
+    db_session.add(user)
+    db_session.commit()
+
+    refresh_tok, _ = create_refresh_token(user.id, role="developer")
+    resp = client.post("/api/v1/auth/refresh", headers={"Authorization": f"Bearer {refresh_tok}"})
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["access_token"]
+    assert body["refresh_token"]
+    assert body["refresh_token"] != refresh_tok
+
+    rotated_jti = decode_refresh_token(body["refresh_token"])["jti"]
+    out = client.post(
+        "/api/v1/auth/logout",
+        headers={
+            "Authorization": f"Bearer {body['access_token']}",
+            "X-Refresh-Token": body["refresh_token"],
+        },
+    )
+    assert out.status_code == 204
+    assert fake_redis.store.get(f"auth:refresh_revoked:{rotated_jti}") == "revoked"

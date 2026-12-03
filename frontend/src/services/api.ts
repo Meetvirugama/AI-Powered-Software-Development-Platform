@@ -15,6 +15,7 @@ export const DEFAULT_TIMEOUT_MS = 30000;
 export const AI_ANALYSIS_TIMEOUT_MS = 180000;
 
 const TOKEN_STORAGE_KEY = 'app_tok';
+const REFRESH_TOKEN_STORAGE_KEY = 'app_rtok';
 let inMemoryToken: string | null = null;
 
 export function getStoredToken(): string | null {
@@ -26,12 +27,39 @@ export function setStoredToken(token: string): void {
   inMemoryToken = cleaned || null;
 }
 
+export function getStoredRefreshToken(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    return (
+      localStorage.getItem(REFRESH_TOKEN_STORAGE_KEY) ||
+      sessionStorage.getItem(REFRESH_TOKEN_STORAGE_KEY)
+    );
+  } catch {
+    return null;
+  }
+}
+
+export function setStoredRefreshToken(token: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(REFRESH_TOKEN_STORAGE_KEY, token);
+  } catch {
+    try {
+      sessionStorage.setItem(REFRESH_TOKEN_STORAGE_KEY, token);
+    } catch {
+      // Storage unavailable
+    }
+  }
+}
+
 export function clearStoredToken(): void {
   inMemoryToken = null;
   if (typeof window === 'undefined') return;
   try {
     localStorage.removeItem(TOKEN_STORAGE_KEY);
     sessionStorage.removeItem(TOKEN_STORAGE_KEY);
+    localStorage.removeItem(REFRESH_TOKEN_STORAGE_KEY);
+    sessionStorage.removeItem(REFRESH_TOKEN_STORAGE_KEY);
     localStorage.removeItem('auth_token');
     sessionStorage.removeItem('auth_token');
   } catch {
@@ -96,20 +124,26 @@ let refreshPromise: Promise<string | null> | null = null;
 
 function refreshSessionToken(): Promise<string | null> {
   if (!refreshPromise) {
-    const currentToken = getStoredToken();
+    const refreshToken = getStoredRefreshToken();
     refreshPromise = axios
-      .post<{ access_token?: string }>(
+      .post<{ access_token?: string; refresh_token?: string }>(
         `${API_BASE_URL}/auth/refresh`,
         {},
         {
           withCredentials: true,
-          headers: currentToken ? { Authorization: `Bearer ${currentToken}` } : undefined,
+          // Send stored refresh token (never the access token) for cross-origin/proxy deployments
+          // where the httpOnly refresh cookie may live on a different origin.
+          headers: refreshToken ? { Authorization: `Bearer ${refreshToken}` } : undefined,
         }
       )
       .then((res) => {
         const nextToken = res.data?.access_token ?? null;
+        const nextRefreshToken = res.data?.refresh_token ?? null;
         if (nextToken) {
           setStoredToken(nextToken);
+        }
+        if (nextRefreshToken) {
+          setStoredRefreshToken(nextRefreshToken);
         }
         return nextToken;
       })
@@ -151,6 +185,22 @@ apiClient.interceptors.response.use(
 
     if (error.response?.status === 401 && originalRequest && !originalRequest._retry && !isAuthEndpoint) {
       originalRequest._retry = true;
+
+      // Guard against stale 401 responses (e.g. an unauthenticated request started before
+      // AuthCallback stored a fresh token): retry with the newer token without clearing it.
+      const rawAuthHeader = originalRequest.headers?.Authorization;
+      const sentToken =
+        typeof rawAuthHeader === 'string' && rawAuthHeader.toLowerCase().startsWith('bearer ')
+          ? rawAuthHeader.slice(7).trim()
+          : null;
+      const latestToken = getStoredToken();
+      if (latestToken && latestToken !== sentToken) {
+        if (originalRequest.headers) {
+          originalRequest.headers.Authorization = `Bearer ${latestToken}`;
+        }
+        return apiClient(originalRequest);
+      }
+
       return refreshSessionToken()
         .then((nextToken) => {
           if (nextToken && originalRequest.headers) {
@@ -158,18 +208,29 @@ apiClient.interceptors.response.use(
           }
           return apiClient(originalRequest);
         })
-        .catch(() => {
-          clearStoredToken();
-          if (
-            typeof window !== 'undefined' &&
-            !window.location.pathname.startsWith('/login') &&
-            !window.location.pathname.startsWith('/auth')
-          ) {
-            const currentPath = window.location.pathname + window.location.search;
-            const redirectQuery = currentPath && currentPath !== '/' ? `?redirect=${encodeURIComponent(currentPath)}` : '';
-            window.location.href = `/login${redirectQuery}`;
+        .catch((refreshErr: unknown) => {
+          const refreshStatus = (refreshErr as AxiosError | undefined)?.response?.status;
+          const isAuthFailure = refreshStatus === 401 || refreshStatus === 403;
+          // Only wipe stored tokens and force logout if refresh was explicitly rejected as
+          // unauthorized AND no newer token was saved concurrently.
+          if (isAuthFailure) {
+            const currentTokenAfterRefresh = getStoredToken();
+            if (!currentTokenAfterRefresh || currentTokenAfterRefresh === sentToken) {
+              clearStoredToken();
+            }
+            if (
+              typeof window !== 'undefined' &&
+              !window.location.pathname.startsWith('/login') &&
+              !window.location.pathname.startsWith('/auth')
+            ) {
+              const currentPath = window.location.pathname + window.location.search;
+              const redirectQuery = currentPath && currentPath !== '/' ? `?redirect=${encodeURIComponent(currentPath)}` : '';
+              window.location.href = `/login${redirectQuery}`;
+            }
+            return Promise.reject(normalised);
           }
-          return Promise.reject(normalised);
+          // Transient network/5xx error during refresh: preserve stored session and surface error
+          return Promise.reject(normaliseError(refreshErr));
         });
     }
 
