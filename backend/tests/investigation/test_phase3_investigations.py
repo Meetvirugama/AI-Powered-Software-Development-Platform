@@ -22,7 +22,11 @@ from app.models.user import User, UserRole
 from app.repositories.investigation_repository import InvestigationRepository
 from app.services.investigation.events import stream_investigation_sse
 from app.services.investigation.models import StageResult, StageStatus
-from app.services.investigation.orchestrator import ClaimedJob, InvestigationOrchestrator
+from app.services.investigation.orchestrator import (
+    ClaimedJob,
+    InvestigationOrchestrator,
+    RetryableStageError,
+)
 from app.services.investigation.queue import claim_next, heartbeat, schedule_retry
 
 
@@ -223,6 +227,11 @@ async def test_retry_backoff_and_dead_letter_and_operational_error(tmp_path: Pat
         finally:
             InvestigationRepository.complete_stage = orig_complete  # type: ignore[method-assign]
 
+        with factory() as s:
+            inv_after_op = s.get(BugInvestigation, inv_id)
+            assert inv_after_op is not None
+            assert "db connection dropped" in (inv_after_op.error_message or "")
+
         # Attempt 2 reaches max_attempts -> schedule_retry sends to DEAD_LETTER -> admin requeue restores QUEUED
         with factory() as s:
             inv = s.get(BugInvestigation, inv_id)
@@ -236,6 +245,68 @@ async def test_retry_backoff_and_dead_letter_and_operational_error(tmp_path: Pat
             requeued = InvestigationRepository(s).requeue_dead_letter(inv_id)
             assert requeued.status == "QUEUED"
             assert requeued.attempts == 0
+    finally:
+        engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_retryable_stage_error_schedules_retry_with_redacted_reason(tmp_path: Path):
+    """RetryableStageError schedules RETRY, redacts secrets in DB & SSE reason, and clears lease."""
+    engine, factory = _make_isolated_session_factory(tmp_path)
+    try:
+        with factory() as s:
+            user, repo = _seed_user_and_repo(s)
+            inv_repo = InvestigationRepository(s)
+            inv, _ = inv_repo.create_or_get_existing(
+                repository_id=repo.id,
+                user_id=user.id,
+                mode="offline",
+                scope={"kind": "repository"},
+                base_revision=None,
+                head_revision="rev-retry-stage",
+                policy={"mode": "offline", "stages": ["recon"], "token_budget": 0},
+                max_attempts=3,
+            )
+            inv_id = inv.id
+            claimed = claim_next(s, "w-retry", lease_s=120)
+            assert claimed is not None
+
+        secret_token = "dummy_secret_token_123"
+
+        async def _flaky_stage(ctx, policy):
+            raise RetryableStageError(f"upstream failed Authorization: Bearer {secret_token}")
+
+        status_calls: list[tuple[tuple[object, ...], dict[str, object]]] = []
+        events = MagicMock()
+
+        async def _noop(*a, **kw):
+            return None
+
+        async def _capture_status(*a, **kw):
+            status_calls.append((a, kw))
+
+        events.stage_started = _noop
+        events.stage_completed = _noop
+        events.done = _noop
+        events.status_changed = _capture_status
+
+        orch = InvestigationOrchestrator(session_factory=factory, stages={"recon": _flaky_stage}, events=events)
+        state = await orch.run(ClaimedJob(investigation_id=inv_id, worker_id="w-retry"))
+
+        assert state == "RETRY"
+        assert len(status_calls) == 1
+        _, status_kw = status_calls[0]
+        event_reason = str(status_kw.get("reason") or "")
+        assert secret_token not in event_reason
+        assert "upstream failed" in event_reason
+
+        with factory() as s:
+            row = s.get(BugInvestigation, inv_id)
+            assert row is not None
+            assert row.status == "RETRY"
+            assert row.lease_owner is None
+            assert secret_token not in (row.error_message or "")
+            assert "upstream failed" in (row.error_message or "")
     finally:
         engine.dispose()
 

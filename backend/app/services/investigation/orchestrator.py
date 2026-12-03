@@ -297,9 +297,7 @@ class InvestigationOrchestrator:
 
             cancelled, lease_ok = await asyncio.to_thread(_check_cancel_and_lease)
             if cancelled:
-                await asyncio.to_thread(
-                    lambda: _finalize_sync(self.session_factory, inv.id, status="CANCELLED")
-                )
+                await asyncio.to_thread(_finalize_sync, self.session_factory, inv.id, status="CANCELLED")
                 await self.events.done(inv.id, inv.user_id, "CANCELLED", {})
                 return "CANCELLED"
             if not lease_ok:
@@ -308,20 +306,23 @@ class InvestigationOrchestrator:
 
             if self.clock() > deadline:
                 await asyncio.to_thread(
-                    lambda s=stage_id: _mark_and_complete_sync(
-                        self.session_factory,
-                        inv.id,
-                        s,
-                        StageStatus.SKIPPED.value,
-                        ckpt,
-                        reason="wall_clock_budget",
-                    )
+                    _mark_and_complete_sync,
+                    self.session_factory,
+                    inv.id,
+                    stage_id,
+                    StageStatus.SKIPPED.value,
+                    ckpt,
+                    reason="wall_clock_budget",
                 )
                 ckpt.completed_stages.append(stage_id)
                 continue
 
             await asyncio.to_thread(
-                lambda s=stage_id: _mark_running_sync(self.session_factory, inv.id, s, ckpt.iteration)
+                _mark_running_sync,
+                self.session_factory,
+                inv.id,
+                stage_id,
+                ckpt.iteration,
             )
             await self.events.stage_started(inv.id, inv.user_id, stage_id, ckpt.iteration)
 
@@ -345,10 +346,14 @@ class InvestigationOrchestrator:
                 stage_status = StageStatus.TIMED_OUT.value
                 stage_reason = f"Stage exceeded {timeout_s:.0f}s timeout"
             except RetryableStageError as retry_exc:
+                retry_reason = redact(str(retry_exc))
                 next_state = await asyncio.to_thread(
-                    lambda: _schedule_retry_sync(self.session_factory, inv.id, redact(str(retry_exc)))
+                    _schedule_retry_sync,
+                    self.session_factory,
+                    inv.id,
+                    retry_reason,
                 )
-                await self.events.status_changed(inv.id, inv.user_id, next_state, reason=redact(str(retry_exc)))
+                await self.events.status_changed(inv.id, inv.user_id, next_state, reason=retry_reason)
                 return next_state
             except Exception as exc:  # noqa: BLE001 - stage failure recorded deterministically
                 stage_status = StageStatus.FAILED.value
@@ -361,7 +366,7 @@ class InvestigationOrchestrator:
             stage_metrics.setdefault("duration_ms", int((time.perf_counter() - t0) * 1000))
 
             # Verify lease still held BEFORE writing stage completion (T22)
-            still_owned = await asyncio.to_thread(lambda: self._is_lease_owned(job))
+            still_owned = await asyncio.to_thread(self._is_lease_owned, job)
             if not still_owned:
                 logger.warning("investigation_lease_lost_before_commit", extra={"investigation_id": str(inv.id)})
                 return "LEASE_LOST"
@@ -372,21 +377,24 @@ class InvestigationOrchestrator:
 
             try:
                 await asyncio.to_thread(
-                    lambda s=stage_id, st=stage_status, out=stage_output, met=stage_metrics, rsn=stage_reason: _complete_stage_sync(
-                        self.session_factory,
-                        inv.id,
-                        s,
-                        st,
-                        ckpt,
-                        output=out,
-                        metrics=met,
-                        reason=rsn,
-                    )
+                    _complete_stage_sync,
+                    self.session_factory,
+                    inv.id,
+                    stage_id,
+                    stage_status,
+                    ckpt,
+                    output=stage_output,
+                    metrics=stage_metrics,
+                    reason=stage_reason,
                 )
             except OperationalError as db_exc:
                 # T21: Transient DB failure during stage completion schedules bounded retry
+                db_reason = redact(str(db_exc))
                 next_state = await asyncio.to_thread(
-                    lambda: _schedule_retry_sync(self.session_factory, inv.id, redact(str(db_exc)))
+                    _schedule_retry_sync,
+                    self.session_factory,
+                    inv.id,
+                    db_reason,
                 )
                 return next_state
 

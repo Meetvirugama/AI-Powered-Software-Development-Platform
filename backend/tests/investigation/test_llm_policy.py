@@ -2,20 +2,12 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
 from types import SimpleNamespace
 
 import pytest
 
 from ai.llm.schemas import LLMRateLimitError, LLMRequest, LLMResponse, LLMUnavailableError, Message
 from app.services.investigation.llm_policy import LLMBudgetGuard, ProviderCircuitBreaker
-
-
-@dataclass
-class _FakeCtx:
-    policy: AnyPolicy = None
-    checkpoint: AnyCkpt = None
-    llm_call_records: list = field(default_factory=list)
 
 
 def _ctx(*, llm_enabled: bool = True, token_budget: int = 5000, tokens_used: int = 0):
